@@ -77,6 +77,28 @@ T.main(async () => {
   T.check("a node link focuses the node", w.tresPage.state.focus === "state:FR");
   T.check("user bubble shows the text only", [...d.querySelectorAll("#chat-log .msg.user")].at(-1).textContent === "show me FUNNEL");
 
+  // ---- the UNO tools, end to end: model -> page -> helper -> git at the catalogue's commit -> model ----
+  const NR = "uno/ingredients/constraint_relaxation_strategies/NoRelaxation.hpp";
+  fake = w.fakeAdapter([
+    { tool_calls: [{ name: "uno_grep", arguments: { pattern: "MeritFunction", path: "uno/ingredients/constraint_relaxation_strategies" } },
+      { name: "uno_read", arguments: { path: NR, from: 58, to: 62 } },
+      { name: "uno_ls", arguments: { path: "uno/ingredients/constraint_relaxation_strategies" } }] },
+    { content: "It is at `" + NR + ":60`." },
+  ]);
+  A().useAdapter(fake);
+  await A().send("Where in UNO is the merit function forced for unconstrained problems?");
+  const unoRes = toolMsgs(fake.calls[1].messages).slice(-3).map(m => JSON.parse(m.content));
+  if (A().uno.ok) {
+    T.check("uno_grep: the model gets matches from the real source", (unoRes[0].matches || []).some(m => m.path === NR && m.line === 60)
+      && unoRes[0].commit.slice(0, 7) === w.tresPage.meta.uno_commit.slice(0, 7), unoRes[0]);
+    T.check("uno_read: numbered lines at the catalogue's commit", /^60: .*MeritFunction/m.test(unoRes[1].text || "")
+      && unoRes[1].from === 58 && unoRes[1].to === 62, unoRes[1]);
+    T.check("uno_ls: the directory listing", (unoRes[2].entries || []).some(e => e.name === NR && e.type === "file"), unoRes[2]);
+  } else {
+    T.check("without a UNO clone: the tools are not offered, and a call says why",
+      !fake.calls[0].tools.includes("uno_read") && unoRes.every(r => /UNO source not available/.test(r.error || "")), unoRes);
+  }
+
   // ---- errors go back to the model --------------------------------------------------------------
   fake = w.fakeAdapter([
     { tool_calls: [{ name: "highlight", arguments: { ids: ["hesian_model"] } }, { name: "highlight", arguments: { ids: "state:FR" } },
@@ -85,6 +107,7 @@ T.main(async () => {
     { content: "Sorry, fixed." },
   ]);
   A().useAdapter(fake);
+  const errChips0 = count("#chat-log details.tool.error");
   await A().send("try errors");
   const errs = toolMsgs(fake.calls[1].messages).slice(-5).map(m => JSON.parse(m.content).error || "");
   T.check("unknown id: error with suggestions", errs[0].includes('unknown node id') &&
@@ -93,7 +116,7 @@ T.main(async () => {
   T.check("unknown tool", errs[2].includes('unknown tool "no_such_tool"'), errs[2]);
   T.check("arguments not JSON", errs[3].includes("not valid JSON"), errs[3]);
   T.check("unknown argument", errs[4].includes('unknown key "colour"'), errs[4]);
-  T.check("error chips marked", count("#chat-log details.tool.error") === 5);
+  T.check("error chips marked", count("#chat-log details.tool.error") - errChips0 === 5);
 
   // ---- stop mid-stream -------------------------------------------------------------------------
   fake = w.fakeAdapter([{ content: "x".repeat(400), delay: 40 }, { content: "never" }]);
