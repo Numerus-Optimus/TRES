@@ -67,6 +67,11 @@ header.bar { padding: 10px 14px; border-bottom: 1px solid var(--border); backgro
 .title h1 { font-size: 16px; margin: 0; font-weight: 600; }
 .title .sub { color: var(--ink-2); }
 .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 8px; }
+.title .view-buttons { margin-left: auto; align-self: center; display: inline-flex; gap: 6px; }
+.view-buttons button {
+  font: inherit; color: var(--ink-1); background: var(--surface-1); cursor: pointer;
+  border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px;
+}
 .controls label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; }
 .controls select {
   font: inherit; color: var(--ink-1); background: var(--surface-1);
@@ -306,6 +311,10 @@ aside.side {
     <div class="title">
       <h1>UNO option dependencies</h1>
       <span class="sub" id="subtitle"></span>
+      <span class="view-buttons">
+        <button id="fit" type="button">Fit view</button>
+        <button id="reset-view" type="button" title="Back to the starting view: no focus or highlight, default filters and layout, every node in its place, all in view">Reset view</button>
+      </span>
     </div>
     <div class="controls" role="toolbar" aria-label="Graph filters">
       <input id="search" type="search" list="names" placeholder="Find an option, solver state…" aria-label="Find a node">
@@ -328,7 +337,6 @@ aside.side {
           <option value="force">Force</option>
         </select>
       </label>
-      <button id="fit" type="button">Fit view</button>
     </div>
   </header>
   <main>
@@ -440,13 +448,15 @@ const DEFAULT_LAYOUT = "tree-lr";
 
 const relKinds = [...new Set(nodes.filter(n => n.type === "relation").map(n => n.rkind))].sort();
 
-const state = {
+/** The view the page opens with (Reset view returns to it). */
+const defaultView = () => ({
   focus: null, layout: DEFAULT_LAYOUT,
   highlight: null,                                 // { ids, mode: "closure" | "only", labels: {id: "1"} }
   showStates: true, showFeatures: true, showMatters: true,
   showRelations: false, relKinds: new Set(relKinds.filter(k => !REL_DEFAULT_OFF.has(k))),
   primaryOnly: true, hideUnconnected: true, neighboursOnly: false, allLabels: false,
-};
+});
+const state = defaultView();
 
 function edgeAllowed(e) {
   if (e.type === "matters" && !state.showMatters) return false;
@@ -952,7 +962,7 @@ function renderPanel() {
       el("button", { class: "link", type: "button", onclick: clearHighlight }, "Clear highlight")) : null,
     el("p", null, "Click a node to see what it depends on and what depends on it. ",
       "Arrows point from a dependency to the option UNO reads only when that dependency holds. ",
-      "Drag a node to move it (double-click puts it back); Esc clears the focus. ",
+      "Drag a node to move it (double-click puts it back); Esc clears the focus; Reset view puts everything back. ",
       "The layout menu switches between a left-to-right tree, a top-down tree and a force layout."),
     el("p", { class: "muted" }, `${vis.length} nodes shown: `,
       [...counts].map(([t, c]) => `${c} ${t}${c === 1 ? "" : "s"}`).join(", "),
@@ -1136,6 +1146,25 @@ layoutSelect.addEventListener("change", ev => {
   update();
 });
 document.getElementById("fit").addEventListener("click", () => { logEvent("fit"); fit(true); });
+
+/** Back to the starting view: default filters and layout, no focus or highlight, the nodes the
+ *  user dragged or the agent placed back in their slots, no agent notes or caption, all in view. */
+function resetView() {
+  logEvent("reset-view");                          // a user action: stops any agent animation first
+  Object.assign(state, defaultView());
+  for (const m of Object.values(agentPos)) m.clear();
+  notes.clear();
+  const narration = document.getElementById("narration");
+  narration.textContent = "";
+  narration.hidden = true;
+  for (const n of nodes) n.fx = n.fy = null;
+  layoutSelect.value = state.layout;
+  syncControls();
+  svg.classed("all-labels", state.allLabels);
+  writeHash();
+  update({ layout: "settle" });
+}
+document.getElementById("reset-view").addEventListener("click", resetView);
 document.addEventListener("keydown", ev => {
   if (ev.key !== "Escape" || document.activeElement === search) return;
   if (state.focus) setFocus(null, { via: "escape" });

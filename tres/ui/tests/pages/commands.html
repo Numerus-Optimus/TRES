@@ -13,6 +13,7 @@ T.main(async () => {
   const count = sel => d.querySelectorAll(sel).length;
   const throws = (fn, re) => { try { fn(); return false; } catch (e) { return e.name === "GraphError" && (!re || re.test(e.message)) ? e : false; } };
   const near = (a, b, tol = 1) => Math.abs(a - b) <= tol;
+  const n0 = T.nodes().length;                              // nodes drawn by a fresh page
 
   // ---- read ----------------------------------------------------------------------------
   const f = G.find("funnel");
@@ -152,6 +153,32 @@ T.main(async () => {
     && d.getElementById("narration").hidden, settled.map(s => s.status));
   T.check("the agent is told once", P.agentQueue.takeInterrupted() === true && P.agentQueue.takeInterrupted() === false);
   await G.reset();
+
+  // ---- Reset view: back to the starting view, whatever the user and the agent changed -------------------
+  T.toggle("show-states"); T.toggle("all-labels"); T.toggle("show-relations");
+  T.setLayout("tree-td");
+  T.click("hessian_model");
+  await G.arrange(["state:FR", "state:FUNNEL"], { as: "row" });
+  await G.annotate("hessian_model", "a note");
+  await G.narrate("a caption");
+  T.datum("linear_solver").x += 120;                     // as if the user had dragged it
+  const pending = G.arrange(["funnel_kappa", "hessian_model"], { as: "column" });
+  await T.sleep(60);
+  d.getElementById("reset-view").click();
+  const pr = await pending.then(x => x, e => e);
+  const st = P.state;
+  T.check("Reset view: default filters, layout and focus", st.focus === null && st.highlight === null && st.layout === "tree-lr"
+    && st.showStates && !st.allLabels && !st.showRelations && st.primaryOnly && st.hideUnconnected
+    && d.getElementById("show-states").checked && !d.getElementById("all-labels").checked
+    && d.getElementById("layout-mode").value === "tree-lr" && w.location.hash === "", { layout: st.layout, hash: w.location.hash });
+  const offSlot = P.nodes.filter(n => P.current.vis.has(n.id) && (!near(n.x, n.tx) || !near(n.y, n.ty)));
+  T.check("Reset view: every node back in its slot, no notes or caption", offSlot.length === 0 && count("g.note") === 0
+    && d.getElementById("narration").hidden && Object.values(P.agentPos).every(m => m.size === 0), offSlot.map(n => n.id).slice(0, 5));
+  T.check("Reset view: the agent's running animation stops", pr.interrupted === true || pr.name === "Interrupted", pr);
+  const lastUser = P.eventLog.items.filter(e => e.actor === "user").at(-1);
+  T.check("Reset view: logged for the agent's context", lastUser.type === "reset-view"
+    && P.describeEvent(lastUser).startsWith("reset the view"), lastUser);
+  T.check("Reset view: the same node count as a fresh page", T.nodes().length === n0, [T.nodes().length, n0]);
 
   // ---- #sel= links ---------------------------------------------------------------------------
   await G.highlight(["state:FUNNEL", "funnel_kappa"], { mode: "only" });
