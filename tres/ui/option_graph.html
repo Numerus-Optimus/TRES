@@ -176,6 +176,49 @@ aside.side {
   border-left: 1px solid var(--border); background: var(--surface-1);
 }
 .panel { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px 24px; }
+.tabs { display: flex; gap: 2px; padding: 8px 14px 0; border-bottom: 1px solid var(--border); }
+.tabs button {
+  font: inherit; color: var(--ink-2); background: none; border: 0; border-bottom: 2px solid transparent;
+  padding: 4px 10px 6px; cursor: pointer;
+}
+.tabs button[aria-selected="true"] { color: var(--ink-1); border-bottom-color: var(--ink-1); font-weight: 600; }
+.chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.chat[hidden], .panel[hidden] { display: none; }
+.chat-bar { display: flex; align-items: center; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--grid); }
+.chat-bar .spacer { flex: 1; }
+.chat-bar select, .chat-bar button, .chat-actions button {
+  font: inherit; color: var(--ink-1); background: var(--surface-1); cursor: pointer;
+  border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; max-width: 200px;
+}
+.chat-notice { margin: 8px 14px 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--ink-2); }
+.chat-log { flex: 1; min-height: 0; overflow: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+.msg { overflow-wrap: anywhere; }
+.msg.user { align-self: flex-end; max-width: 88%; background: var(--page); border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px; white-space: pre-wrap; }
+.msg.assistant p { margin: 0 0 6px; }
+.msg.assistant ul, .msg.assistant ol { margin: 2px 0 6px; padding-left: 18px; }
+.msg.assistant pre, .tool pre { margin: 4px 0; padding: 6px 8px; background: var(--page); border-radius: 6px; overflow: auto; font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
+.msg.assistant code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.msg.assistant h4 { margin: 8px 0 4px; font-size: 13px; }
+.msg.streaming { white-space: pre-wrap; color: var(--ink-2); }
+.msg.note { color: var(--ink-2); font-style: italic; }
+.msg.note.error { color: var(--ink-1); border-left: 3px solid var(--c-discrete); padding-left: 8px; font-style: normal; }
+.chat button.link {
+  font: inherit; color: var(--ink-1); background: none; border: 0; padding: 0; cursor: pointer;
+  text-decoration: underline; text-decoration-color: var(--ink-2); text-underline-offset: 2px;
+}
+.chat button.node-ref { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.tool { border: 1px solid var(--border); border-radius: 8px; padding: 2px 8px; font-size: 12px; color: var(--ink-2); }
+.tool summary { cursor: pointer; }
+.tool .tool-name { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink-2); }
+.tool.running summary::after { content: " …"; }
+.tool.error { border-color: var(--c-discrete); }
+.tool .tool-err { color: var(--ink-1); }
+.chat-form { display: flex; flex-direction: column; gap: 6px; padding: 8px 14px 12px; border-top: 1px solid var(--grid); }
+.chat-form textarea {
+  font: inherit; color: var(--ink-1); background: var(--surface-1); resize: vertical;
+  border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px;
+}
+.chat-actions { display: flex; gap: 6px; justify-content: flex-end; }
 .narration {
   margin: 10px 14px 0; padding: 8px 10px; border-left: 3px solid var(--ink-1);
   background: var(--page); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 35%; overflow: auto;
@@ -267,8 +310,29 @@ aside.side {
       </div>
     </div>
     <aside class="side" id="side">
+      <nav class="tabs" id="panel-tabs" role="tablist" hidden>
+        <button type="button" role="tab" data-tab="details" aria-selected="true">Details</button>
+        <button type="button" role="tab" data-tab="chat" aria-selected="false">Chat</button>
+      </nav>
       <div class="narration" id="narration" role="status" hidden></div>
       <div class="panel" id="panel" aria-live="polite"></div>
+      <section class="chat" id="chat" aria-label="Chat with the agent" hidden>
+        <div class="chat-bar">
+          <select id="chat-model" aria-label="Model" hidden></select>
+          <span class="spacer"></span>
+          <button type="button" id="chat-export" title="Save the conversation and its tool calls as JSON">Export</button>
+          <button type="button" id="chat-new">New chat</button>
+        </div>
+        <div class="chat-notice" id="chat-notice" hidden></div>
+        <div class="chat-log" id="chat-log" aria-live="polite"></div>
+        <form class="chat-form" id="chat-form">
+          <textarea id="chat-input" rows="3" placeholder="Ask about an option, or ask me to show something…" aria-label="Message"></textarea>
+          <div class="chat-actions">
+            <button type="submit" id="chat-send">Send</button>
+            <button type="button" id="chat-stop" hidden>Stop</button>
+          </div>
+        </form>
+      </section>
     </aside>
   </main>
 </div>
@@ -1036,6 +1100,9 @@ search.addEventListener("keydown", ev => {
 });
 </script>
 <script src="js/graph_api.js"></script>
+<script src="js/adapters/fake.js"></script>
+<script src="js/agent.js"></script>
+<script src="js/chat_ui.js"></script>
 <script>
 "use strict";
 // --------------------------------------------------------------------------- //
@@ -1069,6 +1136,7 @@ if (state.layout === "force") {
 }
 if (initial) setFocus(initial.id, { center: true, via: "hash" });
 else if (state.highlight) fit(false, new Set([...current.anchors, ...current.up, ...current.down]));
+tresAgent.boot();                                    // served by the helper: turn the chat on
 </script>
 </body>
 </html>

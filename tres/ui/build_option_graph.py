@@ -40,8 +40,10 @@ from tres.core.utils import REPO_ROOT
 
 TEMPLATE = Path(__file__).with_name("option_graph.html")
 JS_DIR = Path(__file__).with_name("js")
+PROMPT = Path(__file__).with_name("agent_prompt.md")
 OUT = REPO_ROOT / "docs" / "uno_options_graph.html"
 PLACEHOLDER = "/*__GRAPH_DATA__*/null"
+PROMPT_PLACEHOLDER = "/*__AGENT_PROMPT__*/null"
 SCRIPT_TAG = re.compile(r'<script src="(js/[\w./-]+\.js)"></script>')
 UNO_GITHUB = "https://github.com/cvanaret/Uno"
 
@@ -271,7 +273,11 @@ def main() -> int:
     except (OSError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    OUT.write_text(page.replace(PLACEHOLDER, data, 1))
+    if page.count(PROMPT_PLACEHOLDER) != 1:
+        print(f"error: the inlined scripts must contain {PROMPT_PLACEHOLDER!r} exactly once", file=sys.stderr)
+        return 1
+    prompt = json.dumps(PROMPT.read_text(), ensure_ascii=False).replace("</", "<\\/")
+    OUT.write_text(page.replace(PLACEHOLDER, data, 1).replace(PROMPT_PLACEHOLDER, prompt, 1))
 
     count = defaultdict(int)
     for n in graph["nodes"]:

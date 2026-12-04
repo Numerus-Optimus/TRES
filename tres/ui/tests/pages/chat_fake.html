@@ -1,0 +1,153 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>chat checks (fake model)</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// The chat panel and the agent loop, with the scripted fake model (no real model is called):
+// tool calls run in order, errors go back to the model, stop, the round limit, the context
+// block, model text shown as text, history across a reload, new chat.
+
+T.main(async () => {
+  await T.load();
+  let { w, d } = T;
+  const A = () => T.w.tresAgent, D = () => T.d;
+  const count = sel => D().querySelectorAll(sel).length;
+  const waitIdle = async (ms = 15000) => { const end = Date.now() + ms; await T.sleep(20); while (A().busy && Date.now() < end) await T.sleep(20); return !A().busy; };
+  const lastCall = fake => fake.calls[fake.calls.length - 1];
+  const toolMsgs = msgs => msgs.filter(m => m.role === "tool");
+
+  // ---- boot: served by the helper with a token, no model API configured ----------------------
+  await T.sleep(300);
+  T.check("chat tab shown when the helper serves the page", !d.getElementById("panel-tabs").hidden);
+  T.check("token dropped from the address bar", !w.location.search.includes("token"), w.location.search);
+  T.check("no model API: the chat says how to set it", !d.getElementById("chat-notice").hidden
+    && d.getElementById("chat-notice").textContent.includes("TRES_LLM_BASE_URL"));
+  T.check("send disabled without a model", d.getElementById("chat-send").disabled);
+  const sys = A().systemPrompt();
+  T.check("system prompt: filled, with the node index", !sys.includes("{{") && sys.includes("state:FUNNEL | state")
+    && sys.includes("hessian_model | option/ingredient") && sys.length > 15000, sys.length);
+  const defs = A().toolDefs().map(t => t.function.name);
+  T.check("tools offered (UNO tools only with a UNO clone)", defs.includes("highlight") && defs.includes("get_path")
+    && defs.includes("uno_read") === !!A().uno.ok, defs);
+  T.check("tool schemas carry no additionalProperties", !JSON.stringify(A().toolDefs()).includes("additionalProperties"));
+
+  // ---- one turn: two tool calls in order, then text ----------------------------------------------
+  let fake = w.fakeAdapter([
+    { content: "Let me show you.", tool_calls: [
+      { name: "highlight", arguments: { ids: ["state:FUNNEL", "state:FR"], mode: "only", numbered: true } },
+      { name: "narrate", arguments: { text: "FUNNEL needs FR." } }] },
+    { content: "**FUNNEL** is built only when `state:FR` holds.\n\n- one\n- two\n\n<img src=x onerror=\"window.__pwned=1\"> [bad](javascript:alert(1)) [good](https://example.org)" },
+  ]);
+  A().useAdapter(fake, "fake-model");
+  T.check("adapter connected: send enabled", !d.getElementById("chat-send").disabled);
+  T.w.chatUI.showTab("chat");
+  T.check("chat tab: the panel is hidden", d.getElementById("panel").hidden && !d.getElementById("chat").hidden);
+  T.click("hessian_model");                                 // a user action before the message
+  d.getElementById("chat-input").value = "show me FUNNEL";
+  d.getElementById("chat-form").requestSubmit();
+  T.check("busy while answering: stop shown", A().busy && !d.getElementById("chat-stop").hidden);
+  await waitIdle();
+  T.check("two model calls", fake.calls.length === 2, fake.calls.length);
+  const first = fake.calls[0].messages;
+  T.check("context block lists the click", first.at(-1).role === "user" && first.at(-1).content.includes("clicked hessian_model")
+    && first.at(-1).content.endsWith("show me FUNNEL"), first.at(-1).content);
+  T.check("system message first", first[0].role === "system" && first[0].content === A().system);
+  const second = fake.calls[1].messages, tm = toolMsgs(second);
+  T.check("tool results returned for both calls, in order", tm.length === 2 && tm[0].tool_call_id === "fake_1_0" && tm[1].tool_call_id === "fake_1_1"
+    && JSON.parse(tm[0].content).ok === true, tm);
+  const agentEvents = w.tresPage.eventLog.items.filter(e => e.actor === "agent").map(e => e.type);
+  T.check("graph commands ran in order", agentEvents.slice(-2).join() === "highlight,narrate", agentEvents);
+  T.check("the view shows them", count("g.node.selected") === 2 && count("g.badge") === 2 && d.getElementById("narration").textContent === "FUNNEL needs FR.");
+  T.check("chips: one per tool call, with summaries", count("#chat-log details.tool") === 2
+    && d.querySelector("#chat-log details.tool summary").textContent.includes("highlighted FUNNEL, FR"),
+    [...d.querySelectorAll("#chat-log details.tool summary")].map(s => s.textContent));
+  const reply = [...d.querySelectorAll("#chat-log .msg.assistant")].at(-1);
+  T.check("markdown: bold, list", reply.querySelector("strong") && reply.querySelectorAll("li").length === 2);
+  T.check("model HTML shown as text", !reply.querySelector("img") && reply.textContent.includes("<img src=x") && !w.__pwned);
+  T.check("only http(s) links", reply.querySelectorAll("a").length === 1 && reply.querySelector("a").href === "https://example.org/");
+  const ref = reply.querySelector("button.node-ref");
+  T.check("node ids become links", ref && ref.textContent.includes("FR"));
+  ref.click();
+  T.check("a node link focuses the node", w.tresPage.state.focus === "state:FR");
+  T.check("user bubble shows the text only", [...d.querySelectorAll("#chat-log .msg.user")].at(-1).textContent === "show me FUNNEL");
+
+  // ---- errors go back to the model --------------------------------------------------------------
+  fake = w.fakeAdapter([
+    { tool_calls: [{ name: "highlight", arguments: { ids: ["hesian_model"] } }, { name: "highlight", arguments: { ids: "state:FR" } },
+      { name: "no_such_tool", arguments: {} }, { name: "focus", arguments: "{not json" },
+      { name: "highlight", arguments: { ids: ["state:FR"], colour: "red" } }] },
+    { content: "Sorry, fixed." },
+  ]);
+  A().useAdapter(fake);
+  await A().send("try errors");
+  const errs = toolMsgs(fake.calls[1].messages).slice(-5).map(m => JSON.parse(m.content).error || "");
+  T.check("unknown id: error with suggestions", errs[0].includes('unknown node id') &&
+    JSON.parse(toolMsgs(fake.calls[1].messages).at(-5).content).suggestions[0] === "hessian_model", errs[0]);
+  T.check("wrong argument type", errs[1].includes("arguments.ids must be a list"), errs[1]);
+  T.check("unknown tool", errs[2].includes('unknown tool "no_such_tool"'), errs[2]);
+  T.check("arguments not JSON", errs[3].includes("not valid JSON"), errs[3]);
+  T.check("unknown argument", errs[4].includes('unknown key "colour"'), errs[4]);
+  T.check("error chips marked", count("#chat-log details.tool.error") === 5);
+
+  // ---- stop mid-stream -------------------------------------------------------------------------
+  fake = w.fakeAdapter([{ content: "x".repeat(400), delay: 40 }, { content: "never" }]);
+  A().useAdapter(fake);
+  const p = A().send("long answer");
+  await T.sleep(250);
+  d.getElementById("chat-stop").click();
+  await p;
+  T.check("stop aborts the answer", !A().busy && fake.calls.length === 1 && [...d.querySelectorAll("#chat-log .msg.note")].at(-1).textContent === "Stopped.");
+
+  // ---- stop between tool calls: the rest get results -----------------------------------------------
+  fake = w.fakeAdapter([{ tool_calls: [{ name: "arrange", arguments: { ids: ["state:FR", "state:FUNNEL"], as: "row" } },
+    { name: "get_view", arguments: {} }] }, { content: "never" }]);
+  A().useAdapter(fake);
+  const p2 = A().send("arrange");
+  await T.sleep(60);
+  A().stop();
+  await p2;
+  const h = A().history, lastAssistant = h.map(m => m.role).lastIndexOf("assistant");
+  const after = h.slice(lastAssistant + 1).filter(m => m.role === "tool");
+  T.check("stopped tool calls still get results", after.length === 2 && after.every(m => m.tool_call_id), after.map(m => m.content));
+
+  // ---- the round limit ---------------------------------------------------------------------------
+  fake = w.fakeAdapter(() => ({ tool_calls: [{ name: "get_view", arguments: {} }] }));
+  A().useAdapter(fake);
+  await A().send("loop forever");
+  T.check("at most 25 tool rounds", fake.calls.length === 25 && [...d.querySelectorAll("#chat-log .msg.note")].at(-1).textContent.includes("25 tool rounds"),
+    fake.calls.length);
+
+  // ---- an interrupted animation is reported --------------------------------------------------------
+  fake = w.fakeAdapter([{ tool_calls: [{ name: "arrange", arguments: { ids: ["state:FR", "state:FUNNEL", "funnel_kappa"], as: "column" } }] },
+    { content: "ok" }, { content: "noted" }]);
+  A().useAdapter(fake);
+  const p3 = A().send("arrange them");
+  await T.sleep(220);
+  T.click("linear_solver");                                    // the user wins
+  await p3;
+  const res = JSON.parse(toolMsgs(fake.calls[1].messages).at(-1).content);
+  T.check("the tool result says it was interrupted", res.interrupted === true, res);
+  await A().send("next");
+  T.check("the next context block says so", fake.calls[2].messages.at(-1).content.includes("interrupted your last animation"));
+
+  // ---- history: old tool results shortened in requests, whole in storage -------------------------------
+  const big = "y".repeat(2000);
+  const hist = A().history;
+  const firstTool = hist.find(m => m.role === "tool");
+  const savedContent = firstTool.content;
+  firstTool.content = big;
+  const built = A().buildMessages().filter(m => m.role === "tool")[0].content;
+  T.check("old tool results shortened in requests", built.length < 400 && built.includes("shortened"), built.length);
+  firstTool.content = savedContent;
+
+  // ---- history survives a reload; new chat clears it --------------------------------------------------
+  const users = count("#chat-log .msg.user"), chipsN = count("#chat-log details.tool");
+  await T.load();
+  await T.sleep(400);
+  T.check("history survives a reload", count("#chat-log .msg.user") === users && count("#chat-log details.tool") === chipsN,
+    [count("#chat-log .msg.user"), users, count("#chat-log details.tool"), chipsN]);
+  T.w.document.getElementById("chat-new").click();
+  T.check("new chat clears it", count("#chat-log .msg") === 0 && A().history.length === 0 && !T.w.sessionStorage.getItem("tres-chat-v1"));
+  T.check("no script errors", T.errors.length === 0, T.errors);
+});
+</script></body></html>

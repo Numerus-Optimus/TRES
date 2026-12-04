@@ -1,0 +1,262 @@
+"use strict";
+// The chat panel: a Chat tab beside the node details, the messages (model text rendered as safe
+// Markdown: built from DOM nodes with textContent, never as HTML), tool calls as compact chips
+// that open to show their arguments and results, and the controls (model, stop, new chat,
+// export). It shows only when tresAgent.boot() finds the helper.
+
+const chatUI = (() => {
+  const $ = id => document.getElementById(id);
+  const tabs = $("panel-tabs"), chat = $("chat"), log = $("chat-log"), form = $("chat-form"),
+    input = $("chat-input"), sendBtn = $("chat-send"), stopBtn = $("chat-stop"), modelSel = $("chat-model"),
+    notice = $("chat-notice");
+  let streamEl = null, streamText = "";
+  const chips = new Map();                          // tool_call_id -> chip element
+
+  // ------------------------------------------------------------------------------------------ //
+  // tabs
+  // ------------------------------------------------------------------------------------------ //
+  function showTab(name) {
+    for (const b of tabs.querySelectorAll("button[data-tab]")) b.setAttribute("aria-selected", String(b.dataset.tab === name));
+    panel.hidden = name !== "details";
+    chat.hidden = name !== "chat";
+    if (name === "chat") { input.focus(); log.scrollTop = log.scrollHeight; }
+  }
+  tabs.addEventListener("click", ev => {
+    const b = ev.target.closest("button[data-tab]");
+    if (b) showTab(b.dataset.tab);
+  });
+
+  // ------------------------------------------------------------------------------------------ //
+  // safe Markdown
+  // ------------------------------------------------------------------------------------------ //
+  /** A node id in reply text (exact id, or the unique label of a solver state / feature). */
+  function nodeIdOf(text) {
+    const t = text.trim();
+    if (byId.has(t)) return t;
+    const m = nodes.filter(n => n.label === t);
+    return m.length === 1 ? m[0].id : null;
+  }
+
+  function chatNodeLink(id) {
+    const n = byId.get(id);
+    return el("button", { class: "link node-ref", type: "button", title: `${describeType(n)}: show it`,
+      onclick: () => setFocus(id, { center: true, via: "chat" }) }, symbol(n), n.label);
+  }
+
+  function inline(text) {
+    const out = [];
+    const re = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*|_[^_\n]+_)|(\[[^\]\n]+\]\([^)\s]+\))/g;
+    let last = 0, m;
+    while ((m = re.exec(text))) {
+      if (m.index > last) out.push(text.slice(last, m.index));
+      const s = m[0];
+      if (m[1]) {
+        const code = s.slice(1, -1), nid = nodeIdOf(code);
+        out.push(nid ? chatNodeLink(nid) : el("code", null, code));
+      } else if (m[2]) out.push(el("strong", null, inline(s.slice(2, -2))));
+      else if (m[3]) out.push(el("em", null, inline(s.slice(1, -1))));
+      else {
+        const label = s.slice(1, s.indexOf("](")), href = s.slice(s.indexOf("](") + 2, -1);
+        out.push(/^https?:\/\//i.test(href) ? el("a", { href, target: "_blank", rel: "noopener noreferrer" }, label) : s);
+      }
+      last = m.index + s.length;
+    }
+    if (last < text.length) out.push(text.slice(last));
+    return out;
+  }
+
+  function renderMarkdown(text) {
+    const frag = document.createDocumentFragment();
+    const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+    let para = [], list = null;
+    const flushPara = () => { if (para.length) { frag.append(el("p", null, inline(para.join(" ")))); para = []; } };
+    const flushList = () => { if (list) { frag.append(list); list = null; } };
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (/^\s*```/.test(line)) {                   // fenced code
+        flushPara(); flushList();
+        const body = [];
+        for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) body.push(lines[i]);
+        frag.append(el("pre", null, el("code", null, body.join("\n"))));
+        continue;
+      }
+      let m;
+      if ((m = line.match(/^\s*(#{1,4})\s+(.*)$/))) { flushPara(); flushList(); frag.append(el("h4", null, inline(m[2]))); continue; }
+      if ((m = line.match(/^\s*([-*•]|\d+[.)])\s+(.*)$/))) {
+        flushPara();
+        const tag = /\d/.test(m[1]) ? "ol" : "ul";
+        if (!list || list.tagName.toLowerCase() !== tag) { flushList(); list = el(tag); }
+        list.append(el("li", null, inline(m[2])));
+        continue;
+      }
+      if (!line.trim()) { flushPara(); flushList(); continue; }
+      if (list && /^\s{2,}\S/.test(line)) { list.lastChild.append(" ", ...inline(line.trim())); continue; }
+      flushList();
+      para.push(line.trim());
+    }
+    flushPara(); flushList();
+    return frag;
+  }
+
+  // ------------------------------------------------------------------------------------------ //
+  // messages
+  // ------------------------------------------------------------------------------------------ //
+  const label = id => (typeof id === "string" && byId.get(id) ? byId.get(id).label : String(id ?? ""));
+  const names = (list, k = 5) => {
+    if (!Array.isArray(list)) return String(list ?? "");    // a malformed call: shown as given
+    const l = list.map(label);
+    return l.length > k ? `${l.slice(0, k).join(", ")} +${l.length - k}` : l.join(", ");
+  };
+
+  /** One line saying what a tool call did. */
+  function toolSummary(name, a) {
+    a = a && typeof a === "object" ? a : {};
+    switch (name) {
+      case "find_nodes": return `searched for “${a.query}”`;
+      case "get_node": return `read ${label(a.id)}`;
+      case "get_neighbours": return `looked at the neighbours of ${label(a.id)}`;
+      case "get_path": return `traced ${label(a.from)} → ${label(a.to)}`;
+      case "get_view": return "checked the view";
+      case "get_selection": return "checked your selection";
+      case "highlight": return `highlighted ${names(a.ids)}`;
+      case "focus": return `focused ${label(a.id)}`;
+      case "clear": return "cleared the highlight";
+      case "fit": return a.ids && a.ids.length ? `zoomed to ${names(a.ids)}` : "fitted the view";
+      case "arrange": return `arranged ${names(a.ids, 3)} as a ${a.as || "column"}`;
+      case "move": return a.next_to ? `moved ${label(a.id)} next to ${label(a.next_to)}` : `moved ${label(a.id)}`;
+      case "annotate": return `noted ${label(a.id)}`;
+      case "unannotate": return a.id ? `removed the note on ${label(a.id)}` : "removed the notes";
+      case "narrate": return a.text ? "added a caption" : "removed the caption";
+      case "set_filters": return `changed filters: ${Object.keys(a || {}).join(", ")}`;
+      case "set_layout": return `switched the layout to ${a.layout}`;
+      case "reset_view": return "reset the view";
+      case "uno_ls": return `listed UNO ${a.path || "/"}`;
+      case "uno_read": return `read UNO ${a.path}${a.from ? `:${a.from}${a.to ? `-${a.to}` : ""}` : ""}`;
+      case "uno_grep": return `searched UNO for /${a.pattern}/${a.path ? ` in ${a.path}` : ""}`;
+      default: return name;
+    }
+  }
+
+  function parseArgs(text) { try { return JSON.parse(text || "{}"); } catch (e) { return null; } }
+  function pretty(text) { try { return JSON.stringify(JSON.parse(text), null, 1); } catch (e) { return String(text); } }
+
+  function addChip(tc, parent) {
+    const args = parseArgs(tc.function.arguments);
+    const chip = el("details", { class: "tool running" },
+      el("summary", null, el("span", { class: "tool-name" }, tc.function.name), " ", toolSummary(tc.function.name, args)),
+      el("div", { class: "tool-body" }, el("div", { class: "muted" }, "arguments"), el("pre", null, pretty(tc.function.arguments))));
+    chips.set(tc.id, chip);
+    (parent || log).append(chip);
+    scroll();
+    return chip;
+  }
+
+  function finishChip(tc, tm) {
+    const chip = chips.get(tc.id) || addChip(tc);
+    chip.classList.remove("running");
+    chip.classList.toggle("error", !!tm.is_error);
+    const body = chip.querySelector(".tool-body");
+    body.append(el("div", { class: "muted" }, tm.is_error ? "error" : "result"), el("pre", null, pretty(tm.content)));
+    if (tm.is_error) {
+      const e = parseArgs(tm.content);
+      chip.querySelector("summary").append(el("span", { class: "tool-err" }, ` — ${(e && e.error) || "error"}`));
+    }
+  }
+
+  function bubble(cls, ...children) {
+    const b = el("div", { class: `msg ${cls}` }, ...children);
+    log.append(b);
+    scroll();
+    return b;
+  }
+
+  function scroll() { log.scrollTop = log.scrollHeight; }
+
+  function renderHistory() {
+    setChildren(log);
+    chips.clear();
+    const results = new Map(tresAgent.history.filter(m => m.role === "tool").map(m => [m.tool_call_id, m]));
+    for (const m of tresAgent.history) {
+      if (m.role === "user") bubble("user", m.display || m.content);
+      else if (m.role === "assistant") {
+        if (m.content) bubble("assistant", renderMarkdown(m.content));
+        for (const tc of m.tool_calls || []) {
+          addChip(tc);
+          if (results.has(tc.id)) finishChip(tc, results.get(tc.id));
+        }
+      } else if (m.role === "note") bubble(m.error ? "note error" : "note", m.content);
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------ //
+  // agent events
+  // ------------------------------------------------------------------------------------------ //
+  const ui = {
+    onEnabled(health) {
+      tabs.hidden = false;
+      if (!health.llm || !health.llm.configured) {
+        notice.hidden = false;
+        setChildren(notice, "The model API is not configured. Restart the helper with ",
+          el("code", null, "TRES_LLM_BASE_URL"), " and ", el("code", null, "TRES_LLM_KEY"), " set (see the README).");
+      }
+      renderHistory();
+      syncControls();
+    },
+    onReady() { if (tresAgent.adapter) notice.hidden = true; syncControls(); },
+    onModels(models, current) {
+      setChildren(modelSel, models.map(m => el("option", { value: m }, m)));
+      modelSel.value = current || "";
+      modelSel.hidden = !models.length;
+    },
+    onUser(text) { bubble("user", text); },
+    onAssistantStart() { streamText = ""; streamEl = bubble("assistant streaming"); },
+    onDelta(t) {
+      streamText += t;
+      if (streamEl) { streamEl.textContent = streamText; scroll(); }
+    },
+    onAssistant(msg) {
+      if (streamEl) {
+        if (msg.content) { setChildren(streamEl, renderMarkdown(msg.content)); streamEl.classList.remove("streaming"); }
+        else streamEl.remove();
+        streamEl = null;
+      }
+      for (const tc of msg.tool_calls || []) addChip(tc);
+    },
+    onToolStart() {},
+    onToolDone(tc, tm) { finishChip(tc, tm); },
+    onNote(text, error) {
+      if (streamEl && !streamText) { streamEl.remove(); }
+      else if (streamEl) streamEl.classList.remove("streaming");
+      streamEl = null;
+      bubble(error ? "note error" : "note", text);
+    },
+    onBusy() { syncControls(); },
+    onReset() { renderHistory(); syncControls(); },
+  };
+
+  function syncControls() {
+    const busy = tresAgent.busy;
+    sendBtn.disabled = busy || !tresAgent.adapter;
+    stopBtn.hidden = !busy;
+    sendBtn.hidden = busy;
+    input.disabled = !tresAgent.adapter;
+  }
+
+  form.addEventListener("submit", ev => {
+    ev.preventDefault();
+    const text = input.value.trim();
+    if (!text || tresAgent.busy) return;
+    input.value = "";
+    tresAgent.send(text);
+  });
+  input.addEventListener("keydown", ev => {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); form.requestSubmit(); }
+  });
+  stopBtn.addEventListener("click", () => tresAgent.stop());
+  $("chat-new").addEventListener("click", () => tresAgent.newChat());
+  modelSel.addEventListener("change", () => tresAgent.setModel(modelSel.value));
+
+  tresAgent.ui = ui;
+  return { showTab, renderMarkdown, renderHistory, toolSummary, ui };
+})();
+window.chatUI = chatUI;

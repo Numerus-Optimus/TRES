@@ -45,7 +45,7 @@ function describeEvent(e) {
   const name = id => (id && typeof byId !== "undefined" && byId.get(id) ? byId.get(id).label : id);
   switch (e.type) {
     case "focus": return `${{ click: "clicked", panel: "followed a panel link to", search: "searched for",
-      keyboard: "selected", hash: "opened a link to", agent: "focused" }[e.via] || "focused"} ${name(e.id)} (${e.id})`;
+      keyboard: "selected", hash: "opened a link to", chat: "followed a chat link to", agent: "focused" }[e.via] || "focused"} ${name(e.id)} (${e.id})`;
     case "clear": return "cleared the focus";
     case "clear-highlight": return "cleared the highlight";
     case "filter": return `${e.value ? "turned on" : "turned off"} ${e.key}`;

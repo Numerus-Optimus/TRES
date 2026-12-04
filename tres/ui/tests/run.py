@@ -40,7 +40,7 @@ PAGE_FILE = serve.PAGE
 
 # (name, kind): "py" = tres.ui.tests.check_<name>.run(ctx); "page" = pages/<name>.html; "file" = file:// open
 GROUPS = [("probe", "py"), ("serve", "py"), ("static", "file"), ("layout", "page"), ("panel", "page"),
-          ("commands", "page")]
+          ("commands", "page"), ("chat_fake", "page")]
 
 
 # --------------------------------------------------------------------------- #
