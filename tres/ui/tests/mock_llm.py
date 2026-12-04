@@ -134,6 +134,9 @@ class MockLLM:
         auth = h.headers.get("Authorization")
         self.requests.append({"method": h.command, "path": h.path, "auth": auth, "body": body,
                               "headers": {k.lower(): v for k, v in h.headers.items()}})
+        known = {("GET", "/v1/models"), ("POST", "/v1/messages"), ("POST", "/v1/chat/completions")}
+        if (h.command, h.path) not in known:              # unknown paths: 404 before any key check
+            return self._send_json(h, 404, {"error": {"message": f"no route {h.command} {h.path}"}})
         if self.key is not None and auth != f"Bearer {self.key}":
             # echo what was sent, so a test can check that callers scrub it from what they print
             return self._send_json(h, 401, {"error": {"message": f"bad credentials: {auth}"}})

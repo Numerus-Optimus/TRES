@@ -9,7 +9,7 @@ const chatUI = (() => {
   const $ = id => document.getElementById(id);
   const chat = $("chat"), log = $("chat-log"), form = $("chat-form"), grip = $("chat-resize"), fold = $("chat-collapse"),
     input = $("chat-input"), sendBtn = $("chat-send"), stopBtn = $("chat-stop"), modelSel = $("chat-model"),
-    notice = $("chat-notice");
+    notice = $("chat-notice"), setupBox = $("chat-setup"), apiBtn = $("chat-api");
   let streamEl = null, streamText = "";
   const chips = new Map();                          // tool_call_id -> chip element
 
@@ -249,20 +249,19 @@ const chatUI = (() => {
       const h = Number(recall(HEIGHT_KEY));
       if (h) setHeight(h, false);
       setFolded(recall(FOLD_KEY) === "1", false);
-      if (!health.llm || !health.llm.configured) {
+      const off = !!(health.llm && health.llm.disabled);
+      apiBtn.hidden = off;
+      if (off) {
         notice.hidden = false;
-        const llm = health.llm || {};
-        setChildren(notice, "The model API is not configured. Restart the helper with ",
-          !llm.has_key ? [el("code", null, "TRES_LLM_KEY"), " set to your ID"] : null,
-          !llm.has_key && !llm.has_base ? ", and " : null,
-          !llm.has_base ? ["the API's base URL in ", el("code", null, "TRES_LLM_BASE_URL"), " or ",
-            el("code", null, "tres/ui/settings.local.json")] : null, ". See the README.");
+        setChildren(notice, "The model API is off: the helper was started with ", el("code", null, "--no-llm"), ".");
       }
       renderHistory();
       syncControls();
       renderPanel();                                 // adds "Ask about this" to the node panel
     },
-    onReady() { if (tresAgent.adapter) notice.hidden = true; syncControls(); },
+    onReady() { if (tresAgent.adapter) { notice.hidden = true; showSetup(false); } syncControls(); },
+    onSetup(cfg) { showSetup(true); setupStep1(cfg); },
+    onSetupDone() { showSetup(false); input.focus(); },
     onModels(models, current) {
       setChildren(modelSel, models.map(m => el("option", { value: m }, m)));
       modelSel.value = current || "";
@@ -320,6 +319,93 @@ const chatUI = (() => {
     if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); form.requestSubmit(); }
   });
   stopBtn.addEventListener("click", () => tresAgent.stop());
+
+  // ------------------------------------------------------------------------------------------ //
+  // model API setup: 1. the address (a saved one, or a new one), 2. the key (to the helper's memory)
+  // ------------------------------------------------------------------------------------------ //
+  function showSetup(on) {
+    chat.classList.toggle("setup", on);
+    setupBox.hidden = !on;
+    if (on) setFolded(false, false);
+  }
+
+  function setupStep1(cfg, error) {
+    const urls = cfg.saved || [], pickName = "api-url";
+    const current = cfg.base || urls[0] || "";
+    const newRadio = el("input", { type: "radio", name: pickName, value: "", checked: urls.length ? null : "" });
+    const newInput = el("input", { type: "url", class: "setup-url", placeholder: "https://host/path/v1",
+      "aria-label": "New API address", spellcheck: "false" });
+    newInput.addEventListener("focus", () => { newRadio.checked = true; });
+    const err = el("div", { class: "setup-error", role: "alert" }, error || "");
+    const go = el("button", { type: "button", class: "primary" }, "Continue");
+    go.addEventListener("click", async () => {
+      const pick = setupBox.querySelector(`input[name="${pickName}"]:checked`);
+      const url = !pick || !pick.value ? newInput.value.trim() : pick.value;
+      if (!url) { err.textContent = "Choose an address or enter one."; return; }
+      go.disabled = true;
+      err.textContent = "Checking the address…";
+      try { setupStep2(await tresAgent.configureApi({ base_url: url })); }
+      catch (e) { err.textContent = e.message; go.disabled = false; }
+    });
+    newInput.addEventListener("keydown", ev => { if (ev.key === "Enter") go.click(); });
+    const cancel = cfg.configured ? el("button", { type: "button" }, "Cancel") : null;
+    if (cancel) cancel.addEventListener("click", () => showSetup(false));
+    setChildren(setupBox,
+      el("h4", null, "Connect a model API"),
+      el("p", { class: "muted" }, "An OpenAI-compatible API, e.g. your lab's: the address is the part before ",
+        el("code", null, "/chat/completions"), ". The address you pick is saved in ",
+        el("code", null, "tres/ui/settings.local.json"), ", which git ignores."),
+      el("div", { class: "setup-opts", role: "radiogroup", "aria-label": "API address" },
+        urls.map(u => el("label", { class: "setup-opt" },
+          el("input", { type: "radio", name: pickName, value: u, checked: u === current ? "" : null }),
+          el("code", null, u), u === cfg.base ? el("span", { class: "muted" }, " (in use)") : null)),
+        el("label", { class: "setup-opt" }, newRadio, urls.length ? "Another address: " : "Address: ", newInput)),
+      err, el("div", { class: "setup-actions" }, cancel, go));
+    (urls.length ? go : newInput).focus();
+  }
+
+  function setupStep2(cfg, error) {
+    let host = cfg.base;
+    try { host = new URL(cfg.base).host; } catch (e) { /* keep the address */ }
+    const key = el("input", { type: "password", class: "setup-key", autocomplete: "off", spellcheck: "false",
+      "aria-label": `Your key for ${host}`, placeholder: cfg.has_key ? "a key is set: type a new one to replace it" : "your ID or API key" });
+    const show = el("input", { type: "checkbox" });
+    show.addEventListener("change", () => { key.type = show.checked ? "text" : "password"; });
+    const err = el("div", { class: "setup-error", role: "alert" }, error || "");
+    const connect = el("button", { type: "button", class: "primary" }, "Connect");
+    const back = el("button", { type: "button" }, "Back");
+    const keep = cfg.has_key ? el("button", { type: "button" }, cfg.key_from_env ? "Keep the key from TRES_LLM_KEY" : "Keep the current key") : null;
+    const done = async btn => {
+      btn.disabled = true;
+      err.textContent = "Connecting…";
+      try { await tresAgent.finishSetup(); }
+      catch (e) { err.textContent = e.message; btn.disabled = false; }
+    };
+    connect.addEventListener("click", async () => {
+      const v = key.value;
+      if (!v.trim()) { err.textContent = "Enter your key."; key.focus(); return; }
+      connect.disabled = true;
+      try { await tresAgent.configureApi({ key: v }); }
+      catch (e) { err.textContent = e.message; connect.disabled = false; return; }
+      finally { key.value = ""; }                    // the page keeps no copy
+      await done(connect);
+    });
+    key.addEventListener("keydown", ev => { if (ev.key === "Enter") connect.click(); });
+    back.addEventListener("click", async () => setupStep1(await tresAgent.getApiConfig()));
+    if (keep) keep.addEventListener("click", () => done(keep));
+    setChildren(setupBox,
+      el("h4", null, `Your key for ${host}`),
+      el("p", { class: "muted" }, "Your ID or API key. The local helper keeps it in memory until it stops; it is never ",
+        "saved in the page, in a file or in the chat. A wrong key shows up as an error on your first question."),
+      el("div", { class: "setup-keyrow" }, key, el("label", null, show, " show")),
+      err, el("div", { class: "setup-actions" }, back, keep, connect));
+    key.focus();
+  }
+
+  apiBtn.addEventListener("click", async () => {
+    try { const c = await tresAgent.getApiConfig(); showSetup(true); setupStep1(c); }
+    catch (e) { ui.onNote(`Could not read the model API settings: ${e.message}`, true); }
+  });
 
   // ------------------------------------------------------------------------------------------ //
   // ask about a node, export, tour

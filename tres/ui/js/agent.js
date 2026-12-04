@@ -316,7 +316,10 @@ const tresAgent = (() => {
       }
     } catch (e) {
       if (e && e.name === "AbortError") note("Stopped.");
-      else note(`The model request failed: ${String((e && e.message) || e)}`, true);
+      else {
+        const msg = String((e && e.message) || e);
+        note(`The model request failed: ${msg}` + (/\b(401|403)\b/.test(msg) ? " Check the address and your key with API…." : ""), true);
+      }
     } finally {
       const used = turnUsage(agent.history.length - 1);
       if (used) note(`Tokens for this question: ${used.input} in, ${used.output} out (${used.calls} model call${used.calls === 1 ? "" : "s"}).`, false, "usage");
@@ -398,18 +401,46 @@ const tresAgent = (() => {
     load();
     agent.enabled = true;
     emit("onEnabled", health);
-    if (agent.llmConfigured && typeof openaiCompatAdapter === "function") {
-      useAdapter(openaiCompatAdapter({ api }), agent.model);
-      try {
-        const m = await apiJson("/api/llm/models");
-        agent.models = m.models || [];
-        if (!agent.model || !agent.models.includes(agent.model)) agent.model = preferredModel(agent.models);
-        emit("onModels", agent.models, agent.model);
-      } catch (e) {
-        emit("onNote", `Could not list the models: ${e.message}`, true);
-      }
-    }
+    if (health.llm && health.llm.disabled) return true;           // --no-llm: graph and UNO only
+    if (agent.llmConfigured) await connectModel();
+    else await openSetup();                                     // ask for the address and the key
     return true;
+  }
+
+  /** Use the helper's model API: the OpenAI-format adapter and the model menu. */
+  async function connectModel() {
+    useAdapter(openaiCompatAdapter({ api }), agent.model);
+    try {
+      const m = await apiJson("/api/llm/models");
+      agent.models = m.models || [];
+      if (!agent.model || !agent.models.includes(agent.model)) agent.model = preferredModel(agent.models);
+      emit("onModels", agent.models, agent.model);
+    } catch (e) {
+      emit("onNote", `Could not list the models: ${e.message}`, true);
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------ //
+  // setting the model API up from the page (the key goes to the helper's memory, nowhere else)
+  // ------------------------------------------------------------------------------------------ //
+  const getApiConfig = () => apiJson("/api/llm/config");
+  async function openSetup() {
+    const c = await getApiConfig();
+    emit("onSetup", c);
+    return c;
+  }
+  /** body: { base_url } and/or { key }. -> the config (address, saved addresses, has_key; never the key) */
+  async function configureApi(body) {
+    const c = await apiJson("/api/llm/config", { method: "POST", body });
+    agent.llmConfigured = !!c.configured;
+    return c;
+  }
+  async function finishSetup() {
+    const c = await getApiConfig();
+    agent.llmConfigured = !!c.configured;
+    if (!c.configured) throw new Error("the model API still needs an address and a key");
+    await connectModel();
+    emit("onSetupDone", c);
   }
 
   function preferredModel(models) {
@@ -473,6 +504,7 @@ const tresAgent = (() => {
     send, stop, newChat, useAdapter, boot, setModel, api, apiJson, runTool, validate, toolDefs,
     systemPrompt, contextBlock, buildMessages, nodeIndex, limits: { MAX_ROUNDS, RESULT_MAX, KEEP_FULL_TURNS },
     transcript, tourSteps, startTour, tourNext, endTour, tour,
+    getApiConfig, openSetup, configureApi, finishSetup,
     TOOLS,
   };
   return agent;

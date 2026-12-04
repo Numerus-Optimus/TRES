@@ -71,4 +71,4 @@ plans/
 /build/
 
 # Local settings for the graph agent's helper (the model API's address): never published
-tres/ui/settings.local.json
+tres/ui/settings.local.json*

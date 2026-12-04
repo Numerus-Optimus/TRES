@@ -190,6 +190,27 @@ aside.side {
 .chat.collapsed { height: auto !important; }
 .chat.collapsed .chat-main { display: none; }
 .chat-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.chat.setup .chat-log, .chat.setup .chat-form, .chat.setup .chat-tour { display: none; }
+.chat-setup { flex: 1; min-height: 0; overflow: auto; padding: 10px 14px; max-width: 760px; }
+.chat-setup[hidden] { display: none; }
+.chat-setup h4 { margin: 0 0 4px; font-size: 14px; }
+.chat-setup p { margin: 0 0 8px; }
+.setup-opts { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.setup-opt { display: flex; align-items: center; gap: 6px; }
+.setup-opt code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.setup-url, .setup-key {
+  flex: 1; min-width: 0; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink-1);
+  background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px;
+}
+.setup-keyrow { display: flex; align-items: center; gap: 8px; margin: 6px 0; max-width: 520px; }
+.setup-error { min-height: 1.4em; color: var(--ink-1); }
+.setup-error:not(:empty) { border-left: 3px solid var(--c-discrete); padding-left: 8px; }
+.setup-actions { display: flex; gap: 6px; margin-top: 4px; }
+.setup-actions button {
+  font: inherit; color: var(--ink-1); background: var(--surface-1); cursor: pointer;
+  border: 1px solid var(--border); border-radius: 6px; padding: 3px 12px;
+}
+.setup-actions button.primary { border-color: var(--ink-1); font-weight: 600; }
 .chat-resize { position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: ns-resize; z-index: 5; }
 .chat-resize:hover, .chat-resize:focus-visible { background: var(--grid); outline: none; }
 .chat.collapsed .chat-resize { display: none; }
@@ -344,6 +365,7 @@ aside.side {
           <strong>Chat</strong>
           <select id="chat-model" aria-label="Model" hidden></select>
           <span class="spacer"></span>
+          <button type="button" id="chat-api" title="Choose the model API's address and enter your key">API…</button>
           <button type="button" id="chat-tour-open" title="Replay the graph actions of an exported chat, one step at a time">Tour…</button>
           <input type="file" id="chat-tour-file" accept="application/json,.json" hidden>
           <button type="button" id="chat-export" title="Save the conversation and its tool calls as JSON">Export</button>
@@ -351,6 +373,7 @@ aside.side {
         </div>
         <div class="chat-main" id="chat-main">
           <div class="chat-notice" id="chat-notice" hidden></div>
+          <div class="chat-setup" id="chat-setup" aria-label="Model API setup" hidden></div>
           <div class="chat-tour" id="chat-tour" hidden>
             <span id="chat-tour-text"></span>
             <span class="spacer"></span>
@@ -2347,7 +2370,10 @@ const tresAgent = (() => {
       }
     } catch (e) {
       if (e && e.name === "AbortError") note("Stopped.");
-      else note(`The model request failed: ${String((e && e.message) || e)}`, true);
+      else {
+        const msg = String((e && e.message) || e);
+        note(`The model request failed: ${msg}` + (/\b(401|403)\b/.test(msg) ? " Check the address and your key with API…." : ""), true);
+      }
     } finally {
       const used = turnUsage(agent.history.length - 1);
       if (used) note(`Tokens for this question: ${used.input} in, ${used.output} out (${used.calls} model call${used.calls === 1 ? "" : "s"}).`, false, "usage");
@@ -2429,18 +2455,46 @@ const tresAgent = (() => {
     load();
     agent.enabled = true;
     emit("onEnabled", health);
-    if (agent.llmConfigured && typeof openaiCompatAdapter === "function") {
-      useAdapter(openaiCompatAdapter({ api }), agent.model);
-      try {
-        const m = await apiJson("/api/llm/models");
-        agent.models = m.models || [];
-        if (!agent.model || !agent.models.includes(agent.model)) agent.model = preferredModel(agent.models);
-        emit("onModels", agent.models, agent.model);
-      } catch (e) {
-        emit("onNote", `Could not list the models: ${e.message}`, true);
-      }
-    }
+    if (health.llm && health.llm.disabled) return true;           // --no-llm: graph and UNO only
+    if (agent.llmConfigured) await connectModel();
+    else await openSetup();                                     // ask for the address and the key
     return true;
+  }
+
+  /** Use the helper's model API: the OpenAI-format adapter and the model menu. */
+  async function connectModel() {
+    useAdapter(openaiCompatAdapter({ api }), agent.model);
+    try {
+      const m = await apiJson("/api/llm/models");
+      agent.models = m.models || [];
+      if (!agent.model || !agent.models.includes(agent.model)) agent.model = preferredModel(agent.models);
+      emit("onModels", agent.models, agent.model);
+    } catch (e) {
+      emit("onNote", `Could not list the models: ${e.message}`, true);
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------ //
+  // setting the model API up from the page (the key goes to the helper's memory, nowhere else)
+  // ------------------------------------------------------------------------------------------ //
+  const getApiConfig = () => apiJson("/api/llm/config");
+  async function openSetup() {
+    const c = await getApiConfig();
+    emit("onSetup", c);
+    return c;
+  }
+  /** body: { base_url } and/or { key }. -> the config (address, saved addresses, has_key; never the key) */
+  async function configureApi(body) {
+    const c = await apiJson("/api/llm/config", { method: "POST", body });
+    agent.llmConfigured = !!c.configured;
+    return c;
+  }
+  async function finishSetup() {
+    const c = await getApiConfig();
+    agent.llmConfigured = !!c.configured;
+    if (!c.configured) throw new Error("the model API still needs an address and a key");
+    await connectModel();
+    emit("onSetupDone", c);
   }
 
   function preferredModel(models) {
@@ -2504,6 +2558,7 @@ const tresAgent = (() => {
     send, stop, newChat, useAdapter, boot, setModel, api, apiJson, runTool, validate, toolDefs,
     systemPrompt, contextBlock, buildMessages, nodeIndex, limits: { MAX_ROUNDS, RESULT_MAX, KEEP_FULL_TURNS },
     transcript, tourSteps, startTour, tourNext, endTour, tour,
+    getApiConfig, openSetup, configureApi, finishSetup,
     TOOLS,
   };
   return agent;
@@ -2523,7 +2578,7 @@ const chatUI = (() => {
   const $ = id => document.getElementById(id);
   const chat = $("chat"), log = $("chat-log"), form = $("chat-form"), grip = $("chat-resize"), fold = $("chat-collapse"),
     input = $("chat-input"), sendBtn = $("chat-send"), stopBtn = $("chat-stop"), modelSel = $("chat-model"),
-    notice = $("chat-notice");
+    notice = $("chat-notice"), setupBox = $("chat-setup"), apiBtn = $("chat-api");
   let streamEl = null, streamText = "";
   const chips = new Map();                          // tool_call_id -> chip element
 
@@ -2763,20 +2818,19 @@ const chatUI = (() => {
       const h = Number(recall(HEIGHT_KEY));
       if (h) setHeight(h, false);
       setFolded(recall(FOLD_KEY) === "1", false);
-      if (!health.llm || !health.llm.configured) {
+      const off = !!(health.llm && health.llm.disabled);
+      apiBtn.hidden = off;
+      if (off) {
         notice.hidden = false;
-        const llm = health.llm || {};
-        setChildren(notice, "The model API is not configured. Restart the helper with ",
-          !llm.has_key ? [el("code", null, "TRES_LLM_KEY"), " set to your ID"] : null,
-          !llm.has_key && !llm.has_base ? ", and " : null,
-          !llm.has_base ? ["the API's base URL in ", el("code", null, "TRES_LLM_BASE_URL"), " or ",
-            el("code", null, "tres/ui/settings.local.json")] : null, ". See the README.");
+        setChildren(notice, "The model API is off: the helper was started with ", el("code", null, "--no-llm"), ".");
       }
       renderHistory();
       syncControls();
       renderPanel();                                 // adds "Ask about this" to the node panel
     },
-    onReady() { if (tresAgent.adapter) notice.hidden = true; syncControls(); },
+    onReady() { if (tresAgent.adapter) { notice.hidden = true; showSetup(false); } syncControls(); },
+    onSetup(cfg) { showSetup(true); setupStep1(cfg); },
+    onSetupDone() { showSetup(false); input.focus(); },
     onModels(models, current) {
       setChildren(modelSel, models.map(m => el("option", { value: m }, m)));
       modelSel.value = current || "";
@@ -2834,6 +2888,93 @@ const chatUI = (() => {
     if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); form.requestSubmit(); }
   });
   stopBtn.addEventListener("click", () => tresAgent.stop());
+
+  // ------------------------------------------------------------------------------------------ //
+  // model API setup: 1. the address (a saved one, or a new one), 2. the key (to the helper's memory)
+  // ------------------------------------------------------------------------------------------ //
+  function showSetup(on) {
+    chat.classList.toggle("setup", on);
+    setupBox.hidden = !on;
+    if (on) setFolded(false, false);
+  }
+
+  function setupStep1(cfg, error) {
+    const urls = cfg.saved || [], pickName = "api-url";
+    const current = cfg.base || urls[0] || "";
+    const newRadio = el("input", { type: "radio", name: pickName, value: "", checked: urls.length ? null : "" });
+    const newInput = el("input", { type: "url", class: "setup-url", placeholder: "https://host/path/v1",
+      "aria-label": "New API address", spellcheck: "false" });
+    newInput.addEventListener("focus", () => { newRadio.checked = true; });
+    const err = el("div", { class: "setup-error", role: "alert" }, error || "");
+    const go = el("button", { type: "button", class: "primary" }, "Continue");
+    go.addEventListener("click", async () => {
+      const pick = setupBox.querySelector(`input[name="${pickName}"]:checked`);
+      const url = !pick || !pick.value ? newInput.value.trim() : pick.value;
+      if (!url) { err.textContent = "Choose an address or enter one."; return; }
+      go.disabled = true;
+      err.textContent = "Checking the address…";
+      try { setupStep2(await tresAgent.configureApi({ base_url: url })); }
+      catch (e) { err.textContent = e.message; go.disabled = false; }
+    });
+    newInput.addEventListener("keydown", ev => { if (ev.key === "Enter") go.click(); });
+    const cancel = cfg.configured ? el("button", { type: "button" }, "Cancel") : null;
+    if (cancel) cancel.addEventListener("click", () => showSetup(false));
+    setChildren(setupBox,
+      el("h4", null, "Connect a model API"),
+      el("p", { class: "muted" }, "An OpenAI-compatible API, e.g. your lab's: the address is the part before ",
+        el("code", null, "/chat/completions"), ". The address you pick is saved in ",
+        el("code", null, "tres/ui/settings.local.json"), ", which git ignores."),
+      el("div", { class: "setup-opts", role: "radiogroup", "aria-label": "API address" },
+        urls.map(u => el("label", { class: "setup-opt" },
+          el("input", { type: "radio", name: pickName, value: u, checked: u === current ? "" : null }),
+          el("code", null, u), u === cfg.base ? el("span", { class: "muted" }, " (in use)") : null)),
+        el("label", { class: "setup-opt" }, newRadio, urls.length ? "Another address: " : "Address: ", newInput)),
+      err, el("div", { class: "setup-actions" }, cancel, go));
+    (urls.length ? go : newInput).focus();
+  }
+
+  function setupStep2(cfg, error) {
+    let host = cfg.base;
+    try { host = new URL(cfg.base).host; } catch (e) { /* keep the address */ }
+    const key = el("input", { type: "password", class: "setup-key", autocomplete: "off", spellcheck: "false",
+      "aria-label": `Your key for ${host}`, placeholder: cfg.has_key ? "a key is set: type a new one to replace it" : "your ID or API key" });
+    const show = el("input", { type: "checkbox" });
+    show.addEventListener("change", () => { key.type = show.checked ? "text" : "password"; });
+    const err = el("div", { class: "setup-error", role: "alert" }, error || "");
+    const connect = el("button", { type: "button", class: "primary" }, "Connect");
+    const back = el("button", { type: "button" }, "Back");
+    const keep = cfg.has_key ? el("button", { type: "button" }, cfg.key_from_env ? "Keep the key from TRES_LLM_KEY" : "Keep the current key") : null;
+    const done = async btn => {
+      btn.disabled = true;
+      err.textContent = "Connecting…";
+      try { await tresAgent.finishSetup(); }
+      catch (e) { err.textContent = e.message; btn.disabled = false; }
+    };
+    connect.addEventListener("click", async () => {
+      const v = key.value;
+      if (!v.trim()) { err.textContent = "Enter your key."; key.focus(); return; }
+      connect.disabled = true;
+      try { await tresAgent.configureApi({ key: v }); }
+      catch (e) { err.textContent = e.message; connect.disabled = false; return; }
+      finally { key.value = ""; }                    // the page keeps no copy
+      await done(connect);
+    });
+    key.addEventListener("keydown", ev => { if (ev.key === "Enter") connect.click(); });
+    back.addEventListener("click", async () => setupStep1(await tresAgent.getApiConfig()));
+    if (keep) keep.addEventListener("click", () => done(keep));
+    setChildren(setupBox,
+      el("h4", null, `Your key for ${host}`),
+      el("p", { class: "muted" }, "Your ID or API key. The local helper keeps it in memory until it stops; it is never ",
+        "saved in the page, in a file or in the chat. A wrong key shows up as an error on your first question."),
+      el("div", { class: "setup-keyrow" }, key, el("label", null, show, " show")),
+      err, el("div", { class: "setup-actions" }, back, keep, connect));
+    key.focus();
+  }
+
+  apiBtn.addEventListener("click", async () => {
+    try { const c = await tresAgent.getApiConfig(); showSetup(true); setupStep1(c); }
+    catch (e) { ui.onNote(`Could not read the model API settings: ${e.message}`, true); }
+  });
 
   // ------------------------------------------------------------------------------------------ //
   // ask about a node, export, tour

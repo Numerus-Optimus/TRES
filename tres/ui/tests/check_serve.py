@@ -19,7 +19,7 @@ import threading
 from pathlib import Path
 
 from tres.core.search_space import load_catalog
-from tres.ui import serve
+from tres.ui import serve, settings
 from tres.ui.build_option_graph import uno_commit
 from tres.ui.tests.common import Checks, free_port, main_for
 from tres.ui.tests.mock_llm import MockLLM
@@ -80,6 +80,18 @@ def start(cfg: serve.Config):
 
 def run(ctx) -> Checks:
     c = Checks("serve")
+    real_local = settings.LOCAL_FILE                 # never touch the real tres/ui/settings.local.json
+    with tempfile.TemporaryDirectory(prefix="tres-settings-") as stmp:
+        settings.LOCAL_FILE = Path(stmp) / "settings.local.json"
+        try:
+            _run(c)
+        finally:
+            settings.LOCAL_FILE = real_local
+    _settings_checks(c)
+    return c
+
+
+def _run(c: Checks) -> None:
     with tempfile.TemporaryDirectory(prefix="tres-serve-") as tmp:
         root = Path(tmp)
         pinned, head = make_repo(root)
@@ -178,6 +190,42 @@ def run(ctx) -> Checks:
             off_httpd.shutdown()
             off_httpd.server_close()
 
+            # --- setting the model API up from the page ------------------------------------------------
+            st, r, _ = get("GET", "/api/llm/config")
+            c("config: address in use, never the key", st == 200 and r["base"] == llm.base and r["has_key"]
+              and KEY not in json.dumps(r), r)
+            bad = {"x": 1}, {"base_url": "ftp://h/v1"}, {"base_url": "https://u:p@h.example/v1"}, {"key": "a\nb"}, {}
+            res = [get("POST", "/api/llm/config", body=b)[0] for b in bad]
+            c("config: bad requests refused", all(x == 400 for x in res), res)
+            st, r, _ = get("POST", "/api/llm/config", body={"base_url": "http://127.0.0.1:9/v1"})
+            c("config: an address with no model list is refused", st == 400 and "no answer" in r["error"], r)
+            c("config: nothing changed by the refusals", cfg.llm.base == llm.base and cfg.llm.key == KEY)
+            st, r, _ = get("POST", "/api/llm/config", body={"key": "another-key-5"})
+            c("config: a key from the page goes to memory", st == 200 and r["has_key"] and cfg.llm.key == "another-key-5"
+              and "another-key-5" not in json.dumps(r))
+            other = MockLLM().start()                          # a second API, open model list
+            try:
+                st, r, _ = get("POST", "/api/llm/config", body={"base_url": other.base[:-len("/v1")]})
+                c("config: a new address is completed with /v1 and drops the key", st == 200 and r["base"] == other.base
+                  and not r["has_key"] and cfg.llm.key == "", r)
+                saved = json.loads(settings.LOCAL_FILE.read_text())
+                c("config: the address is saved locally, the key never", saved["llm_base_url"] == other.base
+                  and other.base in saved["llm_base_urls"] and "another-key-5" not in json.dumps(saved) and KEY not in json.dumps(saved), saved)
+                c("config: models need a key again", get("GET", "/api/llm/models")[0] == 503)
+                st, r, _ = get("POST", "/api/llm/config", body={"base_url": llm.base, "key": KEY})
+                c("config: address and key in one request", st == 200 and r["configured"] and cfg.llm.base == llm.base
+                  and r["saved"][:2] == [llm.base, other.base], r)
+            finally:
+                other.stop()
+            off = serve.Config(token=TOKEN, port=free_port(), uno=cfg.uno, llm=serve.ModelApi(None, None), quiet=True,
+                               llm_disabled=True)
+            off_httpd = start(off)
+            oc = Client(off.port)
+            c("--no-llm: health says so, setup refused", oc("GET", "/api/health")[1]["llm"]["disabled"] is True
+              and oc("POST", "/api/llm/config", body={"key": "k"})[0] == 403 and oc("GET", "/api/llm/models")[0] == 503)
+            off_httpd.shutdown()
+            off_httpd.server_close()
+
             # --- a clone without the commit -------------------------------------------------------
             missing = serve.UnoRepo(root, "0123456789abcdef")
             c("missing commit reported", not missing.ok and "no commit" in missing.error, missing.error)
@@ -198,8 +246,8 @@ def run(ctx) -> Checks:
             httpd.server_close()
             llm.stop()
 
+def _settings_checks(c: Checks) -> None:
     # --- where the model API is: env, else the local file; a base given without /v1; chat models only ---
-    from tres.ui import settings
     saved_env, saved_file = os.environ.pop("TRES_LLM_BASE_URL", None), settings.LOCAL_FILE
     with tempfile.TemporaryDirectory(prefix="tres-settings-") as tmp:
         try:
@@ -249,7 +297,6 @@ def run(ctx) -> Checks:
                                   text=True, check=True).stdout.splitlines()[a - 1:b]
             c(f"real clone: {ref} reads as the catalogue cites", got == [f"{i}: {t}" for i, t in zip(range(a, b + 1), want)],
               got[:3])
-    return c
 
 
 if __name__ == "__main__":

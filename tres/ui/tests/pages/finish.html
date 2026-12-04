@@ -43,9 +43,9 @@ T.main(async () => {
   d.getElementById("chat-collapse").click();
   await T.load();
   await T.sleep(300);
-  T.check("size and fold remembered after a reload", T.d.getElementById("chat").classList.contains("collapsed")
+  T.check("size and fold remembered after a reload (the setup prompt unfolds it without forgetting)",
+    T.w.localStorage.getItem("tres-chat-folded") === "1" && !T.d.getElementById("chat").classList.contains("collapsed")
     && Math.round(parseFloat(T.d.getElementById("chat").style.height)) === Math.round(h2), T.d.getElementById("chat").style.height);
-  T.d.getElementById("chat-collapse").click();
   T.w.localStorage.removeItem("tres-chat-height");
   T.w.localStorage.removeItem("tres-chat-folded");
   await T.load();

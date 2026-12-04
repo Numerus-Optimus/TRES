@@ -190,6 +190,27 @@ aside.side {
 .chat.collapsed { height: auto !important; }
 .chat.collapsed .chat-main { display: none; }
 .chat-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.chat.setup .chat-log, .chat.setup .chat-form, .chat.setup .chat-tour { display: none; }
+.chat-setup { flex: 1; min-height: 0; overflow: auto; padding: 10px 14px; max-width: 760px; }
+.chat-setup[hidden] { display: none; }
+.chat-setup h4 { margin: 0 0 4px; font-size: 14px; }
+.chat-setup p { margin: 0 0 8px; }
+.setup-opts { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.setup-opt { display: flex; align-items: center; gap: 6px; }
+.setup-opt code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.setup-url, .setup-key {
+  flex: 1; min-width: 0; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink-1);
+  background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px;
+}
+.setup-keyrow { display: flex; align-items: center; gap: 8px; margin: 6px 0; max-width: 520px; }
+.setup-error { min-height: 1.4em; color: var(--ink-1); }
+.setup-error:not(:empty) { border-left: 3px solid var(--c-discrete); padding-left: 8px; }
+.setup-actions { display: flex; gap: 6px; margin-top: 4px; }
+.setup-actions button {
+  font: inherit; color: var(--ink-1); background: var(--surface-1); cursor: pointer;
+  border: 1px solid var(--border); border-radius: 6px; padding: 3px 12px;
+}
+.setup-actions button.primary { border-color: var(--ink-1); font-weight: 600; }
 .chat-resize { position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: ns-resize; z-index: 5; }
 .chat-resize:hover, .chat-resize:focus-visible { background: var(--grid); outline: none; }
 .chat.collapsed .chat-resize { display: none; }
@@ -344,6 +365,7 @@ aside.side {
           <strong>Chat</strong>
           <select id="chat-model" aria-label="Model" hidden></select>
           <span class="spacer"></span>
+          <button type="button" id="chat-api" title="Choose the model API's address and enter your key">API…</button>
           <button type="button" id="chat-tour-open" title="Replay the graph actions of an exported chat, one step at a time">Tour…</button>
           <input type="file" id="chat-tour-file" accept="application/json,.json" hidden>
           <button type="button" id="chat-export" title="Save the conversation and its tool calls as JSON">Export</button>
@@ -351,6 +373,7 @@ aside.side {
         </div>
         <div class="chat-main" id="chat-main">
           <div class="chat-notice" id="chat-notice" hidden></div>
+          <div class="chat-setup" id="chat-setup" aria-label="Model API setup" hidden></div>
           <div class="chat-tour" id="chat-tour" hidden>
             <span id="chat-tour-text"></span>
             <span class="spacer"></span>

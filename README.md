@@ -62,28 +62,25 @@ Served by a small local helper, the graph gets a **chat** docked along its botto
 
 ```bash
 export TRES_UNO_SRC=/path/to/Uno            # a full clone of UNO (its checked-out branch does not matter)
-read -rs TRES_LLM_KEY && export TRES_LLM_KEY  # your ID for the model API (typed, not shown, not in history)
-python -m tres.ui.serve                     # prints http://127.0.0.1:8765/?token=…  (--open opens it)
+python -m tres.ui.serve --open              # prints and opens http://127.0.0.1:8765/?token=…
 ```
 
-The model API is any OpenAI-compatible API (e.g. your lab's). Give its base URL, the part before `/chat/completions`, in a local file that git ignores, so a lab's address is never published:
+The model API is any OpenAI-compatible API (e.g. your lab's). The first time you open the page, the chat asks for it in two steps:
+1. **The address.** Pick a saved address or enter a new one: the part before `/chat/completions`, with `/v1` added if missing. The helper checks that it answers, and saves it in `tres/ui/settings.local.json`, which git ignores, so a lab's address is never published.
+2. **Your key (ID).** The helper keeps it in memory until it stops, and you type it again after a restart. It is never saved in the page, a file or the chat. Choosing another address drops the key, so a key only goes where it was entered for.
 
-```bash
-cp tres/ui/settings.local.example.json tres/ui/settings.local.json   # then edit llm_base_url
-```
-
-or in `TRES_LLM_BASE_URL`, which wins over the file. A base given without its `/v1` is completed when only `{base}/v1/models` answers. The chat's model menu lists the API's chat models. Your ID only ever goes in `TRES_LLM_KEY`, never in a file in the repository.
+**API…** in the chat bar changes either later. You can also preset both: `TRES_LLM_BASE_URL` or `cp tres/ui/settings.local.example.json tres/ui/settings.local.json` for the address, and `read -rs TRES_LLM_KEY && export TRES_LLM_KEY` for the key. Then the chat skips the setup. The model menu lists the API's chat models.
 
 - **Runs on your machine only.** The helper (Python standard library) listens on 127.0.0.1 only.
 - **Protected by a session token.** Every request needs the token in the URL it prints, so other web pages in your browser cannot use it.
-- **Read-only.** It reads UNO with git at one commit and never writes anything.
-- **Your key stays in the helper.** It adds the key to the requests it forwards, and never sends it to the page or logs it.
+- **Read-only, except one local file.** It reads UNO with git at one commit. The only thing it writes is the API address you pick, to the git-ignored `tres/ui/settings.local.json`.
+- **Your key stays in the helper.** The page hands it over once. The helper adds it to the requests it forwards, and never sends it back to the page, writes it to a file or logs it.
 - **What the model API receives:** your messages, a summary of your recent clicks, a compact index of the graph's nodes (about 6k tokens per request), and the results of the agent's tool calls (catalogue entries and excerpts of UNO's source, which is MIT-licensed).
-- **Without the model API:** without `TRES_LLM_KEY` or a base URL the graph and the UNO tools still work, and the chat says what is missing. Without `TRES_UNO_SRC` the agent cannot read the code.
+- **Without the model API:** the graph and the UNO tools still work. `--no-llm` turns the model API off. Without `TRES_UNO_SRC` the agent cannot read the code.
 
 Each answer ends with its token count. **Export** saves a conversation as JSON. **Tour…** replays the graph actions of an exported conversation, one step at a time, as a walkthrough for someone else.
 
-To check what the API supports (model list; whether streaming and tool calls work per model family), run `python -m tres.ui.probe_lab_api`. It uses the same variables and never prints the key.
+To check what the API supports (model list; whether streaming and tool calls work per model family), run `python -m tres.ui.probe_lab_api`. It reads the address from `TRES_LLM_BASE_URL` or the local file and the key from `TRES_LLM_KEY`, and never prints the key.
 
 The page, helper and agent have their own checks, which call no real model: `python -m tres.ui.tests.run`. They need Google Chrome or Chromium for the browser part; set `TRES_UNO_SRC` to include one read of the real clone.
 

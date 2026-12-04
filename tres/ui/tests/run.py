@@ -15,6 +15,7 @@ No check calls a real model.
 from __future__ import annotations
 
 import argparse
+import http.client
 import importlib
 import json
 import os
@@ -31,7 +32,7 @@ from pathlib import Path
 
 from tres.core.search_space import load_catalog
 from tres.core.utils import REPO_ROOT
-from tres.ui import serve
+from tres.ui import serve, settings
 from tres.ui.build_option_graph import uno_commit
 from tres.ui.tests.common import Checks, free_port
 from tres.ui.tests.mock_llm import MockLLM
@@ -40,9 +41,11 @@ PAGES = Path(__file__).with_name("pages")
 PAGE_FILE = serve.PAGE
 
 # (name, kind): "py" = tres.ui.tests.check_<name>.run(ctx); "page" = pages/<name>.html; "file" = file://
-# open; "live" = pages/<name>.html through a helper connected to the mock model API
+# open; "live" = pages/<name>.html through a helper connected to the mock model API; "setup" = the
+# same with no model API yet, set up from the page
 GROUPS = [("probe", "py"), ("serve", "py"), ("static", "file"), ("layout", "page"), ("panel", "page"),
-          ("commands", "page"), ("chat_fake", "page"), ("chat_live", "live"), ("finish", "page")]
+          ("commands", "page"), ("chat_fake", "page"), ("chat_live", "live"), ("finish", "page"),
+          ("setup", "setup")]
 LIVE_KEY = "live-test-key-4b1d"
 
 
@@ -96,15 +99,21 @@ def test_handler(base):
 
 class TestServer:
     """The helper on a free port, with the test routes. UNO from $TRES_UNO_SRC if set; the model
-    API is the given mock's base URL (or none)."""
+    API is the given mock's base URL (or none). The local settings file is a throwaway one (with
+    ``local`` in it), so no check reads or writes the real tres/ui/settings.local.json."""
 
-    def __init__(self, llm_base: str | None = None, llm_key: str | None = None):
+    def __init__(self, llm_base: str | None = None, llm_key: str | None = None, local: dict | None = None):
+        self._real_local = settings.LOCAL_FILE
+        self._tmp = tempfile.mkdtemp(prefix="tres-settings-")
+        settings.LOCAL_FILE = Path(self._tmp) / "settings.local.json"
+        if local is not None:
+            settings.LOCAL_FILE.write_text(json.dumps(local))
         self.port = free_port()
         self.token = secrets.token_urlsafe(16)
         src = os.environ.get("TRES_UNO_SRC")
         self.cfg = serve.Config(token=self.token, port=self.port, quiet=True,
                                 uno=serve.UnoRepo(src, uno_commit(load_catalog())) if src else serve.UnoRepo(None, None),
-                                llm=serve.ModelApi(llm_base, llm_key))
+                                llm=serve.ModelApi(llm_base, llm_key), key_from_env=bool(llm_key))
         self.httpd = serve.make_server(self.cfg, test_handler(serve.Handler))
         self.httpd.reports = {}
         self.httpd.reported = threading.Event()
@@ -125,6 +134,8 @@ class TestServer:
     def stop(self):
         self.httpd.shutdown()
         self.httpd.server_close()
+        settings.LOCAL_FILE = self._real_local
+        shutil.rmtree(self._tmp, ignore_errors=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -229,6 +240,33 @@ def run_live(chrome: str, name: str) -> Checks:
     return c
 
 
+def run_setup(chrome: str, name: str) -> Checks:
+    """The model API set up from the page; then what the mocks got, the saved file, the config."""
+    mock = MockLLM(script=live_script, key=LIVE_KEY).start()
+    other = MockLLM().start()
+    server = TestServer(local={"llm_base_urls": ["http://127.0.0.1:9/v1"]})
+    try:
+        q = urllib.parse.urlencode({"mock": mock.base[:-len("/v1")], "other": other.base, "key": LIVE_KEY})
+        c = run_page(chrome, server, name, query=q)
+        saved = settings.LOCAL_FILE.read_text() if settings.LOCAL_FILE.exists() else ""
+        conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
+        conn.request("GET", "/api/llm/config", headers={"Host": f"127.0.0.1:{server.port}", "X-TRES-Token": server.token})
+        config = conn.getresponse().read().decode()
+        conn.close()
+    finally:
+        server.stop()
+        mock.stop()
+        other.stop()
+    chats = [r for r in mock.requests if r["path"] == "/v1/chat/completions"]
+    c("the mock got the question with the typed key", chats and all(r["auth"] == f"Bearer {LIVE_KEY}" for r in chats), len(chats))
+    c("the other API never got the key", all(r["auth"] in (None, "") for r in other.requests), [r["auth"] for r in other.requests])
+    c("the saved settings hold both addresses, not the key", mock.base in saved and other.base in saved and LIVE_KEY not in saved, saved)
+    c("the helper's config never shows the key", '"has_key": true' in config and LIVE_KEY not in config, config)
+    snap = getattr(c, "snapshot", None)
+    c("the key never stays in the page", snap is not None and all(LIVE_KEY not in snap[k] for k in ("text", "session", "local")))
+    return c
+
+
 def run_file_open(chrome: str) -> Checks:
     """The generated page opened from disk: it draws, with no errors and no agent features."""
     c = Checks("static")
@@ -280,6 +318,8 @@ def main(argv=None) -> int:
                 results.append(run_file_open(chrome))
             elif kind == "live":
                 results.append(run_live(chrome, name))
+            elif kind == "setup":
+                results.append(run_setup(chrome, name))
             else:
                 server = server or TestServer()
                 results.append(run_page(chrome, server, name))

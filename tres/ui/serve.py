@@ -14,13 +14,17 @@ It serves the option graph page (``docs/``) on 127.0.0.1 and gives the page's ag
 * ``/api/uno/ls``, ``/api/uno/read``, ``/api/uno/grep``: read-only UNO source **at the commit the
   catalogue was built from** (``--commit`` overrides), whatever branch the clone has checked
   out, through git plumbing (``ls-tree``, ``show``, ``grep``) run without a shell;
+* ``/api/llm/config``: which model API is in use (the address, never the key), the saved addresses,
+  and (POST) setting the address and the key from the page;
 * ``/api/llm/models``, ``/api/llm/chat``: the model API, with the key added here (chat models only
   in the list: embedding models are left out).
 
 Every ``/api`` call needs the session token printed in the start-up URL (the page keeps it in
 ``sessionStorage`` and drops it from the address bar), a ``Host`` of ``127.0.0.1:PORT`` or
 ``localhost:PORT``, and no foreign ``Origin``: other web pages open in the same browser cannot
-use the helper. It never writes anything. Standard library only.
+use the helper. It writes only the git-ignored ``tres/ui/settings.local.json``, when you pick a
+model API address in the page. A key typed into the page stays in this process's memory, until it
+stops, and is never written anywhere; a new address drops the key. Standard library only.
 """
 from __future__ import annotations
 
@@ -253,6 +257,8 @@ class Config:
     uno: UnoRepo
     llm: ModelApi
     quiet: bool = False
+    llm_disabled: bool = False                     # --no-llm: no model API, no setup in the page
+    key_from_env: bool = False
     hosts: set = field(default_factory=set)
 
     def __post_init__(self):
@@ -338,7 +344,8 @@ class Handler(BaseHTTPRequestHandler):
         uno, llm = self.cfg.uno, self.cfg.llm
         if method == "GET" and path == "/api/health":
             out = {"ok": True, "uno": uno.info(), "page_stale": page_is_stale(),
-                   "llm": {"configured": llm.configured, "has_base": bool(llm.base), "has_key": bool(llm.key)}}
+                   "llm": {"configured": llm.configured, "has_base": bool(llm.base), "has_key": bool(llm.key),
+                           "disabled": self.cfg.llm_disabled}}
             if llm.configured and q.get("check_llm"):
                 try:
                     out["llm"]["models"] = len(llm.models(timeout=5)["models"])
@@ -352,27 +359,79 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, uno.read(q.get("path"), q.get("from"), q.get("to")))
         if method == "GET" and path == "/api/uno/grep":
             return self._json(200, uno.grep(q.get("pattern"), q.get("path")))
+        if path == "/api/llm/config":
+            if method == "POST":
+                self._set_llm(self._body_json(64 * 1024))
+            elif method != "GET":
+                raise ApiError(405, "GET or POST")
+            return self._json(200, self._llm_config())
         if path.startswith("/api/llm/"):
+            if self.cfg.llm_disabled:
+                raise ApiError(503, "the model API is off (the helper was started with --no-llm)")
             if not llm.configured:
-                raise ApiError(503, "the model API is not configured: start the helper with TRES_LLM_KEY set "
-                                    "to your ID, and the API's base URL in TRES_LLM_BASE_URL or "
-                                    "tres/ui/settings.local.json")
+                raise ApiError(503, "the model API is not configured: set it up in the page's chat "
+                                    "(or start the helper with TRES_LLM_BASE_URL and TRES_LLM_KEY)")
             if method == "GET" and path == "/api/llm/models":
                 return self._json(200, llm.models())
             if method == "POST" and path == "/api/llm/chat":
                 return self._chat()
         raise ApiError(404, f"no endpoint {method} {path}")
 
-    def _chat(self) -> None:
-        """Forward one chat request to {base}/chat/completions and stream the reply back."""
+    def _body_json(self, limit: int = BODY_MAX):
         n = int(self.headers.get("Content-Length") or 0)
-        if n <= 0 or n > BODY_MAX:
-            raise ApiError(413 if n > BODY_MAX else 400, f"the request body must be 1 byte to {BODY_MAX // 1024 // 1024} MB")
-        raw = self.rfile.read(n)
+        if n <= 0 or n > limit:
+            raise ApiError(413 if n > limit else 400, f"the request body must be 1 byte to {limit // 1024} KB")
         try:
-            body = json.loads(raw)
+            return json.loads(self.rfile.read(n))
         except ValueError:
             raise ApiError(400, "the request body is not JSON")
+
+    def _llm_config(self) -> dict:
+        """The model API in use (address, never the key) and the saved addresses."""
+        llm = self.cfg.llm
+        saved = settings.saved_base_urls()
+        if llm.base and llm.base not in saved:
+            saved.insert(0, llm.base)
+        return {"disabled": self.cfg.llm_disabled, "base": llm.base or None, "saved": saved,
+                "has_key": bool(llm.key), "key_from_env": bool(llm.key) and self.cfg.key_from_env,
+                "configured": llm.configured}
+
+    def _set_llm(self, body) -> None:
+        """Set the address (checked, completed with /v1, saved locally) and/or the key (memory only).
+        A new address drops the key, so a key is only ever sent where it was entered for."""
+        if self.cfg.llm_disabled:
+            raise ApiError(403, "the model API is off (the helper was started with --no-llm)")
+        if not isinstance(body, dict) or not set(body) <= {"base_url", "key"} or not body:
+            raise ApiError(400, "send base_url and/or key")
+        llm = self.cfg.llm
+        if "base_url" in body:
+            try:
+                url = settings.check_base_url(str(body["base_url"]))
+            except ValueError as e:
+                raise ApiError(400, str(e))
+            base = settings.resolve_base(url)
+            status = settings.reachable(base)
+            if status not in (200, 401, 403):
+                raise ApiError(400, f"no model list at {base}/models ("
+                                    + (f"HTTP {status}" if status else "no answer: are you on the right network or VPN?")
+                                    + "). Check the address; it is the part before /chat/completions.")
+            if base != llm.base:
+                llm.base, llm.key, self.cfg.key_from_env = base, "", False
+            try:
+                settings.save_base_url(base)
+            except OSError as e:
+                raise ApiError(500, f"could not save the address to {settings.LOCAL_FILE.name}: {e}")
+        if "key" in body:
+            key = body["key"]
+            if not isinstance(key, str) or not key.strip() or len(key) > 4096 or any(ch in key for ch in "\r\n\0"):
+                raise ApiError(400, "the key must be one line of text")
+            if not llm.base:
+                raise ApiError(400, "choose the API's address first")
+            llm.key, self.cfg.key_from_env = key.strip(), False
+
+    def _chat(self) -> None:
+        """Forward one chat request to {base}/chat/completions and stream the reply back."""
+        body = self._body_json()
         if not isinstance(body, dict) or not body.get("model") or not isinstance(body.get("messages"), list):
             raise ApiError(400, "the request needs model and messages")
         status, resp, err = self.cfg.llm.open("POST", "/chat/completions", json.dumps(body).encode())
@@ -434,7 +493,8 @@ def main(argv=None) -> int:
     uno = UnoRepo(args.uno, args.commit or uno_commit(cat))
     llm = ModelApi(None, None) if args.no_llm else ModelApi(settings.resolve_base(settings.llm_base_url()),
                                                             settings.llm_key())
-    cfg = Config(token=secrets.token_urlsafe(24), port=args.port, uno=uno, llm=llm, quiet=args.quiet)
+    cfg = Config(token=secrets.token_urlsafe(24), port=args.port, uno=uno, llm=llm, quiet=args.quiet,
+                 llm_disabled=args.no_llm, key_from_env=bool(llm.key))
     try:
         httpd = make_server(cfg)
     except OSError as e:
@@ -444,9 +504,9 @@ def main(argv=None) -> int:
     print(f"TRES option graph: {url}")
     print(f"  UNO source: {f'{uno.path} at {uno.sha[:8]}' if uno.ok else 'not available: ' + str(uno.error)}")
     print("  model API: " + ("off (--no-llm)" if args.no_llm else
-                             llm.base if llm.configured else
-                             "no base URL: set TRES_LLM_BASE_URL or llm_base_url in tres/ui/settings.local.json"
-                             if not llm.base else f"{llm.base}, but no key: set TRES_LLM_KEY to your ID"))
+                             f"{llm.base} (key from TRES_LLM_KEY)" if llm.configured else
+                             "not set up yet: the page's chat asks for the address and your key"
+                             if not llm.base else f"{llm.base}; the page's chat asks for your key"))
     if page_is_stale():
         print("  warning: docs/uno_options_graph.html is older than its sources: run "
               "python -m tres.ui.build_option_graph", file=sys.stderr)

@@ -27,8 +27,8 @@ T.main(async () => {
   const lg = box("legend"), gr = box("graph");
   T.check("legend in the top-right corner of the graph", near(lg.top, gr.top + 10, 2) && near(lg.right, gr.right - 10, 2), [lg, gr]);
   T.check("token dropped from the address bar", !w.location.search.includes("token"), w.location.search);
-  T.check("no model API: the chat says how to set it", !d.getElementById("chat-notice").hidden
-    && d.getElementById("chat-notice").textContent.includes("TRES_LLM_BASE_URL"));
+  T.check("no model API: the chat opens on its setup", !d.getElementById("chat-setup").hidden
+    && d.querySelector("#chat-setup h4").textContent === "Connect a model API" && d.getElementById("chat-form").offsetParent === null);
   T.check("send disabled without a model", d.getElementById("chat-send").disabled);
   const sys = A().systemPrompt();
   T.check("system prompt: filled, with the node index", !sys.includes("{{") && sys.includes("state:FUNNEL | state")
@@ -46,7 +46,7 @@ T.main(async () => {
     { content: "**FUNNEL** is built only when `state:FR` holds.\n\n- one\n- two\n\n<img src=x onerror=\"window.__pwned=1\"> [bad](javascript:alert(1)) [good](https://example.org)" },
   ]);
   A().useAdapter(fake, "fake-model");
-  T.check("adapter connected: send enabled", !d.getElementById("chat-send").disabled);
+  T.check("adapter connected: send enabled, setup closed", !d.getElementById("chat-send").disabled && d.getElementById("chat-setup").hidden);
   T.w.chatUI.open();
   T.click("hessian_model");                                 // a user action before the message
   d.getElementById("chat-input").value = "show me FUNNEL";
