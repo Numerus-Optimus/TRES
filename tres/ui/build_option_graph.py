@@ -67,7 +67,9 @@ def leaves(expr, negated: bool = False) -> list[tuple[str, str, str]]:
         return [lf for e in expr.get("all", expr.get("any", [])) for lf in leaves(e, negated)]
     if "not" in expr:
         return leaves(expr["not"], not negated)
-    text = ("¬" if negated else "") + render(expr, top=False)
+    text = render(expr, top=False)
+    if negated:                                   # a negated "¬x" leaf reads as "x", not "¬¬x"
+        text = text[1:] if text.startswith("¬") else "¬" + text
     for kind in ("state", "feature", "option"):
         if kind in expr:
             return [(kind, expr[kind], text)]
