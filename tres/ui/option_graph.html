@@ -176,10 +176,15 @@ aside.panel { overflow: auto; border-left: 1px solid var(--border); background: 
 .panel th { text-align: left; color: var(--ink-2); font-weight: 500; border-bottom: 1px solid var(--border); padding: 3px 4px; }
 .panel td { border-bottom: 1px solid var(--grid); padding: 4px 4px; vertical-align: top; overflow-wrap: anywhere; }
 .panel td.name { width: 55%; }
-.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: baseline; }
-.dot.ingredient { background: var(--c-ingredient); }
-.dot.discrete { background: var(--c-discrete); }
-.dot.numeric { background: var(--c-numeric); }
+/* inline node symbols: same shape and colour as the node in the graph */
+.sym { display: inline-block; box-sizing: border-box; margin-right: 5px; vertical-align: baseline; flex: none; }
+.sym.option { width: 9px; height: 9px; border-radius: 50%; }
+.sym.option.ingredient { width: 11px; height: 11px; background: var(--c-ingredient); }
+.sym.option.discrete { background: var(--c-discrete); }
+.sym.option.numeric { background: var(--c-numeric); }
+.sym.feature { width: 9px; height: 9px; border-radius: 1.5px; background: var(--ink-2); }
+.sym.condition { width: 15px; height: 9px; border-radius: 3px; border: 1px solid var(--ink-2); background: var(--surface-1); }
+.sym.relation { width: 7px; height: 7px; margin: 0 6px 0 2px; border: 1.2px solid var(--ink-2); background: var(--surface-1); transform: rotate(45deg); }
 .key-up { border-bottom: 2px solid var(--focus-up); }
 .key-down { border-bottom: 2px solid var(--focus-down); }
 </style>
@@ -672,10 +677,15 @@ function describeType(n) {
   return n.type === "condition" ? "named condition" : "problem feature";
 }
 
+/** The node's symbol (shape + colour, as drawn in the graph) for use beside its name in text. */
+function symbol(n) {
+  return el("span", { class: `sym ${n.type} ${n.cls || ""}`, "aria-hidden": "true" });
+}
+
 function nodeLink(id, extra) {
   const n = byId.get(id);
-  return el("button", { class: "link", type: "button", onclick: () => setFocus(id, { center: true }) },
-    n.type === "option" ? el("span", { class: `dot ${n.cls}` }) : null, n.label, extra ? el("span", { class: "rule" }, ` — ${extra}`) : null);
+  return el("button", { class: "link", type: "button", title: describeType(n), onclick: () => setFocus(id, { center: true }) },
+    symbol(n), n.label, extra ? el("span", { class: "rule" }, ` — ${extra}`) : null);
 }
 
 // --------------------------------------------------------------------------- //
@@ -683,7 +693,7 @@ function nodeLink(id, extra) {
 // --------------------------------------------------------------------------- //
 function showTooltip(n, ev, target) {
   setChildren(tooltip,
-    el("strong", null, n.label),
+    el("strong", null, symbol(n), n.label),
     el("div", { class: "muted" }, describeType(n)),
     n.type === "option" ? el("div", null, "read when: ", el("code", null, n.active)) : null,
     n.type === "option" && n.effective ? el("div", null, "matters when: ", el("code", null, n.effective)) : null,
@@ -770,9 +780,9 @@ function renderDetail(n) {
     : [];
   setChildren(panel,
     el("button", { class: "link", type: "button", onclick: () => setFocus(null) }, "← all nodes"),
-    el("h2", null, n.label),
+    el("h2", null, symbol(n), n.label),
     el("div", { class: "chips" }, el("span", { class: "chip" }, describeType(n)),
-      n.type === "option" ? el("span", { class: "chip" }, el("span", { class: `dot ${n.cls}` }), KIND_LABEL[n.cls]) : null),
+      n.type === "option" ? el("span", { class: "chip" }, symbol(n), KIND_LABEL[n.cls]) : null),
     n.desc ? el("p", null, n.desc) : null,
     n.note ? el("p", { class: "muted" }, n.note) : null,
     rows.length ? el("dl", null, rows) : null,
