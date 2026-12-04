@@ -274,12 +274,12 @@ for (const n of nodes) {
   measure.font = `${n.cls === "ingredient" ? "600 " : ""}11px system-ui, -apple-system, "Segoe UI", sans-serif`;
   n.lw = n.type === "state" ? 0 : measure.measureText(n.label).width;
 }
-// order of the tree's source columns before crossing reduction: problem features, then the ingredients
-const ROOT_ORDER = ["feat:constrained", "feat:has_bounds_or_inequalities", "feat:is_LP", "feat:has_hessian",
-  "constraint_relaxation_strategy", "inequality_handling_method", "hessian_model",
-  "inertia_correction_strategy", "globalization_mechanism", "globalization_strategy"];
-const ROOT_RANK = new Map(ROOT_ORDER.map((id, i) => [id, i]));
-const TYPE_RANK = { feature: 1, option: 2, state: 3, relation: 4 };
+// order of the nodes within a tree layer, from the top (left, top → down): solver states, problem
+// features (which have their layer to themselves), ingredients, discrete options, numeric options,
+// relations; alphabetical within each group
+const GROUP_RANK = { state: 0, feature: 1, ingredient: 2, discrete: 3, numeric: 4, relation: 5 };
+const groupRank = n => GROUP_RANK[n.type === "option" ? n.cls : n.type];
+const byGroupThenName = (a, b) => groupRank(a) - groupRank(b) || a.label.localeCompare(b.label, "en");
 const LAYOUTS = ["tree-lr", "tree-td", "force"];
 const DEFAULT_LAYOUT = "tree-lr";
 
@@ -425,17 +425,15 @@ function ticked() {
 
 /** Layered tree layout of the visible subgraph. Problem features form the first layer on their own;
  *  every other node sits one layer past its deepest dependency, and no earlier than the second layer,
- *  so the other sources (nothing points at them) are packed together there. Layers are ordered by
- *  barycentre sweeps (fewer crossings) and each node is placed near its parents. */
+ *  so the other sources (nothing points at them) are packed together there. Each layer is packed from
+ *  the top (left, top → down) in byGroupThenName order. */
 function layoutTree(visNodes, E) {
   const lr = state.layout === "tree-lr";
   const preds = new Map(visNodes.map(n => [n.id, []]));
-  const succs = new Map(visNodes.map(n => [n.id, []]));
   for (const e of E) {
     if (e.type === "rel-out") continue;          // a relation hangs after its inputs, not before its targets
     if (e.s === e.t) continue;                   // "matters when x≠0" on x itself: no ordering
     preds.get(e.t).push(e.s);
-    succs.get(e.s).push(e.t);
   }
   // problem features get the first layer to themselves: every other node starts at the second
   const hasFeatures = visNodes.some(n => n.type === "feature");
@@ -451,13 +449,9 @@ function layoutTree(visNodes, E) {
     return d;
   };
   visNodes.forEach(n => depth(n.id));
-  const nSrc = hasFeatures ? 2 : 1;              // layers packed as blocks, not placed by parents
   const nLayers = 1 + Math.max(0, ...layer.values());
   const layers = Array.from({ length: nLayers }, () => []);
-  const rank = n => (ROOT_RANK.has(n.id) ? ROOT_RANK.get(n.id) : 100 + TYPE_RANK[n.type]);
-  for (const n of [...visNodes].sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label))) {
-    layers[layer.get(n.id)].push(n);
-  }
+  for (const n of [...visNodes].sort(byGroupThenName)) layers[layer.get(n.id)].push(n);
 
   // room a node needs before / after its centre along the layer. Left → right, labels sit beside
   // the node so rows can be tight; top → down, an always-shown label extends to the right.
@@ -468,38 +462,9 @@ function layoutTree(visNodes, E) {
     return [n.r + 7, n.r + 7];
   };
   const pos = new Map();
-  const place = (L, want) => {                   // in order, as near `want` as the spacing allows
-    const ns = layers[L];
-    if (!ns.length) return;
-    if (!want) { let c = 0; want = ns.map(n => { const [lo, hi] = room(n); const w = c + lo; c += lo + hi; return w; }); }
-    const at = [];
-    let edge = -Infinity;
-    ns.forEach((n, i) => { const [lo, hi] = room(n); at[i] = Math.max(want[i], edge + lo); edge = at[i] + hi; });
-    const shift = L < nSrc ? -(at[0] + at[at.length - 1]) / 2 : d3.mean(ns, (n, i) => want[i] - at[i]);
-    ns.forEach((n, i) => pos.set(n.id, at[i] + shift));
-  };
-  const bary = (n, nbrs) => {
-    const xs = nbrs.get(n.id).filter(m => pos.has(m)).map(m => pos.get(m));
-    return xs.length ? d3.mean(xs) : pos.get(n.id);
-  };
-  for (let L = 0; L < nLayers; L++) place(L, null);
-  for (let sweep = 0; sweep < 4; sweep++) {
-    for (let L = 1; L < nLayers; L++) {
-      const key = new Map(layers[L].map(n => [n.id, bary(n, preds)]));
-      layers[L].sort((a, b) => key.get(a.id) - key.get(b.id));
-      place(L, null);
-    }
-    for (let L = nLayers - 2; L >= 0; L--) {
-      const key = new Map(layers[L].map(n => [n.id, bary(n, succs)]));
-      layers[L].sort((a, b) => key.get(a.id) - key.get(b.id));
-      place(L, null);
-    }
-  }
-  for (let L = 0; L < nSrc; L++) place(L, null);  // sources: compact blocks
-  for (let L = nSrc; L < nLayers; L++) {          // the rest: under / beside their parents
-    const key = new Map(layers[L].map(n => [n.id, bary(n, preds)]));
-    layers[L].sort((a, b) => key.get(a.id) - key.get(b.id));
-    place(L, layers[L].map(n => key.get(n.id)));
+  for (const ns of layers) {                      // packed from the top (left), in layer order
+    let c = 0;
+    for (const n of ns) { const [lo, hi] = room(n); pos.set(n.id, c + lo); c += lo + hi; }
   }
 
   const along = [];                               // position of each layer on the layer axis
