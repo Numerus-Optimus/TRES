@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Run the option-graph checks: Python checks, then the pages in headless Chrome.
+
+    python -m tres.ui.tests.run                  # everything
+    python -m tres.ui.tests.run --only layout,panel
+    python -m tres.ui.tests.run --list
+
+Browser checks load ``tests/pages/<name>.html`` from an in-process test server, which also serves
+the generated graph page (``docs/``) on the same origin. Each page posts its results to
+``/_tests/report``. Chrome runs headless with a throwaway profile and every host name mapped to
+nothing, so no page can reach the internet. Without Chrome, the browser checks are skipped.
+No check calls a real model.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from tres.core.utils import REPO_ROOT
+from tres.ui.tests.common import Checks, free_port
+
+PAGES = Path(__file__).with_name("pages")
+DOCS = REPO_ROOT / "docs"
+PAGE_FILE = DOCS / "uno_options_graph.html"
+
+# (name, kind): "py" = tres.ui.tests.check_<name>.run(ctx); "page" = pages/<name>.html; "file" = file:// open
+GROUPS = [("probe", "py"), ("static", "file"), ("layout", "page"), ("panel", "page")]
+
+
+# --------------------------------------------------------------------------- #
+# Test server: docs/ at /, the check pages at /_tests/, results posted to /_tests/report
+# --------------------------------------------------------------------------- #
+class StaticDocs(SimpleHTTPRequestHandler):
+    """docs/ as a static site, "/" being the graph page."""
+
+    def __init__(self, *args, **kw):
+        super().__init__(*args, directory=str(DOCS), **kw)
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if urllib.parse.urlsplit(self.path).path == "/":
+            self.path = "/" + PAGE_FILE.name
+        super().do_GET()
+
+
+def test_handler(base):
+    """The test routes on top of a page-serving handler class."""
+
+    class TestHandler(base):
+        def log_message(self, *args):
+            pass
+
+        def _tests_route(self) -> bool:
+            u = urllib.parse.urlsplit(self.path)
+            if not u.path.startswith("/_tests/"):
+                return False
+            if self.command == "POST" and u.path == "/_tests/report":
+                n = int(self.headers.get("Content-Length") or 0)
+                page = urllib.parse.parse_qs(u.query).get("page", ["?"])[0]
+                self.server.reports[page] = json.loads(self.rfile.read(n) or b"{}")
+                self.server.reported.set()
+                self.send_response(204)
+                self.end_headers()
+                return True
+            f = (PAGES / u.path[len("/_tests/"):]).resolve()
+            if self.command != "GET" or PAGES.resolve() not in f.parents or not f.is_file():
+                self.send_error(404)
+                return True
+            data = f.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8" if f.suffix == ".html"
+                             else "text/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return True
+
+        def do_GET(self):
+            if not self._tests_route():
+                super().do_GET()
+
+        def do_POST(self):
+            if not self._tests_route():
+                sup = getattr(super(), "do_POST", None)
+                if sup:
+                    sup()
+                else:
+                    self.send_error(405)
+
+    return TestHandler
+
+
+class TestServer:
+    def __init__(self, handler_base=StaticDocs, **server_attrs):
+        self.port = free_port()
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", self.port), test_handler(handler_base))
+        self.httpd.daemon_threads = True
+        self.httpd.reports = {}
+        self.httpd.reported = threading.Event()
+        for k, v in server_attrs.items():
+            setattr(self.httpd, k, v)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def url(self, path: str) -> str:
+        return f"http://127.0.0.1:{self.port}{path}"
+
+    def wait_report(self, page: str, timeout: float):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if page in self.httpd.reports:
+                return self.httpd.reports.pop(page)
+            self.httpd.reported.wait(0.2)
+            self.httpd.reported.clear()
+        return None
+
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+# --------------------------------------------------------------------------- #
+# Chrome
+# --------------------------------------------------------------------------- #
+def find_chrome() -> str | None:
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        if p := shutil.which(name):
+            return p
+    return None
+
+
+CONSOLE_ERROR = re.compile(r"Uncaught|CONSOLE\(\d+\).*[Ee]rror|:ERROR:CONSOLE")
+
+
+def chrome_cmd(chrome: str, profile: str, *extra: str) -> list[str]:
+    return [chrome, "--headless=new", f"--user-data-dir={profile}", "--no-first-run",
+            "--no-default-browser-check", "--disable-extensions", "--disable-background-networking",
+            "--disable-sync", "--disable-gpu", "--window-size=1500,1000",
+            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
+            "--enable-logging=stderr", "--v=0", *extra]
+
+
+def run_page(chrome: str, server: TestServer, name: str, query: str = "", timeout: float = 90) -> Checks:
+    c = Checks(name)
+    with tempfile.TemporaryDirectory(prefix="tres-chrome-") as profile:
+        url = server.url(f"/_tests/{name}.html" + (f"?{query}" if query else ""))
+        proc = subprocess.Popen(chrome_cmd(chrome, profile, url), stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, text=True, errors="replace")
+        errs: list[str] = []
+        threading.Thread(target=lambda: errs.extend(l.strip() for l in proc.stderr
+                                                    if CONSOLE_ERROR.search(l)), daemon=True).start()
+        try:
+            rep = server.wait_report(name, timeout)
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+    if rep is None:
+        c("page reported", False, f"no report within {timeout} s")
+        return c
+    for check_name, ok, detail in rep.get("checks", []):
+        c(check_name, ok, detail)
+    if rep.get("error"):
+        c("page ran to the end", False, rep["error"])
+    c("no console errors", not errs, errs[:5])
+    return c
+
+
+def run_file_open(chrome: str) -> Checks:
+    """The generated page opened from disk: it draws, with no errors and no agent features."""
+    c = Checks("static")
+    with tempfile.TemporaryDirectory(prefix="tres-chrome-") as profile:
+        p = subprocess.run(chrome_cmd(chrome, profile, "--allow-file-access-from-files", "--dump-dom",
+                                      "--virtual-time-budget=4000", PAGE_FILE.as_uri()),
+                           capture_output=True, text=True, errors="replace", timeout=120)
+    dom = p.stdout
+    m = re.search(r'id="subtitle"[^>]*>([^<]*)<', dom)
+    c("subtitle filled", m and m.group(1).startswith("UNO "), m.group(1) if m else dom[:200])
+    c("nodes drawn", dom.count('class="node ') > 100, dom.count('class="node '))
+    tabs = re.search(r'<nav[^>]*id="panel-tabs"[^>]*>', dom)
+    c("no agent tab without the helper", not tabs or "hidden" in tabs.group(0), tabs.group(0) if tabs else "")
+    errs = [l for l in p.stderr.splitlines() if CONSOLE_ERROR.search(l)]
+    c("no console errors", not errs, errs[:5])
+    return c
+
+
+# --------------------------------------------------------------------------- #
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Run the option-graph checks.")
+    ap.add_argument("--only", help="comma-separated groups")
+    ap.add_argument("--list", action="store_true", help="list the groups")
+    ap.add_argument("--chrome", help="path to Chrome / Chromium")
+    args = ap.parse_args(argv)
+    if args.list:
+        for name, kind in GROUPS:
+            print(f"{name:12} {kind}")
+        return 0
+    only = set(args.only.split(",")) if args.only else None
+    unknown = (only or set()) - {n for n, _ in GROUPS}
+    if unknown:
+        print(f"unknown group(s): {', '.join(sorted(unknown))}", file=sys.stderr)
+        return 2
+    chrome = args.chrome or find_chrome()
+    results: list[Checks] = []
+    server = None
+    t0 = time.monotonic()
+    try:
+        for name, kind in GROUPS:
+            if only and name not in only:
+                continue
+            if kind == "py":
+                mod = importlib.import_module(f"tres.ui.tests.check_{name}")
+                results.append(mod.run({}))
+            elif not chrome:
+                results.append(Checks(name).skip("no Chrome found (google-chrome / chromium); pass --chrome PATH"))
+            elif kind == "file":
+                results.append(run_file_open(chrome))
+            else:
+                server = server or TestServer()
+                results.append(run_page(chrome, server, name))
+            print(results[-1].report(), flush=True)
+    finally:
+        if server:
+            server.stop()
+    failed = sum(r.failed for r in results)
+    total = sum(len(r.results) for r in results)
+    print(f"\n{total - failed}/{total} checks passed in {time.monotonic() - t0:.0f} s"
+          + (f"; {sum(1 for r in results if r.skipped)} group(s) skipped" if any(r.skipped for r in results) else ""))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

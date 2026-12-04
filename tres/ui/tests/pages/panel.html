@@ -1,0 +1,87 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>panel checks</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// Clicking, the side panel, filters, search, the tooltip, layouts and the symbols beside names.
+
+/** Every node link in the panel has exactly one symbol, of the linked node's type. */
+function symbols() {
+  const bad = [];
+  for (const b of T.d.querySelectorAll("#panel button.link")) {
+    if (b.textContent.startsWith("←")) continue;
+    const syms = b.querySelectorAll(".sym");
+    const type = b.title.includes("option") ? "option" : b.title.startsWith("relation") ? "relation"
+      : b.title === "solver state" ? "state" : b.title === "problem feature" ? "feature" : "?";
+    if (syms.length !== 1 || !syms[0].classList.contains(type)) bad.push(b.textContent);
+  }
+  return bad;
+}
+const linkLabel = b => [...b.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join("").trim();
+
+T.main(async () => {
+  await T.load();
+  const { w, d } = T;
+  const count = sel => d.querySelectorAll(sel).length;
+  const hasFocus = () => d.getElementById("graph").classList.contains("has-focus");
+  const n0 = T.nodes().length;
+  T.check("16 solver states drawn", count("g.node.state") === 16, count("g.node.state"));
+  T.check("no relation nodes by default", count("g.node.relation") === 0);
+  T.check("table view lists every visible node", count("#panel tbody tr") === n0, [count("#panel tbody tr"), n0]);
+  T.check("table symbols", symbols().length === 0, symbols().slice(0, 5));
+
+  T.click("hessian_model");
+  T.check("click: panel shows the node", T.h2() === "hessian_model", T.h2());
+  T.check("click: focus mode with lit up/down edges", hasFocus() && count("g.node.lit") > 1 && count(".links .up") + count(".links .down") > 0);
+  T.check("click: hash", w.location.hash === "#focus=hessian_model", w.location.hash);
+  T.toggle("neighbours-only");
+  T.check("neighbours only: fewer nodes, all lit", T.nodes().length < n0 && T.nodes().length === count("g.node.lit"), [T.nodes().length, count("g.node.lit")]);
+  T.toggle("neighbours-only");
+  T.escape();
+  T.check("Esc clears the focus and the hash", !hasFocus() && T.h2() === "UNO option dependencies" && w.location.hash === "", [T.h2(), w.location.hash]);
+
+  T.toggle("show-states");
+  T.check("solver states hidden: none drawn, expanded edges instead", count("g.node.state") === 0 && count(".links .expanded") > 0);
+  T.toggle("show-states");
+  T.toggle("show-relations");
+  const rels = count("g.node.relation");
+  T.check("relations shown", rels > 0 && count(".links .rel") > 0, rels);
+  d.querySelector('input[data-kind="sets"]').click();
+  T.check("preset bundles add relations", count("g.node.relation") > rels);
+
+  const s = d.getElementById("search");
+  s.value = "funnel_upd";
+  s.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  T.check("search focuses the match", (T.h2() || "").startsWith("funnel_upd"), T.h2());
+  const dep = d.querySelector("#panel ul button.link"), depName = linkLabel(dep);
+  T.click(dep);
+  T.check("panel link moves the focus", T.h2() === depName, [T.h2(), depName]);
+  T.click("state:FUNNEL");
+  const def = [...d.querySelectorAll("#panel dd")].map(x => x.textContent)[0] || "";
+  T.check("solver state panel shows its definition", T.h2() === "FUNNEL" && def.includes("FR"), [T.h2(), def]);
+  for (const id of ["state:PURE_SQP", "feat:has_bounds_or_inequalities", "linear_solver", "rel:inv_highs_quasi_newton", "hessian_model"]) {
+    T.click(id);
+    T.check(`symbols in the panel of ${id}`, symbols().length === 0 && d.querySelector("#panel h2 .sym"), symbols().slice(0, 5));
+  }
+  const before = T.nodes().length;
+  T.toggle("primary-only");
+  T.check("older-version options appear", T.nodes().length > before);
+  T.toggle("primary-only");
+
+  T.nodeEl("feat:is_LP").dispatchEvent(new w.PointerEvent("pointerenter", { bubbles: true, clientX: 200, clientY: 200 }));
+  const tip = d.getElementById("tooltip");
+  T.check("tooltip with symbol", !tip.hidden && d.querySelector("#tooltip strong .sym.feature"));
+  T.escape();
+
+  const pos = () => JSON.stringify(T.nodes().slice(0, 5).map(g => g.getAttribute("transform")));
+  const p0 = pos();
+  T.setLayout("force");
+  T.check("force layout: hash and new positions", w.location.hash === "#layout=force" && pos() !== p0, w.location.hash);
+  T.setLayout("tree-td");
+  T.check("top-down tree: curved edges", [...d.querySelectorAll(".links .link")].filter(x => x.getAttribute("d").includes("C")).length > 50);
+  T.setLayout("tree-lr");
+  T.check("back to the default layout clears the hash", w.location.hash === "", w.location.hash);
+  T.check("panel text has no [object …]", !d.getElementById("panel").textContent.includes("[object"));
+  T.check("no script errors", T.errors.length === 0, T.errors);
+});
+</script></body></html>
