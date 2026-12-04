@@ -7,7 +7,8 @@
 Serves ``GET /v1/models``, ``POST /v1/chat/completions`` (streamed as server-sent events, or
 whole) and ``POST /v1/messages`` (404 unless ``messages_api=True``). Replies come from ``script``:
 a list of turns used in order, or a function ``body -> turn``. A turn is
-``{"content": str, "tool_calls": [{"name": str, "arguments": dict | str}]}``. When the list runs
+``{"content": str, "tool_calls": [{"name": str, "arguments": dict | str}]}``, optionally with
+``split`` (pieces per text) and ``delay`` (seconds between events). When the list runs
 out, the default turn calls the request's first tool (arguments made from its schema) unless the
 last message is a tool result, and then answers "done".
 
@@ -131,7 +132,8 @@ class MockLLM:
 
     def _handle(self, h, body) -> None:
         auth = h.headers.get("Authorization")
-        self.requests.append({"method": h.command, "path": h.path, "auth": auth, "body": body})
+        self.requests.append({"method": h.command, "path": h.path, "auth": auth, "body": body,
+                              "headers": {k.lower(): v for k, v in h.headers.items()}})
         if self.key is not None and auth != f"Bearer {self.key}":
             # echo what was sent, so a test can check that callers scrub it from what they print
             return self._send_json(h, 401, {"error": {"message": f"bad credentials: {auth}"}})
@@ -177,17 +179,19 @@ class MockLLM:
         h.send_header("Cache-Control", "no-cache")
         h.end_headers()
 
+        split, delay = turn.get("split", self.split), turn.get("delay", self.delay)
+
         def chunk(delta=None, finish_reason=None, **extra):
             obj = {"id": "mock", "object": "chat.completion.chunk", "model": body["model"],
                    "choices": [] if delta is None else
                    [{"index": 0, "delta": delta, "finish_reason": finish_reason}], **extra}
             h.wfile.write(f"data: {json.dumps(obj)}\n\n".encode())
             h.wfile.flush()
-            time.sleep(self.delay)
+            time.sleep(delay)
 
         try:
             chunk({"role": "assistant"})
-            for p in pieces(content, self.split):
+            for p in pieces(content, split):
                 chunk({"content": p})
             for i, c in enumerate(calls):
                 head = {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": ""}}

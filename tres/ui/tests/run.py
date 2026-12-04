@@ -34,13 +34,16 @@ from tres.core.utils import REPO_ROOT
 from tres.ui import serve
 from tres.ui.build_option_graph import uno_commit
 from tres.ui.tests.common import Checks, free_port
+from tres.ui.tests.mock_llm import MockLLM
 
 PAGES = Path(__file__).with_name("pages")
 PAGE_FILE = serve.PAGE
 
-# (name, kind): "py" = tres.ui.tests.check_<name>.run(ctx); "page" = pages/<name>.html; "file" = file:// open
+# (name, kind): "py" = tres.ui.tests.check_<name>.run(ctx); "page" = pages/<name>.html; "file" = file://
+# open; "live" = pages/<name>.html through a helper connected to the mock model API
 GROUPS = [("probe", "py"), ("serve", "py"), ("static", "file"), ("layout", "page"), ("panel", "page"),
-          ("commands", "page"), ("chat_fake", "page")]
+          ("commands", "page"), ("chat_fake", "page"), ("chat_live", "live")]
+LIVE_KEY = "live-test-key-4b1d"
 
 
 # --------------------------------------------------------------------------- #
@@ -167,10 +170,46 @@ def run_page(chrome: str, server: TestServer, name: str, query: str = "", timeou
         c("page reported", False, f"no report within {timeout} s")
         return c
     for check_name, ok, detail in rep.get("checks", []):
+        if check_name == "__snapshot__":            # what the page holds, for the runner's own checks
+            c.snapshot = json.loads(detail)
+            continue
         c(check_name, ok, detail)
     if rep.get("error"):
         c("page ran to the end", False, rep["error"])
     c("no console errors", not errs, errs[:5])
+    return c
+
+
+def live_script(body: dict) -> dict:
+    """The mock model for chat_live: two tool calls, then an answer; slowly when asked."""
+    last = body["messages"][-1]
+    if last["role"] == "user":
+        if "slow please" in last["content"]:
+            return {"content": "z" * 400, "split": 200, "delay": 0.03}
+        return {"content": "Looking.", "tool_calls": [
+            {"name": "highlight", "arguments": {"ids": ["state:FUNNEL", "state:FR"], "mode": "only"}},
+            {"name": "get_node", "arguments": {"id": "state:FUNNEL"}}]}
+    return {"content": "Done: `state:FUNNEL` needs `state:FR`."}
+
+
+def run_live(chrome: str, name: str) -> Checks:
+    """A page through a helper connected to the mock model API; then what the mock received."""
+    mock = MockLLM(script=live_script, key=LIVE_KEY).start()
+    server = TestServer(llm_base=mock.base, llm_key=LIVE_KEY)
+    try:
+        c = run_page(chrome, server, name)
+    finally:
+        server.stop()
+        mock.stop()
+    chats = [r for r in mock.requests if r["path"] == "/v1/chat/completions"]
+    c("the mock got the chat requests", len(chats) >= 3, len(chats))
+    c("each with the key, added by the helper", chats and all(r["auth"] == f"Bearer {LIVE_KEY}" for r in chats))
+    c("the session token is not forwarded", all("x-tres-token" not in r["headers"] for r in mock.requests))
+    b = chats[0]["body"] if chats else {}
+    c("request: system prompt, tools, streaming", b.get("stream") is True and b.get("messages", [{}])[0].get("role") == "system"
+      and len(b.get("tools", [])) >= 18, {k: b.get(k) for k in ("stream", "model")})
+    snap = getattr(c, "snapshot", None)
+    c("the key never reaches the page", snap is not None and all(LIVE_KEY not in snap[k] for k in ("text", "session", "local")))
     return c
 
 
@@ -223,6 +262,8 @@ def main(argv=None) -> int:
                 results.append(Checks(name).skip("no Chrome found (google-chrome / chromium); pass --chrome PATH"))
             elif kind == "file":
                 results.append(run_file_open(chrome))
+            elif kind == "live":
+                results.append(run_live(chrome, name))
             else:
                 server = server or TestServer()
                 results.append(run_page(chrome, server, name))

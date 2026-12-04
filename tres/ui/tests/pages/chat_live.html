@@ -1,0 +1,98 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>chat checks (helper + mock model API)</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// The OpenAI-format adapter: first on its own with a stubbed helper (stream_options refused,
+// events split across chunks, deltas without index, a whole-JSON reply, errors, abort), then a
+// full turn through the helper to the mock model API that the runner started (no real model).
+
+const enc = new TextEncoder();
+/** A streamed SSE response from pieces of text (sent as separate chunks, with a pause). */
+function sse(pieces, { pause = 5 } = {}) {
+  const stream = new ReadableStream({
+    async start(ctrl) {
+      for (const p of pieces) { ctrl.enqueue(enc.encode(p)); await new Promise(r => setTimeout(r, pause)); }
+      ctrl.close();
+    },
+  });
+  return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+}
+const ev = o => `data: ${JSON.stringify(o)}\n\n`;
+const chunk = delta => ({ choices: [{ index: 0, delta, finish_reason: null }] });
+
+T.main(async () => {
+  await T.load();
+  await T.sleep(600);                                       // boot fetches the model list
+  const w = T.w, d = T.d;
+  const make = w.openaiCompatAdapter;
+
+  // ---- the adapter on its own ---------------------------------------------------------------------
+  const bodies = [];
+  let replies = [];
+  const stubApi = async (path, { body, signal }) => { bodies.push(JSON.parse(JSON.stringify(body))); const r = replies.shift(); return typeof r === "function" ? r(signal) : r; };
+  let ad = make({ api: stubApi });
+  replies = [
+    new Response(JSON.stringify({ error: { message: "Unrecognized request argument: stream_options" } }), { status: 400 }),
+    sse([ev(chunk({ role: "assistant" })), "data: " + JSON.stringify(chunk({ content: "Hel" })).slice(0, 20),
+         JSON.stringify(chunk({ content: "Hel" })).slice(20) + "\n\n", ev(chunk({ content: "lo" })),
+         ev(chunk({ tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "focus", arguments: "" } }] })),
+         ev(chunk({ tool_calls: [{ index: 0, function: { arguments: "{\"id\":" } }] })),
+         ev(chunk({ tool_calls: [{ index: 0, function: { arguments: "\"FR\"}" } }] })),
+         ev({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }), "data: [DONE]\n\n"]),
+  ];
+  let streamed = "";
+  let r = await ad.chat({ model: "m", messages: [{ role: "user", content: "x" }], tools: [{ type: "function", function: { name: "focus" } }],
+    onText: t => { streamed += t; } });
+  T.check("stream_options refused: retried without", bodies.length === 2 && bodies[0].stream_options && !bodies[1].stream_options, bodies);
+  T.check("an event split across chunks is put back together", r.content === "Hello" && streamed === "Hello", r.content);
+  T.check("tool-call deltas assembled", r.tool_calls.length === 1 && r.tool_calls[0].id === "c1" && r.tool_calls[0].function.name === "focus"
+    && JSON.parse(r.tool_calls[0].function.arguments).id === "FR" && r.finish_reason === "tool_calls", r);
+  replies = [sse([ev(chunk({ tool_calls: [{ id: "a", type: "function", function: { name: "get_view", arguments: "{}" } }] })),
+    ev(chunk({ tool_calls: [{ id: "b", type: "function", function: { name: "focus", arguments: "{\"id\":" } }] })),
+    ev(chunk({ tool_calls: [{ id: "b", function: { arguments: "\"FR\"}" } }] })), "data: [DONE]\n\n"])];
+  r = await ad.chat({ model: "m", messages: [] });
+  T.check("the usage option is not sent again once refused", !bodies.at(-1).stream_options);
+  T.check("deltas without index assembled by id", r.tool_calls.length === 2 && r.tool_calls[1].function.arguments === "{\"id\":\"FR\"}", r.tool_calls);
+  replies = [new Response(JSON.stringify({ choices: [{ index: 0, message: { role: "assistant", content: "whole" }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 3, completion_tokens: 1 } }), { status: 200, headers: { "Content-Type": "application/json" } })];
+  r = await ad.chat({ model: "m", messages: [] });
+  T.check("a whole JSON reply works", r.content === "whole" && r.usage.prompt_tokens === 3, r);
+  replies = [new Response(JSON.stringify({ error: { message: "bad credentials" }, upstream_status: 401 }), { status: 401 })];
+  let err = null;
+  try { await ad.chat({ model: "m", messages: [] }); } catch (e) { err = e; }
+  T.check("an HTTP error becomes a readable error", err && err.message.includes("401") && err.message.includes("bad credentials"), err && err.message);
+  // ---- through the helper to the mock model API ------------------------------------------------------
+  const A = w.tresAgent;
+  T.check("helper: model API configured", A.llmConfigured && A.adapter && A.adapter.name === "openai-compat");
+  const opts = [...d.querySelectorAll("#chat-model option")].map(o => o.value);
+  T.check("model menu filled from /api/llm/models", opts.length === 3 && !d.getElementById("chat-model").hidden && opts.includes(A.model), opts);
+  w.chatUI.showTab("chat");
+  await A.send("Show what FUNNEL depends on.");
+  const h = A.history;
+  const calls = h.filter(m => m.role === "assistant").flatMap(m => m.tool_calls || []).map(c => c.function.name);
+  T.check("a full turn: the mock's tool calls ran", calls.join() === "highlight,get_node", calls);
+  T.check("the view shows the highlight", d.querySelectorAll("g.node.selected").length === 2);
+  const last = h.filter(m => m.role === "assistant").at(-1);
+  T.check("the final answer streamed in", last.content.startsWith("Done:") && d.querySelectorAll("#chat-log .msg.assistant button.node-ref").length >= 1, last);
+  T.check("token counts shown per question", (d.querySelector("#chat-log .msg.note.usage") || {}).textContent === "Tokens for this question: 200 in, 20 out (2 model calls).",
+    (d.querySelector("#chat-log .msg.note.usage") || {}).textContent);
+  // Stop cuts a streamed answer that comes through the helper (the mock streams slowly here)
+  const t0 = Date.now();
+  const p = A.send("slow please");
+  await T.sleep(400);
+  A.stop();
+  await p;
+  T.check("stop cuts a streamed answer through the helper", !A.busy && Date.now() - t0 < 3000
+    && [...d.querySelectorAll("#chat-log .msg.note")].some(n => n.textContent === "Stopped."), Date.now() - t0);
+  T.check("no script errors", T.errors.length === 0, T.errors);
+
+  // for the runner: what the page holds, to check that the key never reached it
+  T.check("page snapshot", true);
+  T.results.push(["__snapshot__", true, JSON.stringify({
+    html: d.documentElement.outerHTML.length, text: d.documentElement.outerHTML,
+    session: JSON.stringify(Object.fromEntries(Object.entries(w.sessionStorage))),
+    local: JSON.stringify(Object.fromEntries(Object.entries(w.localStorage))),
+  })]);
+});
+</script></body></html>

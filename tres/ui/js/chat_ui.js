@@ -184,7 +184,7 @@ const chatUI = (() => {
           addChip(tc);
           if (results.has(tc.id)) finishChip(tc, results.get(tc.id));
         }
-      } else if (m.role === "note") bubble(m.error ? "note error" : "note", m.content);
+      } else if (m.role === "note") bubble(m.error ? "note error" : m.kind ? `note ${m.kind}` : "note", m.content);
     }
   }
 
@@ -224,11 +224,11 @@ const chatUI = (() => {
     },
     onToolStart() {},
     onToolDone(tc, tm) { finishChip(tc, tm); },
-    onNote(text, error) {
+    onNote(text, error, kind) {
       if (streamEl && !streamText) { streamEl.remove(); }
       else if (streamEl) streamEl.classList.remove("streaming");
       streamEl = null;
-      bubble(error ? "note error" : "note", text);
+      bubble(error ? "note error" : kind ? `note ${kind}` : "note", text);
     },
     onBusy() { syncControls(); },
     onReset() { renderHistory(); syncControls(); },

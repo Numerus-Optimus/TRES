@@ -318,11 +318,27 @@ const tresAgent = (() => {
       if (e && e.name === "AbortError") note("Stopped.");
       else note(`The model request failed: ${String((e && e.message) || e)}`, true);
     } finally {
+      const used = turnUsage(agent.history.length - 1);
+      if (used) note(`Tokens for this question: ${used.input} in, ${used.output} out (${used.calls} model call${used.calls === 1 ? "" : "s"}).`, false, "usage");
       agent.busy = false;
       agent.controller = null;
       save();
       emit("onBusy", false);
     }
+  }
+
+  /** Token counts summed over the model calls since the last user message (null if none reported). */
+  function turnUsage(end) {
+    let i = end;
+    while (i >= 0 && agent.history[i].role !== "user") i--;
+    let input = 0, output = 0, calls = 0;
+    for (const m of agent.history.slice(i + 1, end + 1)) {
+      if (m.role !== "assistant" || !m.usage) continue;
+      input += m.usage.prompt_tokens ?? m.usage.input_tokens ?? 0;
+      output += m.usage.completion_tokens ?? m.usage.output_tokens ?? 0;
+      calls++;
+    }
+    return calls ? { input, output, calls } : null;
   }
 
   /** Tool calls that will not run still need a result, or the next request is malformed. */
@@ -335,9 +351,9 @@ const tresAgent = (() => {
     }
   }
 
-  function note(text, error = false) {
-    agent.history.push({ role: "note", content: text, error, t: Date.now() });
-    emit("onNote", text, error);
+  function note(text, error = false, kind = null) {
+    agent.history.push(Object.assign({ role: "note", content: text, error, t: Date.now() }, kind ? { kind } : {}));
+    emit("onNote", text, error, kind);
   }
 
   function stop() {

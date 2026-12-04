@@ -201,6 +201,7 @@ aside.side {
 .msg.assistant h4 { margin: 8px 0 4px; font-size: 13px; }
 .msg.streaming { white-space: pre-wrap; color: var(--ink-2); }
 .msg.note { color: var(--ink-2); font-style: italic; }
+.msg.note.usage { font-style: normal; font-size: 11.5px; align-self: flex-end; }
 .msg.note.error { color: var(--ink-1); border-left: 3px solid var(--c-discrete); padding-left: 8px; font-style: normal; }
 .chat button.link {
   font: inherit; color: var(--ink-1); background: none; border: 0; padding: 0; cursor: pointer;
@@ -1101,6 +1102,7 @@ search.addEventListener("keydown", ev => {
 </script>
 <script src="js/graph_api.js"></script>
 <script src="js/adapters/fake.js"></script>
+<script src="js/adapters/openai_compat.js"></script>
 <script src="js/agent.js"></script>
 <script src="js/chat_ui.js"></script>
 <script>
