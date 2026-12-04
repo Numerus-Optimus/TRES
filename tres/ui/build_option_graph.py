@@ -10,16 +10,16 @@ so the catalogue stays the single source of truth, and fills the template
 
 The graph:
 
-* **Nodes** -- options (140), named conditions (16), problem features (4) and relations (64,
+* **Nodes** -- options (140), solver states (16), problem features (4) and relations (64,
   one node per relation so a rule over several options is not drawn as pairwise edges).
 * **Edges** point from a dependency to what depends on it:
   ``reads``   a leaf of an option's ``active_when`` (UNO reads the option only then);
   ``matters`` a leaf of its ``effective_when`` (its value changes behaviour only then);
-  ``defines`` a leaf of a named condition's expression;
+  ``defines`` a leaf of a solver state's expression;
   ``rel-in`` / ``rel-out`` a relation's ``when`` leaves / the options it targets.
-  Each edge is tagged ``via``: ``direct`` (an option or feature leaf), ``cond`` (a condition
-  leaf; shown when conditions are drawn as nodes) or ``expanded`` (what a condition leaf stands
-  for, expanded down to options and features; shown when they are not).
+  Each edge is tagged ``via``: ``direct`` (an option or feature leaf), ``state`` (a solver-state
+  leaf; shown when solver states are drawn as nodes) or ``expanded`` (what a solver-state leaf
+  stands for, expanded down to options and features; shown when they are not).
 * **Layer** -- longest dependency path from the roots, for the vertical layout.
 
 Stdlib only.
@@ -55,12 +55,12 @@ GIT_RE = re.compile(r"^git ([0-9a-f]{7,40})\b")
 # Expressions
 # --------------------------------------------------------------------------- #
 def node_id(kind: str, name: str) -> str:
-    return {"option": name, "condition": f"cond:{name}", "feature": f"feat:{name}",
+    return {"option": name, "state": f"state:{name}", "feature": f"feat:{name}",
             "relation": f"rel:{name}"}[kind]
 
 
 def leaves(expr, negated: bool = False) -> list[tuple[str, str, str]]:
-    """Every leaf of an expression as (kind, name, text); kind is option / condition / feature."""
+    """Every leaf of an expression as (kind, name, text); kind is option / state / feature."""
     if not expr:
         return []
     if "all" in expr or "any" in expr:
@@ -68,20 +68,20 @@ def leaves(expr, negated: bool = False) -> list[tuple[str, str, str]]:
     if "not" in expr:
         return leaves(expr["not"], not negated)
     text = ("¬" if negated else "") + render(expr, top=False)
-    for kind in ("condition", "feature", "option"):
+    for kind in ("state", "feature", "option"):
         if kind in expr:
             return [(kind, expr[kind], text)]
     raise ValueError(f"bad expression {expr!r}")
 
 
-def expand(cond: str, conditions: dict, seen=frozenset()) -> set[tuple[str, str]]:
-    """The option / feature leaves a named condition stands for, through nested conditions."""
-    if cond in seen:
+def expand(state: str, states: dict, seen=frozenset()) -> set[tuple[str, str]]:
+    """The option / feature leaves a solver state stands for, through nested solver states."""
+    if state in seen:
         return set()
     out = set()
-    for kind, name, _ in leaves(conditions[cond]["expr"]):
-        if kind == "condition":
-            out |= expand(name, conditions, seen | {cond})
+    for kind, name, _ in leaves(states[state]["expr"]):
+        if kind == "state":
+            out |= expand(name, states, seen | {state})
         else:
             out.add((kind, name))
     return out
@@ -111,7 +111,7 @@ def evidence(refs, uno_commit: str | None) -> list[dict]:
 # Graph
 # --------------------------------------------------------------------------- #
 def build_graph(cat: dict) -> dict:
-    opts, conds, feats = cat["options"], cat["conditions"], cat["problem_features"]
+    opts, states, feats = cat["options"], cat["solver_states"], cat["problem_features"]
     primary = cat["uno_version"]
     describe = (cat.get("source", {}).get("uno_source", {}) or {}).get("describe") or ""
     commit = (m.group(1) if (m := re.search(r"g([0-9a-f]{7,40})$", describe)) else None)
@@ -133,9 +133,9 @@ def build_graph(cat: dict) -> dict:
             "effective": render(o["effective_when"]) if o.get("effective_when") is not None else None,
             "evidence": evidence(o.get("evidence"), commit),
         }
-    for name, c in conds.items():
-        nodes[node_id("condition", name)] = {
-            "id": node_id("condition", name), "label": name, "type": "condition",
+    for name, c in states.items():
+        nodes[node_id("state", name)] = {
+            "id": node_id("state", name), "label": name, "type": "state",
             "def": render(c["expr"]), "desc": c.get("doc") or "",
             "evidence": evidence(c.get("ref"), commit)}
     for name, desc in feats.items():
@@ -154,12 +154,12 @@ def build_graph(cat: dict) -> dict:
             e["text"].append(text)
 
     def add_expr_edges(expr, dst: str, etype: str, rel_kind=None):
-        """Edges from an expression's leaves to dst, plus the condition-expanded alternatives."""
+        """Edges from an expression's leaves to dst, plus the solver-state-expanded alternatives."""
         direct, expanded = set(), {}
         for kind, name, text in leaves(expr):
-            if kind == "condition":
-                add_edge(node_id(kind, name), dst, etype, "cond", text, rel_kind)
-                for k2, n2 in sorted(expand(name, conds)):   # sorted: stable output
+            if kind == "state":
+                add_edge(node_id(kind, name), dst, etype, "state", text, rel_kind)
+                for k2, n2 in sorted(expand(name, states)):   # sorted: stable output
                     expanded.setdefault((k2, n2), []).append(f"via {name}")
             else:
                 direct.add((kind, name))
@@ -172,9 +172,9 @@ def build_graph(cat: dict) -> dict:
     for name, o in opts.items():
         add_expr_edges(o.get("active_when"), name, "reads")
         add_expr_edges(o.get("effective_when"), name, "matters")
-    for name, c in conds.items():
-        for kind, leaf, text in leaves(c["expr"]):
-            add_edge(node_id(kind, leaf), node_id("condition", name), "defines", "direct", text)
+    for name, s in states.items():
+        for kind, leaf, text in leaves(s["expr"]):
+            add_edge(node_id(kind, leaf), node_id("state", name), "defines", "direct", text)
 
     for r in cat["relations"]:
         rid = node_id("relation", r["id"])
@@ -205,7 +205,7 @@ def build_graph(cat: dict) -> dict:
             if t in opts:      # some rewrites target internal choices ("subproblem solver")
                 add_edge(rid, t, "rel-out", "direct", "", r["kind"])
 
-    # layer = longest path over dependency edges drawn with conditions as nodes; cycle-guarded
+    # layer = longest path over dependency edges drawn with solver states as nodes; cycle-guarded
     preds = defaultdict(set)
     for e in edges.values():
         if e["type"] in ("reads", "matters", "defines") and e["via"] != "expanded":

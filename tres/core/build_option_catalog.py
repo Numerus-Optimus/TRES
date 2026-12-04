@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the UNO option catalogue ``tres/core/uno_config_options.json`` (schema v2).
+"""Build the UNO option catalogue ``tres/core/uno_config_options.json`` (schema v3).
 
 The catalogue is the single source of truth for UNO run-time options: every option
 name known to UNO 2.7.4 / 2.8.0 / 2.9.3, its type, legal values, defaults, per-version
@@ -441,21 +441,21 @@ def _legacy_v1(old: dict) -> dict:
     return out
 
 
-def evaluate(expr, assignment: dict, conditions: dict, features: dict | None = None):
+def evaluate(expr, assignment: dict, states: dict, features: dict | None = None):
     """Three-valued evaluation of an expression: True / False / None (unknown)."""
     if expr is None:
         return True
     if "all" in expr:
-        vals = [evaluate(e, assignment, conditions, features) for e in expr["all"]]
+        vals = [evaluate(e, assignment, states, features) for e in expr["all"]]
         return False if False in vals else (None if None in vals else True)
     if "any" in expr:
-        vals = [evaluate(e, assignment, conditions, features) for e in expr["any"]]
+        vals = [evaluate(e, assignment, states, features) for e in expr["any"]]
         return True if True in vals else (None if None in vals else False)
     if "not" in expr:
-        v = evaluate(expr["not"], assignment, conditions, features)
+        v = evaluate(expr["not"], assignment, states, features)
         return None if v is None else not v
-    if "condition" in expr:
-        return evaluate(conditions[expr["condition"]]["expr"], assignment, conditions, features)
+    if "state" in expr:
+        return evaluate(states[expr["state"]]["expr"], assignment, states, features)
     if "feature" in expr:
         if features is None or expr["feature"] not in features:
             return None
@@ -580,12 +580,12 @@ def build(args) -> int:
     # ---------------- search space ----------------
     space = json.loads(SEARCH_SPACE.read_text())
     combos = [dict(zip(space, vals)) for vals in itertools.product(*space.values())]
-    cond = deps["conditions"]
+    states = deps["solver_states"]
     # Counts assume a typical constrained NLP with bounds/inequalities and a Hessian (the HS/CUTE case).
     typical = {"constrained": True, "has_bounds_or_inequalities": True, "is_LP": False, "has_hessian": True}
 
     def count(expr):
-        return sum(1 for c in combos if evaluate(expr, c, cond, typical) is True)
+        return sum(1 for c in combos if evaluate(expr, c, states, typical) is True)
 
     search = {
         "source": "tres/core/uno_search_space.json (read by tres/core/search_space.py: tres.core.run --all enumerates it)",
@@ -605,7 +605,7 @@ def build(args) -> int:
     }
 
     catalog = {
-        "schema_version": 2,
+        "schema_version": 3,
         "uno_version": PRIMARY,
         "description": ("UNO run-time option catalogue + dependency graph. Single source of truth: "
                         "docs/uno_options_*.md are generated from it (tres/core/build_option_docs.py). "
@@ -619,7 +619,10 @@ def build(args) -> int:
                                           "are rejected ('could not be found' / 'does not exist')"},
         "notes": [
             "active_when: when UNO reads the option (null = always). effective_when: when its value actually "
-            "changes behaviour. Both are expressions over options, problem_features and named conditions.",
+            "changes behaviour. Both are expressions over options, problem_features and solver_states.",
+            "solver_states are UNO's internal composition, derived from options and problem features, "
+            "never set directly: e.g. FUNNEL = the funnel method is built, EQP = each step is one linear "
+            "KKT solve.",
             "Every limitation is scoped to the UNO version that shows it (observed_on, reason, ref); none is a "
             "general optimization fact.",
             "interior_point + TR is kept in the search space as a deferred combination: UNO 2.9.3 does not "
@@ -629,7 +632,7 @@ def build(args) -> int:
         ],
         "expression_syntax": deps["about"],
         "problem_features": deps["problem_features"],
-        "conditions": deps["conditions"],
+        "solver_states": deps["solver_states"],
         "search_space": search,
         "options": options,
         "relations": relations,
@@ -651,13 +654,13 @@ def build(args) -> int:
                     for v in e["in"]:
                         if str(v).lower() not in legal:
                             errors.append(f"{where}: {e['option']}={v!r} not a legal value")
-            if "condition" in e and e["condition"] not in cond:
-                errors.append(f"{where}: unknown condition {e['condition']!r}")
+            if "state" in e and e["state"] not in states:
+                errors.append(f"{where}: unknown solver state {e['state']!r}")
             if "feature" in e and e["feature"] not in feats:
                 errors.append(f"{where}: unknown feature {e['feature']!r}")
 
-    for cname, c in cond.items():
-        check_expr(c["expr"], f"condition {cname}")
+    for sname, s in states.items():
+        check_expr(s["expr"], f"solver state {sname}")
     for n, o in options.items():
         check_expr(o.get("active_when"), f"option {n}.active_when")
         check_expr(o.get("effective_when"), f"option {n}.effective_when")

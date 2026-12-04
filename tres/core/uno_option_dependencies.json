@@ -1,6 +1,6 @@
 {
- "schema_version": 2,
- "about": "Curated UNO option dependencies (hand/agent maintained). Merged by tres/core/build_option_catalog.py into tres/core/uno_config_options.json. Expressions: {'all'|'any': [...]}, {'not': x}, {'option': name, 'in': [values]}, {'option': name, 'cmp': op, 'value': v}, {'feature': name, 'is': bool}, {'condition': name}. active_when=null means always read.",
+ "schema_version": 3,
+ "about": "Curated UNO option dependencies (hand/agent maintained). Merged by tres/core/build_option_catalog.py into tres/core/uno_config_options.json. Expressions: {'all'|'any': [...]}, {'not': x}, {'option': name, 'in': [values]}, {'option': name, 'cmp': op, 'value': v}, {'feature': name, 'is': bool}, {'state': name}. active_when=null means always read.",
  "source_basis": "UNO source ~/sandbox/Uno at v2.9.3-40-g3b35ade3 (== installed 2.9.3 binary); refs relative to it.",
  "problem_features": {
   "constrained": "The (reduced, scaled) model has at least one general constraint. If false, UNO forces NoRelaxation + a hard-wired merit function (globalization_strategy and all filter/funnel options are never read). Bounds do not count.",
@@ -8,7 +8,7 @@
   "is_LP": "The model is a linear program (UNO forces hessian_model=zero).",
   "has_hessian": "The model provides a Hessian (matrix or operator). If false, hessian_model=exact falls back to LBFGS."
  },
- "conditions": {
+ "solver_states": {
   "FR": {
    "expr": {
     "feature": "constrained",
@@ -112,12 +112,12 @@
    "expr": {
     "any": [
      {
-      "condition": "IPM"
+      "state": "IPM"
      },
      {
       "all": [
        {
-        "condition": "PURE_SQP"
+        "state": "PURE_SQP"
        },
        {
         "not": {
@@ -186,10 +186,10 @@
    "expr": {
     "all": [
      {
-      "condition": "IQP"
+      "state": "IQP"
      },
      {
-      "condition": "CURV"
+      "state": "CURV"
      }
     ]
    },
@@ -202,11 +202,11 @@
    "expr": {
     "all": [
      {
-      "condition": "IQP"
+      "state": "IQP"
      },
      {
       "not": {
-       "condition": "CURV"
+       "state": "CURV"
       }
      },
      {
@@ -224,12 +224,12 @@
    "expr": {
     "any": [
      {
-      "condition": "EQP"
+      "state": "EQP"
      },
      {
       "all": [
        {
-        "condition": "QP_sub"
+        "state": "QP_sub"
        },
        {
         "option": "inertia_correction_strategy",
@@ -269,7 +269,7 @@
    "expr": {
     "all": [
      {
-      "condition": "FR"
+      "state": "FR"
      },
      {
       "option": "globalization_strategy",
@@ -289,7 +289,7 @@
    "expr": {
     "all": [
      {
-      "condition": "FR"
+      "state": "FR"
      },
      {
       "option": "globalization_strategy",
@@ -308,7 +308,7 @@
    "expr": {
     "all": [
      {
-      "condition": "FR"
+      "state": "FR"
      },
      {
       "option": "globalization_strategy",
@@ -329,7 +329,7 @@
      {
       "all": [
        {
-        "condition": "FR"
+        "state": "FR"
        },
        {
         "option": "globalization_strategy",
@@ -362,7 +362,7 @@
      {
       "all": [
        {
-        "condition": "FR"
+        "state": "FR"
        },
        {
         "option": "globalization_strategy",
@@ -638,7 +638,7 @@
    "active_when": null,
    "effective_when": {
     "not": {
-     "condition": "PURE_SQP"
+     "state": "PURE_SQP"
     }
    },
    "role": "search_space",
@@ -657,7 +657,7 @@
   },
   "globalization_strategy": {
    "active_when": {
-    "condition": "FR"
+    "state": "FR"
    },
    "role": "search_space",
    "evidence": [
@@ -729,7 +729,7 @@
   },
   "print_subproblem": {
    "active_when": {
-    "condition": "IQP"
+    "state": "IQP"
    },
    "role": "output",
    "evidence": [
@@ -815,7 +815,7 @@
   },
   "switching_delta": {
    "active_when": {
-    "condition": "SWITCHING"
+    "state": "SWITCHING"
    },
    "role": "tunable",
    "evidence": [
@@ -825,7 +825,7 @@
   },
   "switching_merit_exponent": {
    "active_when": {
-    "condition": "SWITCHING"
+    "state": "SWITCHING"
    },
    "role": "tunable",
    "evidence": [
@@ -835,7 +835,7 @@
   },
   "switching_infeasibility_exponent": {
    "active_when": {
-    "condition": "SWITCHING"
+    "state": "SWITCHING"
    },
    "role": "tunable",
    "evidence": [
@@ -845,12 +845,12 @@
   },
   "sufficient_infeasibility_decrease_ratio": {
    "active_when": {
-    "condition": "MERIT"
+    "state": "MERIT"
    },
    "effective_when": {
     "all": [
      {
-      "condition": "FR"
+      "state": "FR"
      },
      {
       "option": "globalization_strategy",
@@ -868,7 +868,7 @@
   },
   "merit_infeasibility_reduction_fraction": {
    "active_when": {
-    "condition": "MERIT"
+    "state": "MERIT"
    },
    "role": "tunable",
    "evidence": [
@@ -885,7 +885,7 @@
       ]
      },
      {
-      "condition": "FILTER"
+      "state": "FILTER"
      }
     ]
    },
@@ -906,7 +906,7 @@
       ]
      },
      {
-      "condition": "FILTER"
+      "state": "FILTER"
      }
     ]
    },
@@ -919,7 +919,7 @@
   },
   "filter_ubd": {
    "active_when": {
-    "condition": "FILTER"
+    "state": "FILTER"
    },
    "role": "tunable",
    "evidence": [
@@ -928,7 +928,7 @@
   },
   "filter_fact": {
    "active_when": {
-    "condition": "FILTER"
+    "state": "FILTER"
    },
    "role": "tunable",
    "evidence": [
@@ -937,7 +937,7 @@
   },
   "filter_capacity": {
    "active_when": {
-    "condition": "FILTER"
+    "state": "FILTER"
    },
    "role": "tunable",
    "special_values": {
@@ -949,7 +949,7 @@
   },
   "filter_sufficient_infeasibility_decrease_factor": {
    "active_when": {
-    "condition": "FILTER"
+    "state": "FILTER"
    },
    "role": "tunable",
    "evidence": [
@@ -959,7 +959,7 @@
   },
   "filter_margin_uses_entry_infeasibility": {
    "active_when": {
-    "condition": "FILTER"
+    "state": "FILTER"
    },
    "role": "tunable",
    "evidence": [
@@ -968,7 +968,7 @@
   },
   "filter_reset_iteration_threshold": {
    "active_when": {
-    "condition": "WAECHTER"
+    "state": "WAECHTER"
    },
    "effective_when": {
     "option": "max_number_filter_resets",
@@ -982,7 +982,7 @@
   },
   "max_number_filter_resets": {
    "active_when": {
-    "condition": "WAECHTER"
+    "state": "WAECHTER"
    },
    "role": "tunable",
    "evidence": [
@@ -991,7 +991,7 @@
   },
   "filter_ubd_raise_trigger": {
    "active_when": {
-    "condition": "WAECHTER"
+    "state": "WAECHTER"
    },
    "effective_when": {
     "option": "globalization_mechanism",
@@ -1010,7 +1010,7 @@
   },
   "filter_ubd_raise_factor": {
    "active_when": {
-    "condition": "WAECHTER"
+    "state": "WAECHTER"
    },
    "effective_when": {
     "all": [
@@ -1046,7 +1046,7 @@
   },
   "filter_ubd_max_raises": {
    "active_when": {
-    "condition": "WAECHTER"
+    "state": "WAECHTER"
    },
    "effective_when": {
     "all": [
@@ -1070,7 +1070,7 @@
   },
   "filter_merit_max_increase": {
    "active_when": {
-    "condition": "WAECHTER"
+    "state": "WAECHTER"
    },
    "role": "tunable",
    "evidence": [
@@ -1079,7 +1079,7 @@
   },
   "funnel_kappa": {
    "active_when": {
-    "condition": "FUNNEL"
+    "state": "FUNNEL"
    },
    "role": "tunable",
    "note": "Acts in update strategies 1 and 2 and in the restoration update, not strategy 3.",
@@ -1089,7 +1089,7 @@
   },
   "funnel_beta": {
    "active_when": {
-    "condition": "FUNNEL"
+    "state": "FUNNEL"
    },
    "role": "tunable",
    "evidence": [
@@ -1099,7 +1099,7 @@
   },
   "funnel_gamma": {
    "active_when": {
-    "condition": "FUNNEL"
+    "state": "FUNNEL"
    },
    "effective_when": {
     "option": "funnel_require_acceptance_wrt_current_iterate",
@@ -1114,7 +1114,7 @@
   },
   "funnel_ubd": {
    "active_when": {
-    "condition": "FUNNEL"
+    "state": "FUNNEL"
    },
    "role": "tunable",
    "evidence": [
@@ -1123,7 +1123,7 @@
   },
   "funnel_fact": {
    "active_when": {
-    "condition": "FUNNEL"
+    "state": "FUNNEL"
    },
    "role": "tunable",
    "evidence": [
@@ -1132,7 +1132,7 @@
   },
   "funnel_update_strategy": {
    "active_when": {
-    "condition": "FUNNEL"
+    "state": "FUNNEL"
    },
    "role": "tunable",
    "evidence": [
@@ -1141,7 +1141,7 @@
   },
   "funnel_require_acceptance_wrt_current_iterate": {
    "active_when": {
-    "condition": "FUNNEL"
+    "state": "FUNNEL"
    },
    "role": "tunable",
    "evidence": [
@@ -1237,7 +1237,7 @@
     ]
    },
    "effective_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "role": "tunable",
    "special_values": {
@@ -1256,7 +1256,7 @@
     ]
    },
    "effective_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "role": "tunable",
    "evidence": [
@@ -1337,7 +1337,7 @@
     ]
    },
    "effective_when": {
-    "condition": "QN_LBFGS"
+    "state": "QN_LBFGS"
    },
    "role": "tunable",
    "note": "LSR1 hard-wires delta = 1 (LSR1Hessian.cpp:175-178).",
@@ -1382,7 +1382,7 @@
     ]
    },
    "effective_when": {
-    "condition": "QN_LBFGS"
+    "state": "QN_LBFGS"
    },
    "role": "tunable",
    "note": "LSR1 hard-wires delta = 1 (LSR1Hessian.cpp:175-178).",
@@ -1396,7 +1396,7 @@
    "active_when": {
     "all": [
      {
-      "condition": "QN_LBFGS"
+      "state": "QN_LBFGS"
      },
      {
       "any": [
@@ -1484,7 +1484,7 @@
     ]
    },
    "effective_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "role": "tunable",
    "special_values": {
@@ -1562,7 +1562,7 @@
     ]
    },
    "effective_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "role": "tunable",
    "evidence": [
@@ -1571,7 +1571,7 @@
   },
   "iterative_refinement_min_steps": {
    "active_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "effective_when": {
     "not": {
@@ -1589,7 +1589,7 @@
   },
   "iterative_refinement_max_steps": {
    "active_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "effective_when": {
     "not": {
@@ -1610,7 +1610,7 @@
   },
   "iterative_refinement_residual_ratio_max": {
    "active_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "effective_when": {
     "not": {
@@ -1628,7 +1628,7 @@
   },
   "iterative_refinement_residual_ratio_singular": {
    "active_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "effective_when": {
     "not": {
@@ -1646,7 +1646,7 @@
   },
   "iterative_refinement_improvement_factor": {
    "active_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "effective_when": {
     "not": {
@@ -1748,7 +1748,7 @@
   },
   "switch_to_optimality_requires_linearized_feasibility": {
    "active_when": {
-    "condition": "FR"
+    "state": "FR"
    },
    "role": "tunable",
    "evidence": [
@@ -1757,7 +1757,7 @@
   },
   "l1_constraint_violation_coefficient": {
    "active_when": {
-    "condition": "FR"
+    "state": "FR"
    },
    "role": "tunable",
    "evidence": [
@@ -1767,10 +1767,10 @@
   },
   "use_proximal_term": {
    "active_when": {
-    "condition": "FR"
+    "state": "FR"
    },
    "effective_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "role": "tunable",
    "evidence": [
@@ -1780,7 +1780,7 @@
   },
   "bound_multiplier_max_norm": {
    "active_when": {
-    "condition": "FR"
+    "state": "FR"
    },
    "role": "tunable",
    "evidence": [
@@ -1802,7 +1802,7 @@
   },
   "barrier_initial_parameter": {
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "role": "tunable",
    "evidence": [
@@ -1811,7 +1811,7 @@
   },
   "barrier_default_multiplier": {
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "role": "tunable",
    "evidence": [
@@ -1820,7 +1820,7 @@
   },
   "barrier_tau_min": {
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "role": "tunable",
    "evidence": [
@@ -1829,7 +1829,7 @@
   },
   "barrier_k_sigma": {
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "role": "tunable",
    "evidence": [
@@ -1838,7 +1838,7 @@
   },
   "barrier_k_mu": {
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "role": "tunable",
    "evidence": [
@@ -1847,7 +1847,7 @@
   },
   "barrier_theta_mu": {
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "role": "tunable",
    "evidence": [
@@ -1856,7 +1856,7 @@
   },
   "barrier_k_epsilon": {
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "role": "tunable",
    "evidence": [
@@ -1865,7 +1865,7 @@
   },
   "barrier_update_fraction": {
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "role": "tunable",
    "evidence": [
@@ -1874,7 +1874,7 @@
   },
   "barrier_push_variable_to_interior_k1": {
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "role": "tunable",
    "evidence": [
@@ -1883,7 +1883,7 @@
   },
   "barrier_push_variable_to_interior_k2": {
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "role": "tunable",
    "evidence": [
@@ -1892,7 +1892,7 @@
   },
   "barrier_damping_factor": {
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "role": "tunable",
    "evidence": [
@@ -1901,7 +1901,7 @@
   },
   "barrier_regularization_exponent": {
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "effective_when": {
     "option": "inertia_correction_strategy",
@@ -1926,7 +1926,7 @@
       ]
      },
      {
-      "condition": "WAECHTER"
+      "state": "WAECHTER"
      }
     ]
    },
@@ -1941,7 +1941,7 @@
   "least_square_multiplier_max_norm": {
    "active_when": null,
    "effective_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "role": "tunable",
    "special_values": {
@@ -1956,7 +1956,7 @@
   },
   "constraint_violation_tolerance": {
    "active_when": {
-    "condition": "BOUND_RELAX"
+    "state": "BOUND_RELAX"
    },
    "effective_when": {
     "option": "bound_relaxation_factor",
@@ -1971,7 +1971,7 @@
   },
   "bound_relaxation_factor": {
    "active_when": {
-    "condition": "BOUND_RELAX"
+    "state": "BOUND_RELAX"
    },
    "role": "tunable",
    "special_values": {
@@ -1987,7 +1987,7 @@
      {
       "all": [
        {
-        "condition": "QP_sub"
+        "state": "QP_sub"
        },
        {
         "option": "QP_solver",
@@ -2000,7 +2000,7 @@
      {
       "all": [
        {
-        "condition": "LP_sub"
+        "state": "LP_sub"
        },
        {
         "option": "LP_solver",
@@ -2015,7 +2015,7 @@
    "effective_when": {
     "all": [
      {
-      "condition": "QP_sub"
+      "state": "QP_sub"
      },
      {
       "option": "QP_solver",
@@ -2033,7 +2033,7 @@
   },
   "QP_solver": {
    "active_when": {
-    "condition": "QP_sub"
+    "state": "QP_sub"
    },
    "role": "tunable",
    "evidence": [
@@ -2043,7 +2043,7 @@
   },
   "LP_solver": {
    "active_when": {
-    "condition": "LP_sub"
+    "state": "LP_sub"
    },
    "role": "tunable",
    "evidence": [
@@ -2053,7 +2053,7 @@
   },
   "linear_solver": {
    "active_when": {
-    "condition": "LINSOLV"
+    "state": "LINSOLV"
    },
    "role": "tunable",
    "note": "HIPO is a known value but unavailable in the installed build (HiGHS without HIPO).",
@@ -2089,7 +2089,7 @@
   },
   "libhsl_path": {
    "active_when": {
-    "condition": "LINSOLV"
+    "state": "LINSOLV"
    },
    "role": "dead_in_build",
    "note": "Only compiled with HSL_RUNTIME_LOADING=ON; OFF in the installed 2.9.3 build, so ignored.",
@@ -2101,7 +2101,7 @@
    "active_when": {
     "all": [
      {
-      "condition": "LINSOLV"
+      "state": "LINSOLV"
      },
      {
       "option": "linear_solver",
@@ -2120,7 +2120,7 @@
    "active_when": {
     "all": [
      {
-      "condition": "LINSOLV"
+      "state": "LINSOLV"
      },
      {
       "option": "linear_solver",
@@ -2137,7 +2137,7 @@
   },
   "dump_kkt_path": {
    "active_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "role": "output",
    "evidence": [
@@ -2146,7 +2146,7 @@
   },
   "dump_kkt_frequency": {
    "active_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "effective_when": {
     "option": "hessian_model",
@@ -2162,10 +2162,10 @@
   },
   "linear_system_scaling": {
    "active_when": {
-    "condition": "LINSOLV"
+    "state": "LINSOLV"
    },
    "effective_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "role": "tunable",
    "evidence": [
@@ -2174,12 +2174,12 @@
   },
   "linear_system_scaling_on_demand": {
    "active_when": {
-    "condition": "LINSOLV"
+    "state": "LINSOLV"
    },
    "effective_when": {
     "all": [
      {
-      "condition": "EQP"
+      "state": "EQP"
      },
      {
       "option": "linear_system_scaling",
@@ -2197,12 +2197,12 @@
   },
   "linear_system_scaling_delayed_pivots_threshold": {
    "active_when": {
-    "condition": "LINSOLV"
+    "state": "LINSOLV"
    },
    "effective_when": {
     "all": [
      {
-      "condition": "EQP"
+      "state": "EQP"
      },
      {
       "option": "linear_system_scaling",
@@ -2367,7 +2367,7 @@
    "id": "rw_pure_sqp",
    "kind": "rewrites",
    "when": {
-    "condition": "PURE_SQP"
+    "state": "PURE_SQP"
    },
    "sets": {
     "inequality_handling_method": "ignored (pure SQP/Newton)"
@@ -2421,11 +2421,11 @@
    "when": {
     "all": [
      {
-      "condition": "IQP"
+      "state": "IQP"
      },
      {
       "not": {
-       "condition": "CURV"
+       "state": "CURV"
       }
      }
     ]
@@ -2494,7 +2494,7 @@
    "id": "req_qp_solver",
    "kind": "requires",
    "when": {
-    "condition": "QP_sub"
+    "state": "QP_sub"
    },
    "needs": "a compiled QP solver (BQPD, HIGHS)",
    "evidence": "source",
@@ -2509,7 +2509,7 @@
    "when": {
     "all": [
      {
-      "condition": "QP_sub"
+      "state": "QP_sub"
      },
      {
       "option": "QP_solver",
@@ -2539,7 +2539,7 @@
    "when": {
     "all": [
      {
-      "condition": "QP_sub"
+      "state": "QP_sub"
      },
      {
       "option": "QP_solver",
@@ -2576,7 +2576,7 @@
    "when": {
     "all": [
      {
-      "condition": "QP_sub"
+      "state": "QP_sub"
      },
      {
       "option": "QP_solver",
@@ -2619,11 +2619,11 @@
       ]
      },
      {
-      "condition": "IQP"
+      "state": "IQP"
      },
      {
       "not": {
-       "condition": "CURV"
+       "state": "CURV"
       }
      }
     ]
@@ -2642,7 +2642,7 @@
    "when": {
     "all": [
      {
-      "condition": "FUNNEL"
+      "state": "FUNNEL"
      },
      {
       "not": {
@@ -2670,7 +2670,7 @@
    "when": {
     "all": [
      {
-      "condition": "LINSOLV"
+      "state": "LINSOLV"
      },
      {
       "option": "linear_solver",
@@ -2965,7 +2965,7 @@
    "when": {
     "all": [
      {
-      "condition": "EQP"
+      "state": "EQP"
      },
      {
       "option": "hessian_model",
@@ -2993,7 +2993,7 @@
    ],
    "enforced": true,
    "when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "evidence": "source",
    "observed_on": "2.9.3",
@@ -3010,7 +3010,7 @@
    ],
    "enforced": true,
    "when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "evidence": "source",
    "observed_on": "2.9.3",
@@ -3027,7 +3027,7 @@
    ],
    "enforced": true,
    "when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "evidence": "source",
    "observed_on": "2.9.3",
@@ -3045,7 +3045,7 @@
    ],
    "enforced": true,
    "when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "evidence": "source",
    "observed_on": "2.9.3",

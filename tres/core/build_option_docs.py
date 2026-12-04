@@ -43,8 +43,8 @@ def render(expr, top=True) -> str:
         return s if top or len(parts) == 1 else f"({s})"
     if "not" in expr:
         return "¬" + render(expr["not"], top=False)
-    if "condition" in expr:
-        return expr["condition"]
+    if "state" in expr:
+        return expr["state"]
     if "feature" in expr:
         return expr["feature"] if expr["is"] else "¬" + expr["feature"]
     name = ABBR.get(expr["option"], expr["option"])
@@ -133,8 +133,9 @@ def header(cat: dict, title: str, this: str, other: str, counts: dict) -> list[s
               "**Active when** says when UNO actually *reads* the option (from the 2.9.3 source); "
               "*effective* gives the narrower condition under which its value changes behaviour. "
               "Abbreviations: " + ", ".join(f"{a} = `{n}`" for n, a in ABBR.items()) + "; "
-              "GS values fletcher / waechter / funnel / merit. Conditions and problem features:", ""]
-    for name, c in cat["conditions"].items():
+              "GS values fletcher / waechter / funnel / merit. **Solver states** (UNO's internal composition, "
+              "derived from options and problem features; never set directly) and problem features:", ""]
+    for name, c in cat["solver_states"].items():
         lines.append(f"- **{name}** = {render(c['expr'])} — {c['doc']}")
     for name, doc in cat["problem_features"].items():
         lines.append(f"- *{name}* (problem feature) — {doc}")

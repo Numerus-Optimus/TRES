@@ -113,14 +113,14 @@ svg#graph:active { cursor: grabbing; }
 .node.option.ingredient .shape { fill: var(--c-ingredient); }
 .node.option.discrete .shape { fill: var(--c-discrete); }
 .node.option.numeric .shape { fill: var(--c-numeric); }
-.node.condition .shape { fill: var(--surface-1); stroke: var(--ink-2); stroke-width: 1.2px; }
+.node.state .shape { fill: var(--surface-1); stroke: var(--ink-2); stroke-width: 1.2px; }
 .node.feature .shape { fill: var(--ink-2); }
 .node.relation .shape { fill: var(--surface-1); stroke: var(--ink-2); stroke-width: 1.4px; }
 .node .label {
   font-size: 11px; fill: var(--ink-1); pointer-events: none; display: none;
   paint-order: stroke; stroke: var(--surface-1); stroke-width: 3px; stroke-linejoin: round;
 }
-.node.condition .label { font-size: 10.5px; font-weight: 600; display: block; stroke-width: 0; }
+.node.state .label { font-size: 10.5px; font-weight: 600; display: block; stroke-width: 0; }
 .node.feature .label, .node.option.ingredient .label { display: block; }
 .node.option.ingredient .label { font-weight: 600; }
 svg.tree-lr .node .label, svg.zoomed .node.option .label, svg.all-labels .node .label, .node.lit .label, .node:hover .label,
@@ -183,7 +183,7 @@ aside.panel { overflow: auto; border-left: 1px solid var(--border); background: 
 .sym.option.discrete { background: var(--c-discrete); }
 .sym.option.numeric { background: var(--c-numeric); }
 .sym.feature { width: 9px; height: 9px; border-radius: 1.5px; background: var(--ink-2); }
-.sym.condition { width: 15px; height: 9px; border-radius: 3px; border: 1px solid var(--ink-2); background: var(--surface-1); }
+.sym.state { width: 15px; height: 9px; border-radius: 3px; border: 1px solid var(--ink-2); background: var(--surface-1); }
 .sym.relation { width: 7px; height: 7px; margin: 0 6px 0 2px; border: 1.2px solid var(--ink-2); background: var(--surface-1); transform: rotate(45deg); }
 .key-up { border-bottom: 2px solid var(--focus-up); }
 .key-down { border-bottom: 2px solid var(--focus-down); }
@@ -197,9 +197,9 @@ aside.panel { overflow: auto; border-left: 1px solid var(--border); background: 
       <span class="sub" id="subtitle"></span>
     </div>
     <div class="controls" role="toolbar" aria-label="Graph filters">
-      <input id="search" type="search" list="names" placeholder="Find an option, condition…" aria-label="Find a node">
+      <input id="search" type="search" list="names" placeholder="Find an option, solver state…" aria-label="Find a node">
       <datalist id="names"></datalist>
-      <label><input type="checkbox" id="show-conditions" checked> Conditions</label>
+      <label><input type="checkbox" id="show-states" checked> Solver states</label>
       <label><input type="checkbox" id="show-features" checked> Features</label>
       <label><input type="checkbox" id="show-matters" checked> “Matters” edges</label>
       <details class="menu" id="relations-menu">
@@ -229,14 +229,14 @@ aside.panel { overflow: auto; border-left: 1px solid var(--border); background: 
         <div class="item"><svg><circle cx="13" cy="7" r="5.5" style="fill:var(--c-ingredient)"/></svg>ingredient</div>
         <div class="item"><svg><circle cx="13" cy="7" r="4" style="fill:var(--c-discrete)"/></svg>discrete (solver, categorical, boolean, string)</div>
         <div class="item"><svg><circle cx="13" cy="7" r="4" style="fill:var(--c-numeric)"/></svg>numeric (double, integer)</div>
-        <div class="item"><svg><rect x="3" y="2" width="20" height="10" rx="3" style="fill:var(--surface-1);stroke:var(--ink-2)"/></svg>named condition</div>
+        <div class="item"><svg><rect x="3" y="2" width="20" height="10" rx="3" style="fill:var(--surface-1);stroke:var(--ink-2)"/></svg>solver state</div>
         <div class="item"><svg><rect x="8" y="2" width="10" height="10" rx="1.5" style="fill:var(--ink-2)"/></svg>problem feature</div>
         <div class="item"><svg><path d="M13 1 L19 7 L13 13 L7 7 Z" style="fill:var(--surface-1);stroke:var(--ink-2)"/></svg>relation</div>
         <div class="head">Edges (dependency → dependent)</div>
         <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" class="link"/></svg>UNO reads it when…</div>
         <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" class="link matters"/></svg>its value matters when…</div>
         <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" class="link rel"/></svg>relation</div>
-        <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" class="link defines"/></svg>defines a condition</div>
+        <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" class="link defines"/></svg>defines a solver state</div>
         <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" style="stroke:var(--focus-up);stroke-width:2"/></svg>focus: depends on</div>
         <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" style="stroke:var(--focus-down);stroke-width:2"/></svg>focus: needed by</div>
       </div>
@@ -262,7 +262,7 @@ const byId = new Map(nodes.map(n => [n.id, n]));
 const edges = GRAPH.edges.map((e, i) => Object.assign({ key: i, s: e.source, t: e.target }, e));
 for (const n of nodes) {
   if (n.type === "option") n.r = n.cls === "ingredient" ? 11 : 7;
-  else if (n.type === "condition") { n.w = n.label.length * 7 + 14; n.h = 20; n.r = n.w / 2; }
+  else if (n.type === "state") { n.w = n.label.length * 7 + 14; n.h = 20; n.r = n.w / 2; }
   else if (n.type === "feature") n.r = 7;
   else n.r = 8;
   const labelled = n.type === "feature" || n.cls === "ingredient";
@@ -272,14 +272,14 @@ for (const n of nodes) {
 const measure = document.createElement("canvas").getContext("2d");
 for (const n of nodes) {
   measure.font = `${n.cls === "ingredient" ? "600 " : ""}11px system-ui, -apple-system, "Segoe UI", sans-serif`;
-  n.lw = n.type === "condition" ? 0 : measure.measureText(n.label).width;
+  n.lw = n.type === "state" ? 0 : measure.measureText(n.label).width;
 }
 // first-column order of the tree before crossing reduction: problem features, then the ingredients
 const ROOT_ORDER = ["feat:constrained", "feat:has_bounds_or_inequalities", "feat:is_LP", "feat:has_hessian",
   "constraint_relaxation_strategy", "inequality_handling_method", "hessian_model",
   "inertia_correction_strategy", "globalization_mechanism", "globalization_strategy"];
 const ROOT_RANK = new Map(ROOT_ORDER.map((id, i) => [id, i]));
-const TYPE_RANK = { feature: 1, option: 2, condition: 3, relation: 4 };
+const TYPE_RANK = { feature: 1, option: 2, state: 3, relation: 4 };
 const LAYOUTS = ["tree-lr", "tree-td", "force"];
 const DEFAULT_LAYOUT = "tree-lr";
 
@@ -287,7 +287,7 @@ const relKinds = [...new Set(nodes.filter(n => n.type === "relation").map(n => n
 
 const state = {
   focus: null, layout: DEFAULT_LAYOUT,
-  showConditions: true, showFeatures: true, showMatters: true,
+  showStates: true, showFeatures: true, showMatters: true,
   showRelations: false, relKinds: new Set(relKinds.filter(k => !REL_DEFAULT_OFF.has(k))),
   primaryOnly: true, hideUnconnected: true, neighboursOnly: false, allLabels: false,
 };
@@ -297,13 +297,13 @@ function edgeAllowed(e) {
   if (e.type === "rel-in" || e.type === "rel-out") {
     if (!state.showRelations || !state.relKinds.has(e.rkind)) return false;
   }
-  if (e.via === "cond" && !state.showConditions) return false;
-  if (e.via === "expanded" && state.showConditions) return false;
+  if (e.via === "state" && !state.showStates) return false;
+  if (e.via === "expanded" && state.showStates) return false;
   return true;
 }
 
 function nodeAllowed(n) {
-  if (n.type === "condition") return state.showConditions;
+  if (n.type === "state") return state.showStates;
   if (n.type === "feature") return state.showFeatures;
   if (n.type === "relation") return state.showRelations && state.relKinds.has(n.rkind);
   return !(state.primaryOnly && !n.primary);
@@ -390,15 +390,15 @@ let current = { vis: new Set(), E: [], up: new Set(), down: new Set() };
 
 /** Distance from a node's centre to its outline along (ux, uy). */
 function boundary(n, ux, uy) {
-  if (n.type === "condition") return Math.min(n.w / 2 / Math.max(Math.abs(ux), 1e-6), n.h / 2 / Math.max(Math.abs(uy), 1e-6));
+  if (n.type === "state") return Math.min(n.w / 2 / Math.max(Math.abs(ux), 1e-6), n.h / 2 / Math.max(Math.abs(uy), 1e-6));
   if (n.type === "feature") return Math.min(n.r / Math.max(Math.abs(ux), 1e-6), n.r / Math.max(Math.abs(uy), 1e-6));
   if (n.type === "relation") return n.r / Math.max(Math.abs(ux) + Math.abs(uy), 1e-6);
   return n.r;
 }
 
 // extent of a node (with its label, which sits to its right) along the left-to-right axis
-const rightExtent = n => (n.type === "condition" ? n.w / 2 : n.r + 4 + n.lw);
-const leftExtent = n => (n.type === "condition" ? n.w / 2 : n.r);
+const rightExtent = n => (n.type === "state" ? n.w / 2 : n.r + 4 + n.lw);
+const leftExtent = n => (n.type === "state" ? n.w / 2 : n.r);
 
 /** Edge geometry: a curve leaving after the source's label (left → right) or below the
  *  source (top → down) when the target lies ahead; otherwise a straight shortened line. */
@@ -456,8 +456,8 @@ function layoutTree(visNodes, E) {
   // room a node needs before / after its centre along the layer. Left → right, labels sit beside
   // the node so rows can be tight; top → down, an always-shown label extends to the right.
   const room = n => {
-    if (lr) { const h = n.type === "condition" ? 14 : n.cls === "ingredient" ? 15 : 10; return [h, h]; }
-    if (n.type === "condition") return [n.w / 2 + 7, n.w / 2 + 7];
+    if (lr) { const h = n.type === "state" ? 14 : n.cls === "ingredient" ? 15 : 10; return [h, h]; }
+    if (n.type === "state") return [n.w / 2 + 7, n.w / 2 + 7];
     if (n.type === "feature" || n.cls === "ingredient") return [n.r + 6, n.r + 4 + n.lw + 12];
     return [n.r + 7, n.r + 7];
   };
@@ -520,7 +520,7 @@ function drawShape(g, n) {
   g.append("circle").attr("class", "hit").attr("r", Math.max(n.r + 6, 12));
   if (n.type === "option") {
     g.append("circle").attr("class", "shape").attr("r", n.r);
-  } else if (n.type === "condition") {
+  } else if (n.type === "state") {
     g.append("rect").attr("class", "shape").attr("x", -n.w / 2).attr("y", -n.h / 2)
       .attr("width", n.w).attr("height", n.h).attr("rx", 4);
   } else if (n.type === "feature") {
@@ -530,7 +530,7 @@ function drawShape(g, n) {
     g.append("path").attr("class", "shape").attr("d", `M0,${-n.r}L${n.r},0L0,${n.r}L${-n.r},0Z`);
   }
   const label = g.append("text").attr("class", "label").text(n.label);
-  if (n.type === "condition") label.attr("text-anchor", "middle").attr("dy", "0.35em");
+  if (n.type === "state") label.attr("text-anchor", "middle").attr("dy", "0.35em");
   else label.attr("x", n.r + 4).attr("dy", "0.35em");
 }
 
@@ -674,7 +674,7 @@ function el(tag, attrs, ...children) {
 function describeType(n) {
   if (n.type === "option") return `${n.kind} option`;
   if (n.type === "relation") return `relation: ${n.rkind}`;
-  return n.type === "condition" ? "named condition" : "problem feature";
+  return n.type === "state" ? "solver state" : "problem feature";
 }
 
 /** The node's symbol (shape + colour, as drawn in the graph) for use beside its name in text. */
@@ -697,7 +697,7 @@ function showTooltip(n, ev, target) {
     el("div", { class: "muted" }, describeType(n)),
     n.type === "option" ? el("div", null, "read when: ", el("code", null, n.active)) : null,
     n.type === "option" && n.effective ? el("div", null, "matters when: ", el("code", null, n.effective)) : null,
-    n.type === "condition" ? el("div", null, "= ", el("code", null, n.def)) : null,
+    n.type === "state" ? el("div", null, "= ", el("code", null, n.def)) : null,
     n.type === "relation" && n.when ? el("div", null, "when: ", el("code", null, n.when)) : null,
     n.type === "feature" ? el("div", null, n.desc) : null,
   );
@@ -738,7 +738,7 @@ function renderPanel() {
       el("tbody", null, vis.map(n => el("tr", null,
         el("td", { class: "name" }, nodeLink(n.id),
           el("div", { class: "muted" }, n.type === "option" ? n.kind : n.type === "relation" ? `relation: ${n.rkind}` : n.type)),
-        el("td", { class: "rule" }, n.type === "option" ? n.active : n.type === "condition" ? `= ${n.def}` : n.when || "")))))
+        el("td", { class: "rule" }, n.type === "option" ? n.active : n.type === "state" ? `= ${n.def}` : n.when || "")))))
   );
 }
 
@@ -767,7 +767,7 @@ function renderDetail(n) {
     add("Read when", el("code", null, n.active));
     add("Matters when", n.effective ? el("code", null, n.effective) : null);
     add("Special values", n.special.length ? n.special.join("; ") : null);
-  } else if (n.type === "condition") {
+  } else if (n.type === "state") {
     add("Definition", el("code", null, n.def));
   } else if (n.type === "relation") {
     add("Kind", n.rkind);
@@ -818,7 +818,7 @@ function setFocus(id, { center = false } = {}) {
   if (id) {
     const n = byId.get(id);
     if (!n) return;
-    if (n.type === "condition") state.showConditions = true;
+    if (n.type === "state") state.showStates = true;
     if (n.type === "feature") state.showFeatures = true;
     if (n.type === "relation") { state.showRelations = true; state.relKinds.add(n.rkind); }
     if (n.type === "option" && !n.primary) state.primaryOnly = false;
@@ -832,7 +832,7 @@ function setFocus(id, { center = false } = {}) {
 }
 
 const controls = {
-  "show-conditions": "showConditions", "show-features": "showFeatures", "show-matters": "showMatters",
+  "show-states": "showStates", "show-features": "showFeatures", "show-matters": "showMatters",
   "primary-only": "primaryOnly", "hide-unconnected": "hideUnconnected",
   "neighbours-only": "neighboursOnly", "all-labels": "allLabels",
 };

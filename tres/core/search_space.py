@@ -39,7 +39,7 @@ def load_search_space() -> dict:
 
 @lru_cache(maxsize=None)
 def load_catalog() -> dict:
-    """The UNO option catalogue (schema v2)."""
+    """The UNO option catalogue (schema v3)."""
     return json.loads(CATALOG_PATH.read_text())
 
 
@@ -69,7 +69,7 @@ def all_configs(include_deferred: bool = True) -> list[dict]:
 def _eval(expr, config: dict):
     """Three-valued evaluation of an option-only expression on a config:
     True / False / None (unknown: an option the config does not set, or a leaf
-    over problem features / named conditions)."""
+    over problem features / solver states)."""
     if "all" in expr:
         vals = [_eval(e, config) for e in expr["all"]]
         return False if False in vals else (None if None in vals else True)

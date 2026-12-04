@@ -1,5 +1,5 @@
 {
- "schema_version": 2,
+ "schema_version": 3,
  "uno_version": "2.9.3",
  "description": "UNO run-time option catalogue + dependency graph. Single source of truth: docs/uno_options_*.md are generated from it (tres/core/build_option_docs.py). Built by tres/core/build_option_catalog.py from tres/core/uno_option_dependencies.json (curated) and tres/core/uno_option_probe.json (probed).",
  "versions": {
@@ -28,19 +28,20 @@
   "availability_method": "each option name passed to each binary on hs071; unknown names are rejected ('could not be found' / 'does not exist')"
  },
  "notes": [
-  "active_when: when UNO reads the option (null = always). effective_when: when its value actually changes behaviour. Both are expressions over options, problem_features and named conditions.",
+  "active_when: when UNO reads the option (null = always). effective_when: when its value actually changes behaviour. Both are expressions over options, problem_features and solver_states.",
+  "solver_states are UNO's internal composition, derived from options and problem features, never set directly: e.g. FUNNEL = the funnel method is built, EQP = each step is one linear KKT solve.",
   "Every limitation is scoped to the UNO version that shows it (observed_on, reason, ref); none is a general optimization fact.",
   "interior_point + TR is kept in the search space as a deferred combination: UNO 2.9.3 does not implement it, a later UNO version is expected to (relation ipm_tr).",
   "The graph is derived from active_when/effective_when (value -> option edges) and relations; no separate edge list is stored."
  ],
- "expression_syntax": "Curated UNO option dependencies (hand/agent maintained). Merged by tres/core/build_option_catalog.py into tres/core/uno_config_options.json. Expressions: {'all'|'any': [...]}, {'not': x}, {'option': name, 'in': [values]}, {'option': name, 'cmp': op, 'value': v}, {'feature': name, 'is': bool}, {'condition': name}. active_when=null means always read.",
+ "expression_syntax": "Curated UNO option dependencies (hand/agent maintained). Merged by tres/core/build_option_catalog.py into tres/core/uno_config_options.json. Expressions: {'all'|'any': [...]}, {'not': x}, {'option': name, 'in': [values]}, {'option': name, 'cmp': op, 'value': v}, {'feature': name, 'is': bool}, {'state': name}. active_when=null means always read.",
  "problem_features": {
   "constrained": "The (reduced, scaled) model has at least one general constraint. If false, UNO forces NoRelaxation + a hard-wired merit function (globalization_strategy and all filter/funnel options are never read). Bounds do not count.",
   "has_bounds_or_inequalities": "The model has variable bounds or inequality constraints.",
   "is_LP": "The model is a linear program (UNO forces hessian_model=zero).",
   "has_hessian": "The model provides a Hessian (matrix or operator). If false, hessian_model=exact falls back to LBFGS."
  },
- "conditions": {
+ "solver_states": {
   "FR": {
    "expr": {
     "feature": "constrained",
@@ -144,12 +145,12 @@
    "expr": {
     "any": [
      {
-      "condition": "IPM"
+      "state": "IPM"
      },
      {
       "all": [
        {
-        "condition": "PURE_SQP"
+        "state": "PURE_SQP"
        },
        {
         "not": {
@@ -218,10 +219,10 @@
    "expr": {
     "all": [
      {
-      "condition": "IQP"
+      "state": "IQP"
      },
      {
-      "condition": "CURV"
+      "state": "CURV"
      }
     ]
    },
@@ -234,11 +235,11 @@
    "expr": {
     "all": [
      {
-      "condition": "IQP"
+      "state": "IQP"
      },
      {
       "not": {
-       "condition": "CURV"
+       "state": "CURV"
       }
      },
      {
@@ -256,12 +257,12 @@
    "expr": {
     "any": [
      {
-      "condition": "EQP"
+      "state": "EQP"
      },
      {
       "all": [
        {
-        "condition": "QP_sub"
+        "state": "QP_sub"
        },
        {
         "option": "inertia_correction_strategy",
@@ -301,7 +302,7 @@
    "expr": {
     "all": [
      {
-      "condition": "FR"
+      "state": "FR"
      },
      {
       "option": "globalization_strategy",
@@ -321,7 +322,7 @@
    "expr": {
     "all": [
      {
-      "condition": "FR"
+      "state": "FR"
      },
      {
       "option": "globalization_strategy",
@@ -340,7 +341,7 @@
    "expr": {
     "all": [
      {
-      "condition": "FR"
+      "state": "FR"
      },
      {
       "option": "globalization_strategy",
@@ -361,7 +362,7 @@
      {
       "all": [
        {
-        "condition": "FR"
+        "state": "FR"
        },
        {
         "option": "globalization_strategy",
@@ -394,7 +395,7 @@
      {
       "all": [
        {
-        "condition": "FR"
+        "state": "FR"
        },
        {
         "option": "globalization_strategy",
@@ -588,7 +589,7 @@
     "when": {
      "all": [
       {
-       "condition": "QP_sub"
+       "state": "QP_sub"
       },
       {
        "option": "QP_solver",
@@ -612,7 +613,7 @@
     "when": {
      "all": [
       {
-       "condition": "QP_sub"
+       "state": "QP_sub"
       },
       {
        "option": "QP_solver",
@@ -642,7 +643,7 @@
     "when": {
      "all": [
       {
-       "condition": "QP_sub"
+       "state": "QP_sub"
       },
       {
        "option": "QP_solver",
@@ -678,11 +679,11 @@
        ]
       },
       {
-       "condition": "IQP"
+       "state": "IQP"
       },
       {
        "not": {
-        "condition": "CURV"
+        "state": "CURV"
        }
       }
      ]
@@ -694,7 +695,7 @@
     "when": {
      "all": [
       {
-       "condition": "FUNNEL"
+       "state": "FUNNEL"
       },
       {
        "not": {
@@ -715,7 +716,7 @@
     "when": {
      "all": [
       {
-       "condition": "LINSOLV"
+       "state": "LINSOLV"
       },
       {
        "option": "linear_solver",
@@ -1386,7 +1387,7 @@
    "active_when": null,
    "effective_when": {
     "not": {
-     "condition": "PURE_SQP"
+     "state": "PURE_SQP"
     }
    },
    "note": "interior_point + TR is deferred in 2.9.3 (see relation ipm_tr).",
@@ -1485,7 +1486,7 @@
    "role": "search_space",
    "description": "Decides whether a trial iterate makes sufficient progress, and accepts or rejects it",
    "active_when": {
-    "condition": "FR"
+    "state": "FR"
    },
    "evidence": [
     "uno/ingredients/globalization_strategies/GlobalizationStrategyFactory.cpp:19-37",
@@ -1881,7 +1882,7 @@
    "role": "output",
    "description": "Whether the subproblem is printed in `DEBUG` mode",
    "active_when": {
-    "condition": "IQP"
+    "state": "IQP"
    },
    "evidence": [
     "uno/ingredients/subproblem_solvers/BQPD/BQPDSolver.cpp:72",
@@ -2105,7 +2106,7 @@
    "role": "tunable",
    "description": "Fraction of the constraint violation that should be achieved by the predicted reduction in the switching condition",
    "active_when": {
-    "condition": "SWITCHING"
+    "state": "SWITCHING"
    },
    "evidence": [
     "uno/ingredients/globalization_strategies/switching_methods/SwitchingMethod.cpp:11",
@@ -2130,7 +2131,7 @@
    "role": "tunable",
    "description": "Exponent of the directional derivative of the merit function in the switching condition",
    "active_when": {
-    "condition": "SWITCHING"
+    "state": "SWITCHING"
    },
    "evidence": [
     "uno/ingredients/globalization_strategies/switching_methods/SwitchingMethod.cpp:12",
@@ -2157,7 +2158,7 @@
    "role": "tunable",
    "description": "Exponent of the constraint violation in the switching condition",
    "active_when": {
-    "condition": "SWITCHING"
+    "state": "SWITCHING"
    },
    "evidence": [
     "uno/ingredients/globalization_strategies/switching_methods/SwitchingMethod.cpp:13",
@@ -2184,12 +2185,12 @@
    "role": "tunable",
    "description": "Sufficient infeasibility decrease ratio",
    "active_when": {
-    "condition": "MERIT"
+    "state": "MERIT"
    },
    "effective_when": {
     "all": [
      {
-      "condition": "FR"
+      "state": "FR"
      },
      {
       "option": "globalization_strategy",
@@ -2222,7 +2223,7 @@
    "role": "tunable",
    "description": "Fraction of the predicted infeasibility reduction that the merit function model should achieve, used to select the objective multiplier",
    "active_when": {
-    "condition": "MERIT"
+    "state": "MERIT"
    },
    "evidence": [
     "uno/ingredients/globalization_strategies/MeritFunction.cpp:16,82-97"
@@ -2256,7 +2257,7 @@
       ]
      },
      {
-      "condition": "FILTER"
+      "state": "FILTER"
      }
     ]
    },
@@ -2294,7 +2295,7 @@
       ]
      },
      {
-      "condition": "FILTER"
+      "state": "FILTER"
      }
     ]
    },
@@ -2324,7 +2325,7 @@
    "role": "tunable",
    "description": "Minimum value for the initial upper bound on the infeasibility",
    "active_when": {
-    "condition": "FILTER"
+    "state": "FILTER"
    },
    "evidence": [
     "uno/ingredients/globalization_strategies/switching_methods/filter_methods/FilterMethod.cpp:13,22"
@@ -2383,7 +2384,7 @@
    "role": "tunable",
    "description": "Multiple of the initial infeasibility for the initial upper bound on the infeasibility",
    "active_when": {
-    "condition": "FILTER"
+    "state": "FILTER"
    },
    "evidence": [
     "uno/ingredients/globalization_strategies/switching_methods/filter_methods/FilterMethod.cpp:14,22"
@@ -2409,7 +2410,7 @@
    "role": "tunable",
    "description": "Maximum number of filter entries, 0 for an unlimited (growing) filter",
    "active_when": {
-    "condition": "FILTER"
+    "state": "FILTER"
    },
    "special_values": {
     "0": "unlimited"
@@ -2438,7 +2439,7 @@
    "role": "tunable",
    "description": "Infeasibility decrease factor in the infeasibility sufficient decrease condition",
    "active_when": {
-    "condition": "FILTER"
+    "state": "FILTER"
    },
    "evidence": [
     "uno/ingredients/globalization_strategies/switching_methods/filter_methods/FletcherFilterMethod.cpp:16,81",
@@ -2463,7 +2464,7 @@
    "role": "tunable",
    "description": "Number of consecutive filter rejections before the filter is reset",
    "active_when": {
-    "condition": "WAECHTER"
+    "state": "WAECHTER"
    },
    "effective_when": {
     "option": "max_number_filter_resets",
@@ -2492,7 +2493,7 @@
    "role": "tunable",
    "description": "Maximum number of filter resets",
    "active_when": {
-    "condition": "WAECHTER"
+    "state": "WAECHTER"
    },
    "evidence": [
     "uno/ingredients/globalization_strategies/switching_methods/filter_methods/WaechterFilterMethod.cpp:20"
@@ -2516,7 +2517,7 @@
    "role": "tunable",
    "description": "Line searches limited by the infeasibility upper bound before it is raised (0: off)",
    "active_when": {
-    "condition": "WAECHTER"
+    "state": "WAECHTER"
    },
    "effective_when": {
     "option": "globalization_mechanism",
@@ -2550,7 +2551,7 @@
    "role": "tunable",
    "description": "Factor by which the infeasibility upper bound is raised",
    "active_when": {
-    "condition": "WAECHTER"
+    "state": "WAECHTER"
    },
    "effective_when": {
     "all": [
@@ -2601,7 +2602,7 @@
    "role": "tunable",
    "description": "Maximum number of raises of the infeasibility upper bound",
    "active_when": {
-    "condition": "WAECHTER"
+    "state": "WAECHTER"
    },
    "effective_when": {
     "all": [
@@ -2640,7 +2641,7 @@
    "role": "tunable",
    "description": "Waechter filter: h-type trial iterates whose merit increases by more than this number of orders of magnitude are rejected",
    "active_when": {
-    "condition": "WAECHTER"
+    "state": "WAECHTER"
    },
    "evidence": [
     "uno/ingredients/globalization_strategies/switching_methods/filter_methods/WaechterFilterMethod.cpp:22,82"
@@ -2668,7 +2669,7 @@
    "role": "tunable",
    "description": "Whether the filter condition on the objective uses the entry (true) or the iterate (false) infeasibility",
    "active_when": {
-    "condition": "FILTER"
+    "state": "FILTER"
    },
    "evidence": [
     "uno/ingredients/globalization_strategies/switching_methods/filter_methods/Filter.cpp:20,74,86"
@@ -2694,7 +2695,7 @@
    "role": "tunable",
    "description": "Convex combination coefficient in funnel update rule",
    "active_when": {
-    "condition": "FUNNEL"
+    "state": "FUNNEL"
    },
    "note": "Acts in update strategies 1 and 2 and in the restoration update, not strategy 3.",
    "evidence": [
@@ -2754,7 +2755,7 @@
    "role": "tunable",
    "description": "Fraction in the infeasibility sufficient reduction condition",
    "active_when": {
-    "condition": "FUNNEL"
+    "state": "FUNNEL"
    },
    "evidence": [
     "uno/ingredients/globalization_strategies/switching_methods/funnel_methods/Funnel.cpp:13",
@@ -2781,7 +2782,7 @@
    "role": "tunable",
    "description": "Slope in the objective sufficient reduction condition",
    "active_when": {
-    "condition": "FUNNEL"
+    "state": "FUNNEL"
    },
    "effective_when": {
     "option": "funnel_require_acceptance_wrt_current_iterate",
@@ -2848,7 +2849,7 @@
    "role": "tunable",
    "description": "Minimum value for the initial upper bound on the infeasibility",
    "active_when": {
-    "condition": "FUNNEL"
+    "state": "FUNNEL"
    },
    "evidence": [
     "uno/ingredients/globalization_strategies/switching_methods/funnel_methods/FunnelMethod.cpp:17,26"
@@ -2874,7 +2875,7 @@
    "role": "tunable",
    "description": "Multiple of the initial infeasibility for the initial upper bound on the infeasibility",
    "active_when": {
-    "condition": "FUNNEL"
+    "state": "FUNNEL"
    },
    "evidence": [
     "uno/ingredients/globalization_strategies/switching_methods/funnel_methods/FunnelMethod.cpp:18,26"
@@ -2905,7 +2906,7 @@
    "role": "tunable",
    "description": "Rule for the funnel update (1, 2, or 3)",
    "active_when": {
-    "condition": "FUNNEL"
+    "state": "FUNNEL"
    },
    "evidence": [
     "uno/ingredients/globalization_strategies/switching_methods/funnel_methods/Funnel.cpp:14,37-55"
@@ -2949,7 +2950,7 @@
    "role": "tunable",
    "description": "Whether the trial iterate should improve upon the current iterate",
    "active_when": {
-    "condition": "FUNNEL"
+    "state": "FUNNEL"
    },
    "evidence": [
     "uno/ingredients/globalization_strategies/switching_methods/funnel_methods/FunnelMethod.cpp:22"
@@ -3316,7 +3317,7 @@
     ]
    },
    "effective_when": {
-    "condition": "QN_LBFGS"
+    "state": "QN_LBFGS"
    },
    "note": "LSR1 hard-wires delta = 1 (LSR1Hessian.cpp:175-178).",
    "evidence": [
@@ -3412,7 +3413,7 @@
     ]
    },
    "effective_when": {
-    "condition": "QN_LBFGS"
+    "state": "QN_LBFGS"
    },
    "note": "LSR1 hard-wires delta = 1 (LSR1Hessian.cpp:175-178).",
    "evidence": [
@@ -3443,7 +3444,7 @@
    "active_when": {
     "all": [
      {
-      "condition": "QN_LBFGS"
+      "state": "QN_LBFGS"
      },
      {
       "any": [
@@ -3651,7 +3652,7 @@
     ]
    },
    "effective_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "special_values": {
     "0": "no dual regularization"
@@ -3867,7 +3868,7 @@
     ]
    },
    "effective_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "evidence": [
     "uno/ingredients/inertia_correction_strategies/PrimalDualInertiaCorrection.cpp:26,142-150"
@@ -3891,7 +3892,7 @@
    "role": "tunable",
    "description": "Minimum number of iterative refinement steps per linear system solve",
    "active_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "effective_when": {
     "not": {
@@ -3924,7 +3925,7 @@
    "role": "tunable",
    "description": "Maximum number of iterative refinement steps per linear system solve (0: iterative refinement disabled)",
    "active_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "effective_when": {
     "not": {
@@ -3993,7 +3994,7 @@
    "role": "tunable",
    "description": "Iterative refinement stops when the residual ratio is below this tolerance",
    "active_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "effective_when": {
     "not": {
@@ -4026,7 +4027,7 @@
    "role": "tunable",
    "description": "Residual ratio above which the matrix is deemed singular after failed iterative refinement",
    "active_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "effective_when": {
     "not": {
@@ -4059,7 +4060,7 @@
    "role": "tunable",
    "description": "Refinement stagnates (and stops) when the residual ratio exceeds this factor times the previous ratio. In (0, 1]",
    "active_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "effective_when": {
     "not": {
@@ -4390,7 +4391,7 @@
    "role": "tunable",
    "description": "Whether the switch to optimality phase requires the linearized constraints to be consistent",
    "active_when": {
-    "condition": "FR"
+    "state": "FR"
    },
    "evidence": [
     "uno/ingredients/constraint_relaxation_strategies/FeasibilityRestoration.cpp:35,237"
@@ -4416,7 +4417,7 @@
    "role": "tunable",
    "description": "Coefficient of the constraint violation in the $\\ell_1$ relaxed problem",
    "active_when": {
-    "condition": "FR"
+    "state": "FR"
    },
    "evidence": [
     "uno/ingredients/constraint_relaxation_strategies/FeasibilityRestoration.cpp:32",
@@ -4445,10 +4446,10 @@
    "role": "tunable",
    "description": "Whether a proximal term is used in the feasibility problem",
    "active_when": {
-    "condition": "FR"
+    "state": "FR"
    },
    "effective_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "evidence": [
     "uno/ingredients/constraint_relaxation_strategies/FeasibilityRestoration.cpp:33",
@@ -4518,7 +4519,7 @@
    "role": "tunable",
    "description": "Initial value of the barrier parameter",
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "evidence": [
     "uno/ingredients/inequality_handling_methods/interior_point_methods/BarrierParameterUpdateStrategy.hpp:47"
@@ -4544,7 +4545,7 @@
    "role": "tunable",
    "description": "Initial value of the bound multipliers",
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "evidence": [
     "uno/ingredients/inequality_handling_methods/interior_point_methods/InteriorPointMethod.hpp:114"
@@ -4570,7 +4571,7 @@
    "role": "tunable",
    "description": "Coefficient of the fraction-to-boundary rule",
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "evidence": [
     "uno/ingredients/inequality_handling_methods/interior_point_methods/InteriorPointMethod.hpp:108"
@@ -4596,7 +4597,7 @@
    "role": "tunable",
    "description": "Safeguard parameter for rescaling the bound multipliers",
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "evidence": [
     "uno/ingredients/inequality_handling_methods/interior_point_methods/InteriorPointMethod.hpp:109"
@@ -4622,7 +4623,7 @@
    "role": "tunable",
    "description": "Coefficient for multiplicative update of the barrier parameter",
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "evidence": [
     "uno/ingredients/inequality_handling_methods/interior_point_methods/BarrierParameterUpdateStrategy.hpp:52"
@@ -4681,7 +4682,7 @@
    "role": "tunable",
    "description": "Coefficient for geometric update of the barrier parameter",
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "evidence": [
     "uno/ingredients/inequality_handling_methods/interior_point_methods/BarrierParameterUpdateStrategy.hpp:53"
@@ -4707,7 +4708,7 @@
    "role": "tunable",
    "description": "Scaling factor of the barrier parameter in the barrier update rule",
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "evidence": [
     "uno/ingredients/inequality_handling_methods/interior_point_methods/BarrierParameterUpdateStrategy.hpp:54"
@@ -4733,7 +4734,7 @@
    "role": "tunable",
    "description": "Fraction in the barrier update rule",
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "evidence": [
     "uno/ingredients/inequality_handling_methods/interior_point_methods/BarrierParameterUpdateStrategy.hpp:55"
@@ -4759,7 +4760,7 @@
    "role": "tunable",
    "description": "Exponent of the barrier parameter in the dual inertia correction parameter",
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "effective_when": {
     "option": "inertia_correction_strategy",
@@ -4822,7 +4823,7 @@
    "role": "tunable",
    "description": "Coefficient for the perturbation of the initial bounds",
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "evidence": [
     "uno/ingredients/inequality_handling_methods/interior_point_methods/InteriorPointMethod.hpp:111"
@@ -4848,7 +4849,7 @@
    "role": "tunable",
    "description": "Coefficient for the perturbation of the initial bounds",
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "evidence": [
     "uno/ingredients/inequality_handling_methods/interior_point_methods/InteriorPointMethod.hpp:112"
@@ -4874,7 +4875,7 @@
    "role": "tunable",
    "description": "Damping coefficient for single bounds",
    "active_when": {
-    "condition": "IPM"
+    "state": "IPM"
    },
    "evidence": [
     "uno/ingredients/inequality_handling_methods/interior_point_methods/InteriorPointMethod.hpp:113"
@@ -4909,7 +4910,7 @@
       ]
      },
      {
-      "condition": "WAECHTER"
+      "state": "WAECHTER"
      }
     ]
    },
@@ -4941,7 +4942,7 @@
    "description": "Maximum accepted norm of the least-square multipliers",
    "active_when": null,
    "effective_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "special_values": {
     "0": "disabled"
@@ -4971,7 +4972,7 @@
    "role": "tunable",
    "description": "Maximum accepted norm of the bound duals when switching from restoration to optimality",
    "active_when": {
-    "condition": "FR"
+    "state": "FR"
    },
    "evidence": [
     "uno/ingredients/constraint_relaxation_strategies/FeasibilityRestoration.cpp:37,281"
@@ -4995,7 +4996,7 @@
    "role": "tunable",
    "description": "Constraint violation tolerance",
    "active_when": {
-    "condition": "BOUND_RELAX"
+    "state": "BOUND_RELAX"
    },
    "effective_when": {
     "option": "bound_relaxation_factor",
@@ -5025,7 +5026,7 @@
    "role": "tunable",
    "description": "Bound relaxation factor",
    "active_when": {
-    "condition": "BOUND_RELAX"
+    "state": "BOUND_RELAX"
    },
    "special_values": {
     "<= 0": "no bound relaxation"
@@ -5062,7 +5063,7 @@
      {
       "all": [
        {
-        "condition": "QP_sub"
+        "state": "QP_sub"
        },
        {
         "option": "QP_solver",
@@ -5075,7 +5076,7 @@
      {
       "all": [
        {
-        "condition": "LP_sub"
+        "state": "LP_sub"
        },
        {
         "option": "LP_solver",
@@ -5090,7 +5091,7 @@
    "effective_when": {
     "all": [
      {
-      "condition": "QP_sub"
+      "state": "QP_sub"
      },
      {
       "option": "QP_solver",
@@ -5176,7 +5177,7 @@
    "role": "tunable",
    "description": "Quadratic programming subproblem solver",
    "active_when": {
-    "condition": "QP_sub"
+    "state": "QP_sub"
    },
    "evidence": [
     "uno/ingredients/subproblem_solvers/QPSolverFactory.cpp:21-35",
@@ -5221,7 +5222,7 @@
    "role": "tunable",
    "description": "Linear programming subproblem solver",
    "active_when": {
-    "condition": "LP_sub"
+    "state": "LP_sub"
    },
    "evidence": [
     "uno/ingredients/subproblem_solvers/LPSolverFactory.cpp:21-35",
@@ -5273,7 +5274,7 @@
    "role": "tunable",
    "description": "Direct solver for sparse symmetric indefinite linear systems",
    "active_when": {
-    "condition": "LINSOLV"
+    "state": "LINSOLV"
    },
    "note": "HIPO is a known value but unavailable in the installed build (HiGHS without HIPO).",
    "evidence": [
@@ -5448,7 +5449,7 @@
     ]
    },
    "effective_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "special_values": {
     "0": "no second-order correction"
@@ -5515,7 +5516,7 @@
     ]
    },
    "effective_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "evidence": [
     "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:37,556"
@@ -5539,7 +5540,7 @@
    "role": "dead_in_build",
    "description": "Name/path of the HSL shared library to `dlopen` for `MA27`/`MA57`/`MA86` (only used when Uno is built with `-DHSL_RUNTIME_LOADING=ON`). An empty value resolves at runtime to the platform default `libhsl.{so,dylib,dll}`. See the [installation guide](installation.md#cmake-options) for the resolution order and the `UNO_HSL_LIBRARY` environment variable.",
    "active_when": {
-    "condition": "LINSOLV"
+    "state": "LINSOLV"
    },
    "note": "Only compiled with HSL_RUNTIME_LOADING=ON; OFF in the installed 2.9.3 build, so ignored.",
    "evidence": [
@@ -5570,7 +5571,7 @@
    "active_when": {
     "all": [
      {
-      "condition": "LINSOLV"
+      "state": "LINSOLV"
      },
      {
       "option": "linear_solver",
@@ -5643,7 +5644,7 @@
    "active_when": {
     "all": [
      {
-      "condition": "LINSOLV"
+      "state": "LINSOLV"
      },
      {
       "option": "linear_solver",
@@ -5675,7 +5676,7 @@
    "role": "output",
    "description": "Output directory for the dumped KKT systems (created if needed). An empty path disables the dump",
    "active_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "evidence": [
     "uno/ingredients/subproblem_solvers/KKTSystemDumper.cpp:19,27-30"
@@ -5699,7 +5700,7 @@
    "role": "output",
    "description": "Dump the first optimality iteration and every `frequency` one after it (`1` = every iteration)",
    "active_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "effective_when": {
     "option": "hessian_model",
@@ -5753,10 +5754,10 @@
    "role": "tunable",
    "description": "Symmetric scaling of the matrices of the direct linear solver (`none`, `ruiz`). `MA57_use_scaling` and `MUMPS_use_scaling` are applied on top",
    "active_when": {
-    "condition": "LINSOLV"
+    "state": "LINSOLV"
    },
    "effective_when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "evidence": [
     "uno/ingredients/subproblem_solvers/SymmetricIndefiniteLinearSolverFactory.cpp:56,66-71"
@@ -5798,12 +5799,12 @@
    "role": "tunable",
    "description": "Scale only when the factorizations seem inaccurate (then until the end). `false`: scale all the matrices",
    "active_when": {
-    "condition": "LINSOLV"
+    "state": "LINSOLV"
    },
    "effective_when": {
     "all": [
      {
-      "condition": "EQP"
+      "state": "EQP"
      },
      {
       "option": "linear_system_scaling",
@@ -5836,12 +5837,12 @@
    "role": "tunable",
    "description": "Fraction of delayed pivots above which the scaling is switched on (>= 1: never)",
    "active_when": {
-    "condition": "LINSOLV"
+    "state": "LINSOLV"
    },
    "effective_when": {
     "all": [
      {
-      "condition": "EQP"
+      "state": "EQP"
      },
      {
       "option": "linear_system_scaling",
@@ -6280,7 +6281,7 @@
    "id": "rw_pure_sqp",
    "kind": "rewrites",
    "when": {
-    "condition": "PURE_SQP"
+    "state": "PURE_SQP"
    },
    "sets": {
     "inequality_handling_method": "ignored (pure SQP/Newton)"
@@ -6334,11 +6335,11 @@
    "when": {
     "all": [
      {
-      "condition": "IQP"
+      "state": "IQP"
      },
      {
       "not": {
-       "condition": "CURV"
+       "state": "CURV"
       }
      }
     ]
@@ -6407,7 +6408,7 @@
    "id": "req_qp_solver",
    "kind": "requires",
    "when": {
-    "condition": "QP_sub"
+    "state": "QP_sub"
    },
    "needs": "a compiled QP solver (BQPD, HIGHS)",
    "evidence": "source",
@@ -6422,7 +6423,7 @@
    "when": {
     "all": [
      {
-      "condition": "QP_sub"
+      "state": "QP_sub"
      },
      {
       "option": "QP_solver",
@@ -6473,7 +6474,7 @@
    "when": {
     "all": [
      {
-      "condition": "QP_sub"
+      "state": "QP_sub"
      },
      {
       "option": "QP_solver",
@@ -6532,7 +6533,7 @@
    "when": {
     "all": [
      {
-      "condition": "QP_sub"
+      "state": "QP_sub"
      },
      {
       "option": "QP_solver",
@@ -6575,11 +6576,11 @@
       ]
      },
      {
-      "condition": "IQP"
+      "state": "IQP"
      },
      {
       "not": {
-       "condition": "CURV"
+       "state": "CURV"
       }
      }
     ]
@@ -6620,7 +6621,7 @@
    "when": {
     "all": [
      {
-      "condition": "FUNNEL"
+      "state": "FUNNEL"
      },
      {
       "not": {
@@ -6668,7 +6669,7 @@
    "when": {
     "all": [
      {
-      "condition": "LINSOLV"
+      "state": "LINSOLV"
      },
      {
       "option": "linear_solver",
@@ -7027,7 +7028,7 @@
    "when": {
     "all": [
      {
-      "condition": "EQP"
+      "state": "EQP"
      },
      {
       "option": "hessian_model",
@@ -7055,7 +7056,7 @@
    ],
    "enforced": true,
    "when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "evidence": "source",
    "observed_on": "2.9.3",
@@ -7072,7 +7073,7 @@
    ],
    "enforced": true,
    "when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "evidence": "source",
    "observed_on": "2.9.3",
@@ -7089,7 +7090,7 @@
    ],
    "enforced": true,
    "when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "evidence": "source",
    "observed_on": "2.9.3",
@@ -7107,7 +7108,7 @@
    ],
    "enforced": true,
    "when": {
-    "condition": "EQP"
+    "state": "EQP"
    },
    "evidence": "source",
    "observed_on": "2.9.3",
