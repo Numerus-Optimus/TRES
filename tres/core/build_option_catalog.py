@@ -47,7 +47,7 @@ REPO_ROOT = HERE.parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from tres.core.uno_runner import run_uno  # noqa: E402
-from tres.core.utils import PREFERRED_UNO_BIN  # noqa: E402
+from tres.core.utils import PREFERRED_UNO_BIN, project_path  # noqa: E402
 
 DEPS = HERE / "uno_option_dependencies.json"
 PROBE = HERE / "uno_option_probe.json"
@@ -311,8 +311,8 @@ def run_probe(args) -> int:
 
     probe = {
         "generated": _dt.datetime.now().isoformat(timespec="seconds"),
-        "uno_source": {"path": str(src), "describe": git_describe(src)},
-        "binaries": {v: carried.get(v) or {"path": str(bins[v]), "reported_version": versions[v]}
+        "uno_source": {"path": project_path(src), "describe": git_describe(src)},   # paths relative to the repo
+        "binaries": {v: carried.get(v) or {"path": project_path(bins[v]), "reported_version": versions[v]}
                      for v in VERSIONS},
         "registry": types,
         "possible_values": possible,
@@ -326,7 +326,7 @@ def run_probe(args) -> int:
         "checks": results,
     }
     PROBE.write_text(json.dumps(probe, indent=1, ensure_ascii=False) + "\n")
-    print(f"[probe] wrote {PROBE.relative_to(REPO_ROOT)}")
+    print(f"[probe] wrote {project_path(PROBE)}")
     return 0
 
 
@@ -486,7 +486,7 @@ def _walk(expr):
 
 def build(args) -> int:
     if not PROBE.is_file():
-        print(f"error: {PROBE.relative_to(REPO_ROOT)} missing -- run with --probe first", file=sys.stderr)
+        print(f"error: {project_path(PROBE)} missing -- run with --probe first", file=sys.stderr)
         return 2
     probe = json.loads(PROBE.read_text())
     deps = json.loads(DEPS.read_text())
@@ -694,7 +694,7 @@ def build(args) -> int:
         return 1
 
     CATALOG.write_text(json.dumps(catalog, indent=1, ensure_ascii=False) + "\n")
-    print(f"wrote {CATALOG.relative_to(REPO_ROOT)}: {len(options)} options "
+    print(f"wrote {project_path(CATALOG)}: {len(options)} options "
           f"({', '.join(f'{v}={n}' for v, n in n_ver.items())}), {len(relations)} relations")
     for d in search["deferred_combinations"]:
         print(f"  deferred {d['relation']}: {d['n_combos']} search-space combos, status={d['status']}")

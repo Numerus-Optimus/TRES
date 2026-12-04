@@ -29,6 +29,19 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 PREFERRED_UNO_BIN = Path.home() / "opt" / "uno" / "2.9.3-3b35ade3" / "bin" / "uno_ampl"
 
 
+def project_path(path: str | os.PathLike) -> str:
+    """A path as recorded in files this project commits: relative to the repository root
+    (e.g. ``../Uno``, ``../../opt/uno/…/uno_ampl``), so no machine-specific home directory is
+    published. A bare name (``uno_ampl`` found on PATH) or a path on another drive stays as is."""
+    p = str(path)
+    if not os.path.isabs(p):
+        return p
+    try:
+        return os.path.relpath(p, REPO_ROOT)
+    except ValueError:                      # another drive (Windows)
+        return p
+
+
 # --------------------------------------------------------------------------- #
 # Selection
 # --------------------------------------------------------------------------- #

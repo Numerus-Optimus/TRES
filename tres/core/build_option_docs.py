@@ -120,7 +120,7 @@ def header(cat: dict, title: str, this: str, other: str, counts: dict) -> list[s
              "`python -m tres.core.build_option_docs`._", "",
              f"**Primary version: UNO {cat['uno_version']}** (the project's UNO). The **Availability** column "
              "lists which of these versions accept the option name (each name was passed to each binary "
-             "on hs071; unknown names are rejected):", "",
+             "on hs071; unknown names are rejected). Binary paths are relative to the TRES checkout:", "",
              "| Version | Binary | Options |", "|---|---|---|"]
     for ver, info in v.items():
         lines.append(f"| **{ver}** | `{info['binary']}` | {info['n_options']} |")

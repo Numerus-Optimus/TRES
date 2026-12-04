@@ -1,12 +1,12 @@
 {
  "generated": "2026-11-19T17:18:57",
  "uno_source": {
-  "path": "/home/sdinh/sandbox/Uno",
+  "path": "../Uno",
   "describe": "v2.9.3-40-g3b35ade3"
  },
  "binaries": {
   "2.7.4": {
-   "path": "/home/sdinh/opt/uno/2.7.4-22cc5792/bin/uno_ampl",
+   "path": "../../opt/uno/2.7.4-22cc5792/bin/uno_ampl",
    "reported_version": "2.7.4"
   },
   "2.8.0": {
@@ -15,7 +15,7 @@
    "carried_from_probe": "2026-11-19T15:52:17"
   },
   "2.9.3": {
-   "path": "/home/sdinh/opt/uno/2.9.3-3b35ade3/bin/uno_ampl",
+   "path": "../../opt/uno/2.9.3-3b35ade3/bin/uno_ampl",
    "reported_version": "2.9.3"
   }
  },

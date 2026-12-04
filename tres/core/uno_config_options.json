@@ -4,7 +4,7 @@
  "description": "UNO run-time option catalogue + dependency graph. Single source of truth: docs/uno_options_*.md are generated from it (tres/core/build_option_docs.py). Built by tres/core/build_option_catalog.py from tres/core/uno_option_dependencies.json (curated) and tres/core/uno_option_probe.json (probed).",
  "versions": {
   "2.7.4": {
-   "binary": "/home/sdinh/opt/uno/2.7.4-22cc5792/bin/uno_ampl",
+   "binary": "../../opt/uno/2.7.4-22cc5792/bin/uno_ampl",
    "reported_version": "2.7.4",
    "n_options": 89
   },
@@ -14,14 +14,14 @@
    "n_options": 90
   },
   "2.9.3": {
-   "binary": "/home/sdinh/opt/uno/2.9.3-3b35ade3/bin/uno_ampl",
+   "binary": "../../opt/uno/2.9.3-3b35ade3/bin/uno_ampl",
    "reported_version": "2.9.3",
    "n_options": 134
   }
  },
  "source": {
   "uno_source": {
-   "path": "/home/sdinh/sandbox/Uno",
+   "path": "../Uno",
    "describe": "v2.9.3-40-g3b35ade3"
   },
   "probed": "2026-11-19T17:18:57",
