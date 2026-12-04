@@ -2,9 +2,11 @@
 """Local helper for the option graph's agent (plans/graph_agent.md).
 
     export TRES_UNO_SRC=/path/to/Uno          # a full clone of UNO (or pass --uno)
-    export TRES_LLM_BASE_URL=https://…/v1     # the lab model API, as configured in opencode (on VPN)
-    export TRES_LLM_KEY=…                     # your lab ID: kept here, never sent to the page
+    export TRES_LLM_KEY=…                     # your ID for the model API: kept here, never sent to the page
     python -m tres.ui.serve [--port 8765] [--open]
+
+The model API's base URL (OpenAI-compatible) comes from TRES_LLM_BASE_URL or the local, untracked
+tres/ui/settings.local.json (see tres/ui/settings.py).
 
 It serves the option graph page (``docs/``) on 127.0.0.1 and gives the page's agent:
 
@@ -12,7 +14,8 @@ It serves the option graph page (``docs/``) on 127.0.0.1 and gives the page's ag
 * ``/api/uno/ls``, ``/api/uno/read``, ``/api/uno/grep``: read-only UNO source **at the commit the
   catalogue was built from** (``--commit`` overrides), whatever branch the clone has checked
   out, through git plumbing (``ls-tree``, ``show``, ``grep``) run without a shell;
-* ``/api/llm/models``, ``/api/llm/chat``: the lab model API, with the key added here.
+* ``/api/llm/models``, ``/api/llm/chat``: the model API, with the key added here (chat models only
+  in the list: embedding models are left out).
 
 Every ``/api`` call needs the session token printed in the start-up URL (the page keeps it in
 ``sessionStorage`` and drops it from the address bar), a ``Host`` of ``127.0.0.1:PORT`` or
@@ -39,6 +42,7 @@ from pathlib import Path
 
 from tres.core.search_space import CATALOG_PATH, load_catalog
 from tres.core.utils import REPO_ROOT
+from tres.ui import settings
 from tres.ui.build_option_graph import JS_DIR, OUT as PAGE, TEMPLATE, uno_commit
 
 DOCS = REPO_ROOT / "docs"
@@ -236,7 +240,7 @@ class ModelApi:
         if not isinstance(items, list):
             raise ApiError(502, "the model API sent a model list in an unknown shape")
         ids = sorted({m.get("id") if isinstance(m, dict) else m for m in items if m} - {None})
-        return {"models": ids}
+        return {"models": [i for i in ids if settings.is_chat_model(i)]}
 
 
 # --------------------------------------------------------------------------- #
@@ -333,7 +337,8 @@ class Handler(BaseHTTPRequestHandler):
     def _api(self, method: str, path: str, q: dict) -> None:
         uno, llm = self.cfg.uno, self.cfg.llm
         if method == "GET" and path == "/api/health":
-            out = {"ok": True, "uno": uno.info(), "llm": {"configured": llm.configured}, "page_stale": page_is_stale()}
+            out = {"ok": True, "uno": uno.info(), "page_stale": page_is_stale(),
+                   "llm": {"configured": llm.configured, "has_base": bool(llm.base), "has_key": bool(llm.key)}}
             if llm.configured and q.get("check_llm"):
                 try:
                     out["llm"]["models"] = len(llm.models(timeout=5)["models"])
@@ -349,8 +354,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, uno.grep(q.get("pattern"), q.get("path")))
         if path.startswith("/api/llm/"):
             if not llm.configured:
-                raise ApiError(503, "the model API is not configured: start the helper with "
-                                    "TRES_LLM_BASE_URL and TRES_LLM_KEY set")
+                raise ApiError(503, "the model API is not configured: start the helper with TRES_LLM_KEY set "
+                                    "to your ID, and the API's base URL in TRES_LLM_BASE_URL or "
+                                    "tres/ui/settings.local.json")
             if method == "GET" and path == "/api/llm/models":
                 return self._json(200, llm.models())
             if method == "POST" and path == "/api/llm/chat":
@@ -426,8 +432,8 @@ def main(argv=None) -> int:
 
     cat = load_catalog()
     uno = UnoRepo(args.uno, args.commit or uno_commit(cat))
-    llm = ModelApi(None, None) if args.no_llm else ModelApi(os.environ.get("TRES_LLM_BASE_URL"),
-                                                            os.environ.get("TRES_LLM_KEY"))
+    llm = ModelApi(None, None) if args.no_llm else ModelApi(settings.resolve_base(settings.llm_base_url()),
+                                                            settings.llm_key())
     cfg = Config(token=secrets.token_urlsafe(24), port=args.port, uno=uno, llm=llm, quiet=args.quiet)
     try:
         httpd = make_server(cfg)
@@ -438,8 +444,9 @@ def main(argv=None) -> int:
     print(f"TRES option graph: {url}")
     print(f"  UNO source: {f'{uno.path} at {uno.sha[:8]}' if uno.ok else 'not available: ' + str(uno.error)}")
     print("  model API: " + ("off (--no-llm)" if args.no_llm else
-                             f"{urllib.parse.urlsplit(llm.base).netloc}" if llm.configured else
-                             "not configured: set TRES_LLM_BASE_URL and TRES_LLM_KEY"))
+                             llm.base if llm.configured else
+                             "no base URL: set TRES_LLM_BASE_URL or llm_base_url in tres/ui/settings.local.json"
+                             if not llm.base else f"{llm.base}, but no key: set TRES_LLM_KEY to your ID"))
     if page_is_stale():
         print("  warning: docs/uno_options_graph.html is older than its sources: run "
               "python -m tres.ui.build_option_graph", file=sys.stderr)

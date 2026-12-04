@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Phase 0 of the graph agent (plans/graph_agent.md): find out what the lab model API supports.
 
-Run it on the lab VPN, with the same base URL and ID you give opencode:
+Run it on the lab VPN, with the ID you give opencode:
 
-    export TRES_LLM_BASE_URL=https://…/v1   # the OpenAI-style base: {base}/models, {base}/chat/completions
-    export TRES_LLM_KEY=…                   # your lab ID; sent as a bearer token, never printed
+    export TRES_LLM_KEY=…                   # your ID; sent as a bearer token, never printed
     python -m tres.ui.probe_lab_api [--models a,b,c] [--json]
+
+The API's OpenAI-style base URL ({base}/models, {base}/chat/completions) comes from
+TRES_LLM_BASE_URL or the local, untracked tres/ui/settings.local.json (see tres/ui/settings.py).
 
 It lists the models, then for one model per family (Anthropic, OpenAI, Google; ``--models``
 picks others) sends one tiny streamed request with one tool, and reports whether the reply
@@ -20,12 +22,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 import time
 import urllib.error
 import urllib.request
+
+from tres.ui import settings
 
 TIMEOUT = 60
 FAMILIES = [("anthropic", re.compile(r"claude|anthropic", re.I)),
@@ -258,10 +261,13 @@ def main(argv=None) -> int:
     ap.add_argument("--models", help="comma-separated model ids to test (default: one per family)")
     ap.add_argument("--json", action="store_true", help="print the report as JSON")
     args = ap.parse_args(argv)
-    base, key = os.environ.get("TRES_LLM_BASE_URL", ""), os.environ.get("TRES_LLM_KEY", "")
-    if not base or not key:
-        print("set TRES_LLM_BASE_URL (the lab API base, e.g. ending in /v1) and TRES_LLM_KEY (your lab ID)",
+    base, key = settings.resolve_base(settings.llm_base_url()), settings.llm_key()
+    if not base:
+        print("set the model API's base URL: TRES_LLM_BASE_URL, or llm_base_url in tres/ui/settings.local.json",
               file=sys.stderr)
+        return 2
+    if not key:
+        print(f"set TRES_LLM_KEY to your ID for the model API at {base}", file=sys.stderr)
         return 2
     report = probe(base, key, [m.strip() for m in args.models.split(",") if m.strip()] if args.models else None)
     text = json.dumps(report, indent=2) if args.json else render(report)

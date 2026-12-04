@@ -198,6 +198,42 @@ def run(ctx) -> Checks:
             httpd.server_close()
             llm.stop()
 
+    # --- where the model API is: env, else the local file; a base given without /v1; chat models only ---
+    from tres.ui import settings
+    saved_env, saved_file = os.environ.pop("TRES_LLM_BASE_URL", None), settings.LOCAL_FILE
+    with tempfile.TemporaryDirectory(prefix="tres-settings-") as tmp:
+        try:
+            settings.LOCAL_FILE = Path(tmp) / "settings.local.json"
+            c("no env, no local file: not configured", settings.llm_base_url() == "")
+            settings.LOCAL_FILE.write_text(json.dumps({"llm_base_url": "https://lab.example/api/v1/"}))
+            c("base URL from the local file", settings.llm_base_url() == "https://lab.example/api/v1")
+            os.environ["TRES_LLM_BASE_URL"] = "https://other.example/v1"
+            c("TRES_LLM_BASE_URL wins over the file", settings.llm_base_url() == "https://other.example/v1")
+            del os.environ["TRES_LLM_BASE_URL"]
+            settings.LOCAL_FILE.write_text("{not json")
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                c("a broken local file is reported and ignored", settings.llm_base_url() == "" and "ignoring" in buf.getvalue())
+        finally:
+            settings.LOCAL_FILE = saved_file
+            os.environ.pop("TRES_LLM_BASE_URL", None)
+            if saved_env is not None:
+                os.environ["TRES_LLM_BASE_URL"] = saved_env
+    c("the local file is ignored by git", subprocess.run(["git", "check-ignore", "-q", str(settings.LOCAL_FILE)],
+                                                          cwd=Path(settings.__file__).parent).returncode == 0)
+    ex = json.loads(Path(settings.__file__).with_name("settings.local.example.json").read_text())
+    c("the example file shows the format", set(ex) >= {"llm_base_url"})
+    open_mock = MockLLM(models=["Claude Sonnet 5", "GPT-5", "Text Embedding 3 Small"]).start()   # no key: /models open
+    try:
+        root_url = open_mock.base[:-len("/v1")]
+        c("a base without /v1 gets it when only /v1/models answers", settings.resolve_base(root_url) == open_mock.base)
+        c("a base with /v1 is kept", settings.resolve_base(open_mock.base) == open_mock.base)
+        c("an unreachable base is kept", settings.resolve_base("http://127.0.0.1:9", timeout=1) == "http://127.0.0.1:9")
+        c("embedding models left out of the chat menu",
+          serve.ModelApi(open_mock.base, "k").models()["models"] == ["Claude Sonnet 5", "GPT-5"])
+    finally:
+        open_mock.stop()
+
     # --- the real clone, read-only (only if TRES_UNO_SRC is set) ------------------------------------
     src = os.environ.get("TRES_UNO_SRC")
     if src:

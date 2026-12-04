@@ -2765,8 +2765,12 @@ const chatUI = (() => {
       setFolded(recall(FOLD_KEY) === "1", false);
       if (!health.llm || !health.llm.configured) {
         notice.hidden = false;
+        const llm = health.llm || {};
         setChildren(notice, "The model API is not configured. Restart the helper with ",
-          el("code", null, "TRES_LLM_BASE_URL"), " and ", el("code", null, "TRES_LLM_KEY"), " set (see the README).");
+          !llm.has_key ? [el("code", null, "TRES_LLM_KEY"), " set to your ID"] : null,
+          !llm.has_key && !llm.has_base ? ", and " : null,
+          !llm.has_base ? ["the API's base URL in ", el("code", null, "TRES_LLM_BASE_URL"), " or ",
+            el("code", null, "tres/ui/settings.local.json")] : null, ". See the README.");
       }
       renderHistory();
       syncControls();

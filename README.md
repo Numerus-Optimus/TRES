@@ -62,21 +62,28 @@ Served by a small local helper, the graph gets a **chat** docked along its botto
 
 ```bash
 export TRES_UNO_SRC=/path/to/Uno            # a full clone of UNO (its checked-out branch does not matter)
-export TRES_LLM_BASE_URL=https://…/v1       # an OpenAI-compatible model API (e.g. your lab's, on its VPN)
-export TRES_LLM_KEY=…                       # your key / ID for it
+read -rs TRES_LLM_KEY && export TRES_LLM_KEY  # your ID for the model API (typed, not shown, not in history)
 python -m tres.ui.serve                     # prints http://127.0.0.1:8765/?token=…  (--open opens it)
 ```
+
+The model API is any OpenAI-compatible API (e.g. your lab's). Give its base URL, the part before `/chat/completions`, in a local file that git ignores, so a lab's address is never published:
+
+```bash
+cp tres/ui/settings.local.example.json tres/ui/settings.local.json   # then edit llm_base_url
+```
+
+or in `TRES_LLM_BASE_URL`, which wins over the file. A base given without its `/v1` is completed when only `{base}/v1/models` answers. The chat's model menu lists the API's chat models. Your ID only ever goes in `TRES_LLM_KEY`, never in a file in the repository.
 
 - **Runs on your machine only.** The helper (Python standard library) listens on 127.0.0.1 only.
 - **Protected by a session token.** Every request needs the token in the URL it prints, so other web pages in your browser cannot use it.
 - **Read-only.** It reads UNO with git at one commit and never writes anything.
 - **Your key stays in the helper.** It adds the key to the requests it forwards, and never sends it to the page or logs it.
 - **What the model API receives:** your messages, a summary of your recent clicks, a compact index of the graph's nodes (about 6k tokens per request), and the results of the agent's tool calls (catalogue entries and excerpts of UNO's source, which is MIT-licensed).
-- **Without the variables:** without `TRES_LLM_*` the graph and the UNO tools still work, and the chat says what is missing. Without `TRES_UNO_SRC` the agent cannot read the code.
+- **Without the model API:** without `TRES_LLM_KEY` or a base URL the graph and the UNO tools still work, and the chat says what is missing. Without `TRES_UNO_SRC` the agent cannot read the code.
 
 Each answer ends with its token count. **Export** saves a conversation as JSON. **Tour…** replays the graph actions of an exported conversation, one step at a time, as a walkthrough for someone else.
 
-To check what an API supports (model list; whether streaming and tool calls work per model family), run `python -m tres.ui.probe_lab_api`. It uses the same variables and never prints the key.
+To check what the API supports (model list; whether streaming and tool calls work per model family), run `python -m tres.ui.probe_lab_api`. It uses the same variables and never prints the key.
 
 The page, helper and agent have their own checks, which call no real model: `python -m tres.ui.tests.run`. They need Google Chrome or Chromium for the browser part; set `TRES_UNO_SRC` to include one read of the real clone.
 

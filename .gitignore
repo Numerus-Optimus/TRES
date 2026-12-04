@@ -69,3 +69,6 @@ plans/
 # Packaging: what pip install -e . leaves behind
 *.egg-info/
 /build/
+
+# Local settings for the graph agent's helper (the model API's address): never published
+tres/ui/settings.local.json
