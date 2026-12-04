@@ -190,6 +190,14 @@ aside.side {
   font: inherit; color: var(--ink-1); background: var(--surface-1); cursor: pointer;
   border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; max-width: 200px;
 }
+.chat-tour { display: flex; align-items: center; gap: 6px; margin: 8px 14px 0; padding: 6px 8px; border: 1px solid var(--ink-2); border-radius: 6px; }
+.chat-tour[hidden] { display: none; }
+.chat-tour .spacer { flex: 1; }
+.chat-tour button {
+  font: inherit; color: var(--ink-1); background: var(--surface-1); cursor: pointer;
+  border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px;
+}
+.panel button.ask { margin-left: 6px; }
 .chat-notice { margin: 8px 14px 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--ink-2); }
 .chat-log { flex: 1; min-height: 0; overflow: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
 .msg { overflow-wrap: anywhere; }
@@ -321,10 +329,18 @@ aside.side {
         <div class="chat-bar">
           <select id="chat-model" aria-label="Model" hidden></select>
           <span class="spacer"></span>
+          <button type="button" id="chat-tour-open" title="Replay the graph actions of an exported chat, one step at a time">Tour…</button>
+          <input type="file" id="chat-tour-file" accept="application/json,.json" hidden>
           <button type="button" id="chat-export" title="Save the conversation and its tool calls as JSON">Export</button>
           <button type="button" id="chat-new">New chat</button>
         </div>
         <div class="chat-notice" id="chat-notice" hidden></div>
+        <div class="chat-tour" id="chat-tour" hidden>
+          <span id="chat-tour-text"></span>
+          <span class="spacer"></span>
+          <button type="button" id="chat-tour-next">Next</button>
+          <button type="button" id="chat-tour-end">End</button>
+        </div>
         <div class="chat-log" id="chat-log" aria-live="polite"></div>
         <form class="chat-form" id="chat-form">
           <textarea id="chat-input" rows="3" placeholder="Ask about an option, or ask me to show something…" aria-label="Message"></textarea>
@@ -947,7 +963,9 @@ function renderDetail(n) {
     el("button", { class: "link", type: "button", onclick: () => setFocus(null, { via: "panel" }) }, "← all nodes"),
     el("h2", null, symbol(n), n.label),
     el("div", { class: "chips" }, el("span", { class: "chip" }, describeType(n)),
-      n.type === "option" ? el("span", { class: "chip" }, symbol(n), KIND_LABEL[n.cls]) : null),
+      n.type === "option" ? el("span", { class: "chip" }, symbol(n), KIND_LABEL[n.cls]) : null,
+      typeof tresAgent !== "undefined" && tresAgent.enabled
+        ? el("button", { class: "link ask", type: "button", onclick: () => chatUI.ask(n) }, "Ask about this") : null),
     n.desc ? el("p", null, n.desc) : null,
     n.note ? el("p", { class: "muted" }, n.note) : null,
     rows.length ? el("dl", null, rows) : null,

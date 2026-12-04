@@ -8,7 +8,7 @@
 /** Every node link in the panel has exactly one symbol, of the linked node's type. */
 function symbols() {
   const bad = [];
-  for (const b of T.d.querySelectorAll("#panel button.link")) {
+  for (const b of T.d.querySelectorAll("#panel button.link:not(.ask)")) {   // node links, not "Ask about this"
     if (b.textContent.startsWith("←")) continue;
     const syms = b.querySelectorAll(".sym");
     const type = b.title.includes("option") ? "option" : b.title.startsWith("relation") ? "relation"

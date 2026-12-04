@@ -43,12 +43,28 @@ const chatUI = (() => {
       onclick: () => setFocus(id, { center: true, via: "chat" }) }, symbol(n), n.label);
   }
 
-  function inline(text) {
+  /** Plain text with node ids (state:X, feat:X, rel:X, or option names with an underscore) as links. */
+  function linkIds(text) {
     const out = [];
-    const re = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*|_[^_\n]+_)|(\[[^\]\n]+\]\([^)\s]+\))/g;
+    const re = /(?:state|feat|rel):[A-Za-z0-9_]+|\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b/g;
     let last = 0, m;
     while ((m = re.exec(text))) {
+      if (!byId.has(m[0])) continue;
       if (m.index > last) out.push(text.slice(last, m.index));
+      out.push(chatNodeLink(m[0]));
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) out.push(text.slice(last));
+    return out;
+  }
+
+  function inline(text) {
+    const out = [];
+    // _italic_ only at word edges, so option names (hessian_model) keep their underscores
+    const re = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*|(?<![A-Za-z0-9])_[^_\n]+_(?![A-Za-z0-9]))|(\[[^\]\n]+\]\([^)\s]+\))/g;
+    let last = 0, m;
+    while ((m = re.exec(text))) {
+      if (m.index > last) out.push(...linkIds(text.slice(last, m.index)));
       const s = m[0];
       if (m[1]) {
         const code = s.slice(1, -1), nid = nodeIdOf(code);
@@ -61,7 +77,7 @@ const chatUI = (() => {
       }
       last = m.index + s.length;
     }
-    if (last < text.length) out.push(text.slice(last));
+    if (last < text.length) out.push(...linkIds(text.slice(last)));
     return out;
   }
 
@@ -201,6 +217,7 @@ const chatUI = (() => {
       }
       renderHistory();
       syncControls();
+      renderPanel();                                 // adds "Ask about this" to the node panel
     },
     onReady() { if (tresAgent.adapter) notice.hidden = true; syncControls(); },
     onModels(models, current) {
@@ -232,6 +249,13 @@ const chatUI = (() => {
     },
     onBusy() { syncControls(); },
     onReset() { renderHistory(); syncControls(); },
+    onTour(t) {
+      tourBar.hidden = !t.steps.length;
+      const next = t.steps[t.i];
+      setChildren($("chat-tour-text"), `Tour: step ${t.i} of ${t.steps.length}`,
+        next ? el("span", { class: "muted" }, ` · next: ${toolSummary(next.name, parseArgs(next.arguments))}`) : " · done");
+      $("chat-tour-next").disabled = !next || t.running;
+    },
   };
 
   function syncControls() {
@@ -253,10 +277,44 @@ const chatUI = (() => {
     if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); form.requestSubmit(); }
   });
   stopBtn.addEventListener("click", () => tresAgent.stop());
+
+  // ------------------------------------------------------------------------------------------ //
+  // ask about a node, export, tour
+  // ------------------------------------------------------------------------------------------ //
+  /** "Ask about this": open the chat with a question about the node, ready to send. */
+  function ask(n) {
+    showTab("chat");
+    input.value = `Explain ${n.label} (\`${n.id}\`): what it does, when UNO reads it, and why.`;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }
+
+  $("chat-export").addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify(tresAgent.transcript(), null, 1)], { type: "application/json" });
+    const a = el("a", { href: URL.createObjectURL(blob), download: `tres-graph-chat-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json` });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+
+  const tourBar = $("chat-tour"), tourFile = $("chat-tour-file");
+  $("chat-tour-open").addEventListener("click", () => tourFile.click());
+  tourFile.addEventListener("change", async () => {
+    const f = tourFile.files && tourFile.files[0];
+    tourFile.value = "";
+    if (!f) return;
+    let tr;
+    try { tr = JSON.parse(await f.text()); } catch (e) { ui.onNote(`Not a transcript: ${e.message}`, true); return; }
+    const n = await tresAgent.startTour(tr);
+    if (!n) ui.onNote("That transcript has no graph actions to replay.", true);
+  });
+  $("chat-tour-next").addEventListener("click", () => tresAgent.tourNext());
+  $("chat-tour-end").addEventListener("click", () => tresAgent.endTour());
   $("chat-new").addEventListener("click", () => tresAgent.newChat());
   modelSel.addEventListener("change", () => tresAgent.setModel(modelSel.value));
 
   tresAgent.ui = ui;
-  return { showTab, renderMarkdown, renderHistory, toolSummary, ui };
+  return { showTab, renderMarkdown, renderHistory, toolSummary, ask, ui };
 })();
 window.chatUI = chatUI;

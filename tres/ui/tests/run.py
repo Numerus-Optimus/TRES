@@ -42,7 +42,7 @@ PAGE_FILE = serve.PAGE
 # (name, kind): "py" = tres.ui.tests.check_<name>.run(ctx); "page" = pages/<name>.html; "file" = file://
 # open; "live" = pages/<name>.html through a helper connected to the mock model API
 GROUPS = [("probe", "py"), ("serve", "py"), ("static", "file"), ("layout", "page"), ("panel", "page"),
-          ("commands", "page"), ("chat_fake", "page"), ("chat_live", "live")]
+          ("commands", "page"), ("chat_fake", "page"), ("chat_live", "live"), ("finish", "page")]
 LIVE_KEY = "live-test-key-4b1d"
 
 
@@ -137,6 +137,22 @@ def find_chrome() -> str | None:
     return None
 
 
+class chrome_profile:
+    """A throwaway Chrome profile folder; removed with retries (Chrome's helper processes can
+    still be writing to it for a moment after the browser exits)."""
+
+    def __enter__(self) -> str:
+        self.path = tempfile.mkdtemp(prefix="tres-chrome-")
+        return self.path
+
+    def __exit__(self, *exc) -> None:
+        for _ in range(10):
+            shutil.rmtree(self.path, ignore_errors=True)
+            if not os.path.exists(self.path):
+                return
+            time.sleep(0.3)
+
+
 CONSOLE_ERROR = re.compile(r"Uncaught|CONSOLE\(\d+\).*[Ee]rror|:ERROR:CONSOLE")
 
 
@@ -150,7 +166,7 @@ def chrome_cmd(chrome: str, profile: str, *extra: str) -> list[str]:
 
 def run_page(chrome: str, server: TestServer, name: str, query: str = "", timeout: float = 90) -> Checks:
     c = Checks(name)
-    with tempfile.TemporaryDirectory(prefix="tres-chrome-") as profile:
+    with chrome_profile() as profile:
         q = urllib.parse.urlencode({"token": server.token}) + (f"&{query}" if query else "")
         url = server.url(f"/_tests/{name}.html?{q}")
         proc = subprocess.Popen(chrome_cmd(chrome, profile, url), stdout=subprocess.DEVNULL,
@@ -216,7 +232,7 @@ def run_live(chrome: str, name: str) -> Checks:
 def run_file_open(chrome: str) -> Checks:
     """The generated page opened from disk: it draws, with no errors and no agent features."""
     c = Checks("static")
-    with tempfile.TemporaryDirectory(prefix="tres-chrome-") as profile:
+    with chrome_profile() as profile:
         p = subprocess.run(chrome_cmd(chrome, profile, "--allow-file-access-from-files", "--dump-dom",
                                       "--virtual-time-budget=4000", PAGE_FILE.as_uri()),
                            capture_output=True, text=True, errors="replace", timeout=120)

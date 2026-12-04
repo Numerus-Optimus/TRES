@@ -51,7 +51,7 @@ class Client:
     def __init__(self, port: int):
         self.port = port
 
-    def __call__(self, method, path, token=TOKEN, host=None, origin=None, body=None):
+    def __call__(self, method, path, token: str | None = TOKEN, host=None, origin=None, body=None):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
         h = {"Host": host or f"127.0.0.1:{self.port}"}
         if token is not None:

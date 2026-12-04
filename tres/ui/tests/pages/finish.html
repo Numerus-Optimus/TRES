@@ -1,0 +1,84 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>chat finishing checks</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// "Ask about this", node ids in plain text as links, transcript export (no token), and a tour
+// that replays a transcript's graph actions to the same end state. Scripted model only.
+
+T.main(async () => {
+  await T.load();
+  await T.sleep(300);
+  const w = T.w, d = T.d, A = w.tresAgent, G = w.tresGraph;
+  const count = sel => d.querySelectorAll(sel).length;
+
+  // ---- Ask about this ----------------------------------------------------------------------------
+  T.click("hessian_model");
+  const ask = d.querySelector("#panel button.ask");
+  T.check("node panel has Ask about this", ask && ask.textContent === "Ask about this");
+  ask.click();
+  T.check("it opens the chat with a question about the node", !d.getElementById("chat").hidden
+    && d.getElementById("chat-input").value.includes("`hessian_model`"), d.getElementById("chat-input").value);
+  d.getElementById("chat-input").value = "";
+
+  // ---- node ids in plain text --------------------------------------------------------------------
+  const frag = w.chatUI.renderMarkdown("Both hessian_model and state:FR matter; not_an_option does not, nor FR alone.");
+  const box = d.createElement("div"); box.append(frag);
+  const refs = [...box.querySelectorAll("button.node-ref")].map(b => b.textContent);
+  T.check("plain-text ids become links (only real ids)", refs.length === 2 && refs[0].includes("hessian_model") && refs[1].includes("FR")
+    && box.textContent.includes("not_an_option"), refs);
+
+  // ---- a conversation with graph actions -----------------------------------------------------------
+  w.tresPage.MOTION.ms = 0;
+  A.useAdapter(w.fakeAdapter([
+    { tool_calls: [{ name: "get_path", arguments: { from: "feat:constrained", to: "funnel_kappa" } },
+      { name: "highlight", arguments: { ids: ["feat:constrained", "state:FR", "state:FUNNEL", "funnel_kappa"], mode: "only", numbered: true } },
+      { name: "arrange", arguments: { ids: ["state:FR", "state:FUNNEL", "funnel_kappa"], as: "column", near: "feat:constrained" } }] },
+    { tool_calls: [{ name: "narrate", arguments: { text: "constrained → FR → FUNNEL → funnel_kappa" } },
+      { name: "annotate", arguments: { id: "state:FUNNEL", text: "FR ∧ funnel_method" } }] },
+    { content: "That is the chain." },
+  ]), "fake-model");
+  await A.send("why is funnel_kappa read only for constrained problems?");
+  const snap = () => ({
+    selected: [...d.querySelectorAll("g.node.selected")].map(g => g.__data__.id).sort().join(),
+    badges: count("g.badge"), narration: d.getElementById("narration").textContent, notes: count("g.note"),
+    moved: G.view().moved.sort().join(),
+    pos: ["state:FR", "state:FUNNEL", "funnel_kappa"].map(id => { const n = T.datum(id); return `${Math.round(n.x)},${Math.round(n.y)}`; }).join(" "),
+  });
+  const end = snap();
+  T.check("the conversation built a view", end.selected.split(",").length === 4 && end.notes === 1 && end.moved, end);
+
+  // ---- export ----------------------------------------------------------------------------------------
+  const tr = A.transcript();
+  const text = JSON.stringify(tr);
+  T.check("transcript: messages and tool calls", tr.format.startsWith("tres-graph-agent-transcript") && tr.messages.length >= 6
+    && text.includes("\"arrange\""), tr.messages.length);
+  T.check("transcript: no session token", A.token && !text.includes(A.token));
+  T.check("export button present", !!d.getElementById("chat-export"));
+
+  // ---- tour: reset, then replay the graph actions one step at a time --------------------------------------
+  const steps = A.tourSteps(tr).map(s => s.name);
+  T.check("tour: only graph actions", steps.join() === "highlight,arrange,narrate,annotate", steps);
+  const n = await A.startTour(tr);
+  T.check("tour: starts from a reset view", n === 4 && count("g.node.selected") === 0 && count("g.note") === 0 && !d.getElementById("chat-tour").hidden);
+  T.check("tour bar says what comes next", d.getElementById("chat-tour-text").textContent.includes("step 0 of 4")
+    && d.getElementById("chat-tour-text").textContent.includes("highlighted"), d.getElementById("chat-tour-text").textContent);
+  for (let i = 0; i < 4; i++) { d.getElementById("chat-tour-next").click(); await T.sleep(150); }
+  T.check("tour: the replay ends in the same view", JSON.stringify(snap()) === JSON.stringify(end), [snap(), end]);
+  T.check("tour: Next disabled at the end", d.getElementById("chat-tour-next").disabled);
+  d.getElementById("chat-tour-end").click();
+  T.check("tour: End hides the bar", d.getElementById("chat-tour").hidden);
+  // a hostile transcript: only graph actions run, and their arguments are checked as usual
+  const bad = { messages: [{ role: "assistant", tool_calls: [
+    { function: { name: "uno_read", arguments: "{\"path\":\"../../etc/passwd\"}" } },
+    { function: { name: "narrate", arguments: "{\"text\":\"<img src=x onerror=window.__pwned=1>\"}" } },
+    { function: { name: "highlight", arguments: "{\"ids\":\"x\"}" } }] }] };
+  T.check("tour: a transcript cannot run UNO reads", A.tourSteps(bad).map(s => s.name).join() === "narrate,highlight");
+  await A.startTour(bad);
+  await A.tourNext();
+  const r2 = await A.tourNext();
+  T.check("tour: steps are checked and shown as text", !w.__pwned && !d.querySelector("#narration img") && r2 && r2.ok === false, r2);
+  A.endTour();
+  T.check("no script errors", T.errors.length === 0, T.errors);
+});
+</script></body></html>

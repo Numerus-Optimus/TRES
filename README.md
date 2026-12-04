@@ -54,6 +54,30 @@ The scripts that scrape the CUTE models and translate them from AMPL `.mod` to `
 
 [`docs/uno_options_graph.html`](docs/uno_options_graph.html) draws the catalogue as a clickable graph: which options UNO reads only when other options, solver states (what UNO builds internally, worked out from the options and the problem, e.g. `FUNNEL` = the funnel method is built) or problem features hold, plus the relations between options (presets, rewrites, invalid combinations, …). Click a node to see everything it depends on and everything that depends on it, with links to the UNO source lines behind each rule. By default it is laid out as a left-to-right tree: the problem features have the first column to themselves, the other sources (ingredients and other options nothing depends on) sit together in the second, and every other node one step past its deepest dependency. Within a column, nodes run from the top by group (solver states, ingredients, discrete options, numeric options), alphabetically within each group. A top-down tree and a force layout are in the Layout menu. Open the file in a browser; it needs no server or internet (D3 is in `docs/vendor/`). After rebuilding the catalogue, regenerate it with `python -m tres.ui.build_option_graph`.
 
+#### Chatting with the graph (optional)
+
+Served by a small local helper, the graph gets a **Chat** tab: an agent that explains options and drives the graph for you. It can highlight nodes (as a click does, or just a chain, numbered step by step), lay a group out beside the node it explains, pin notes and captions, change filters and layouts, and undo all of it. It sees your clicks, so "why is this one here?" refers to what you are looking at. Clicking or changing the view while it animates stops it. It answers from the catalogue, and when asked about the code, from UNO's source at the commit the catalogue was built from, citing `path:line`.
+
+```bash
+export TRES_UNO_SRC=/path/to/Uno            # a full clone of UNO (its checked-out branch does not matter)
+export TRES_LLM_BASE_URL=https://…/v1       # an OpenAI-compatible model API (e.g. your lab's, on its VPN)
+export TRES_LLM_KEY=…                       # your key / ID for it
+python -m tres.ui.serve                     # prints http://127.0.0.1:8765/?token=…  (--open opens it)
+```
+
+- **Runs on your machine only.** The helper (Python standard library) listens on 127.0.0.1 only.
+- **Protected by a session token.** Every request needs the token in the URL it prints, so other web pages in your browser cannot use it.
+- **Read-only.** It reads UNO with git at one commit and never writes anything.
+- **Your key stays in the helper.** It adds the key to the requests it forwards, and never sends it to the page or logs it.
+- **What the model API receives:** your messages, a summary of your recent clicks, a compact index of the graph's nodes (about 6k tokens per request), and the results of the agent's tool calls (catalogue entries and excerpts of UNO's source, which is MIT-licensed).
+- **Without the variables:** without `TRES_LLM_*` the graph and the UNO tools still work, and the chat says what is missing. Without `TRES_UNO_SRC` the agent cannot read the code.
+
+Each answer ends with its token count. **Export** saves a conversation as JSON. **Tour…** replays the graph actions of an exported conversation, one step at a time, as a walkthrough for someone else.
+
+To check what an API supports (model list; whether streaming and tool calls work per model family), run `python -m tres.ui.probe_lab_api`. It uses the same variables and never prints the key.
+
+The page, helper and agent have their own checks, which call no real model: `python -m tres.ui.tests.run`. They need Google Chrome or Chromium for the browser part; set `TRES_UNO_SRC` to include one read of the real clone.
+
 ## References
 * [Vanaret & Leyffer. Implementing a unified solver for nonlinearly constrained optimization. MPC (2026)](https://link.springer.com/article/10.1007/s12532-026-00310-9)
 * [Uno, a unified solver for nonlinearly constrained optimization](https://unosolver.readthedocs.io/en/latest/)

@@ -424,11 +424,55 @@ const tresAgent = (() => {
     save();
   }
 
+  // ------------------------------------------------------------------------------------------ //
+  // transcripts and tours
+  // ------------------------------------------------------------------------------------------ //
+  /** The conversation and its tool calls, for "Export" (no token or key is ever in it). */
+  function transcript() {
+    return {
+      format: "tres-graph-agent-transcript/1", exported: new Date().toISOString(),
+      uno_version: GRAPH.meta.uno_version, uno_commit: GRAPH.meta.uno_commit, model: agent.model,
+      messages: agent.history.map(m => Object.assign({}, m)),
+    };
+  }
+
+  /** The graph actions of a transcript, in order: a tour replays them one step at a time. A
+   *  transcript is data from a file: only the graph-action tools run, each checked as usual. */
+  function tourSteps(tr) {
+    const steps = [];
+    for (const m of (tr && Array.isArray(tr.messages)) ? tr.messages : []) {
+      if (!m || m.role !== "assistant" || !Array.isArray(m.tool_calls)) continue;
+      for (const tc of m.tool_calls) {
+        const tool = tc && tc.function && BY_NAME.get(tc.function.name);
+        if (tool && tool.kind === "act") steps.push({ name: tool.name, arguments: String(tc.function.arguments || "{}") });
+      }
+    }
+    return steps;
+  }
+
+  const tour = { steps: [], i: 0, running: false };
+  async function startTour(tr) {
+    tour.steps = tourSteps(tr);
+    tour.i = 0;
+    await tresGraph.reset();
+    emit("onTour", tour);
+    return tour.steps.length;
+  }
+  async function tourNext() {
+    if (tour.running || tour.i >= tour.steps.length) return null;
+    tour.running = true;
+    const step = tour.steps[tour.i++];
+    try { return await runTool(step.name, step.arguments); }
+    finally { tour.running = false; emit("onTour", tour); }
+  }
+  function endTour() { tour.steps = []; tour.i = 0; emit("onTour", tour); }
+
   const agent = {
     enabled: false, adapter: null, model: null, models: [], history: [], busy: false, controller: null,
     token: null, health: null, uno: { ok: false }, llmConfigured: false, lastSeq: 0, system: null, ui: null,
     send, stop, newChat, useAdapter, boot, setModel, api, apiJson, runTool, validate, toolDefs,
     systemPrompt, contextBlock, buildMessages, nodeIndex, limits: { MAX_ROUNDS, RESULT_MAX, KEEP_FULL_TURNS },
+    transcript, tourSteps, startTour, tourNext, endTour, tour,
     TOOLS,
   };
   return agent;
