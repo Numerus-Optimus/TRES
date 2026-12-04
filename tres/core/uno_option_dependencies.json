@@ -1,0 +1,3956 @@
+{
+ "schema_version": 2,
+ "about": "Curated UNO option dependencies (hand/agent maintained). Merged by tres/core/build_option_catalog.py into tres/core/uno_config_options.json. Expressions: {'all'|'any': [...]}, {'not': x}, {'option': name, 'in': [values]}, {'option': name, 'cmp': op, 'value': v}, {'feature': name, 'is': bool}, {'condition': name}. active_when=null means always read.",
+ "source_basis": "UNO source ~/sandbox/Uno at v2.9.3-40-g3b35ade3 (== installed 2.9.3 binary); refs relative to it.",
+ "problem_features": {
+  "constrained": "The (reduced, scaled) model has at least one general constraint. If false, UNO forces NoRelaxation + a hard-wired merit function (globalization_strategy and all filter/funnel options are never read). Bounds do not count.",
+  "has_bounds_or_inequalities": "The model has variable bounds or inequality constraints.",
+  "is_LP": "The model is a linear program (UNO forces hessian_model=zero).",
+  "has_hessian": "The model provides a Hessian (matrix or operator). If false, hessian_model=exact falls back to LBFGS."
+ },
+ "conditions": {
+  "FR": {
+   "expr": {
+    "feature": "constrained",
+    "is": true
+   },
+   "doc": "Feasibility restoration is built (constrained problems). Unconstrained problems use NoRelaxation.",
+   "ref": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategyFactory.cpp:15-26"
+   ]
+  },
+  "CURV": {
+   "expr": {
+    "any": [
+     {
+      "all": [
+       {
+        "option": "hessian_model",
+        "in": [
+         "exact",
+         "LBFGS",
+         "LSR1",
+         "identity"
+        ]
+       },
+       {
+        "feature": "is_LP",
+        "is": false
+       }
+      ]
+     },
+     {
+      "option": "inertia_correction_strategy",
+      "in": [
+       "primal",
+       "primal_dual"
+      ]
+     }
+    ]
+   },
+   "doc": "The subproblem has curvature: a non-zero Hessian model, or primal regularization (zero Hessian + ICS primal/primal_dual).",
+   "ref": [
+    "uno/ingredients/subproblem/Subproblem.cpp:233-245"
+   ]
+  },
+  "IPM": {
+   "expr": {
+    "all": [
+     {
+      "option": "inequality_handling_method",
+      "in": [
+       "interior_point"
+      ]
+     },
+     {
+      "option": "globalization_mechanism",
+      "in": [
+       "LS"
+      ]
+     },
+     {
+      "any": [
+       {
+        "feature": "constrained",
+        "is": true
+       },
+       {
+        "feature": "has_bounds_or_inequalities",
+        "is": true
+       }
+      ]
+     }
+    ]
+   },
+   "doc": "The primal-dual interior-point method is built. Needs LS in 2.9.3 (IPM+TR is deferred). Constrained problems always qualify via the bound-constrained l1 feasibility problem.",
+   "ref": [
+    "uno/ingredients/inequality_handling_methods/InequalityHandlingMethodFactory.cpp:20-58",
+    "uno/ingredients/constraint_relaxation_strategies/relaxed_problems/l1RelaxedProblem.cpp:72-74"
+   ]
+  },
+  "PURE_SQP": {
+   "expr": {
+    "all": [
+     {
+      "option": "globalization_mechanism",
+      "in": [
+       "LS"
+      ]
+     },
+     {
+      "feature": "has_bounds_or_inequalities",
+      "is": false
+     }
+    ]
+   },
+   "doc": "No bounds/inequalities under LS: no inequality reformulation (pure SQP / Newton); inequality_handling_method is ignored in the optimality phase.",
+   "ref": [
+    "uno/ingredients/inequality_handling_methods/InequalityHandlingMethodFactory.cpp:20-31"
+   ]
+  },
+  "EQP": {
+   "expr": {
+    "any": [
+     {
+      "condition": "IPM"
+     },
+     {
+      "all": [
+       {
+        "condition": "PURE_SQP"
+       },
+       {
+        "not": {
+         "all": [
+          {
+           "option": "hessian_model",
+           "in": [
+            "LBFGS"
+           ]
+          },
+          {
+           "feature": "constrained",
+           "is": false
+          }
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "doc": "An EQPSolver (direct linear solver on the KKT system) is built: under IPM, or pure SQP/Newton (except LBFGS on unconstrained problems, which uses InverseNewtonSolver).",
+   "ref": [
+    "uno/ingredients/subproblem_solvers/SubproblemSolverFactory.hpp:36-68"
+   ]
+  },
+  "IQP": {
+   "expr": {
+    "any": [
+     {
+      "option": "globalization_mechanism",
+      "in": [
+       "TR"
+      ]
+     },
+     {
+      "all": [
+       {
+        "option": "inequality_handling_method",
+        "in": [
+         "inequality_constrained"
+        ]
+       },
+       {
+        "any": [
+         {
+          "feature": "has_bounds_or_inequalities",
+          "is": true
+         },
+         {
+          "feature": "constrained",
+          "is": true
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "doc": "The QP/LP subproblem wrapper (IQPSolver) is built: TR, or inequality_constrained with bounds/inequalities (incl. the feasibility phase of constrained problems).",
+   "ref": [
+    "uno/ingredients/subproblem_solvers/SubproblemSolverFactory.hpp:36-68"
+   ]
+  },
+  "QP_sub": {
+   "expr": {
+    "all": [
+     {
+      "condition": "IQP"
+     },
+     {
+      "condition": "CURV"
+     }
+    ]
+   },
+   "doc": "The IQP subproblem is a QP (solved by QP_solver).",
+   "ref": [
+    "uno/ingredients/subproblem_solvers/SubproblemSolverFactory.hpp:67"
+   ]
+  },
+  "LP_sub": {
+   "expr": {
+    "all": [
+     {
+      "condition": "IQP"
+     },
+     {
+      "not": {
+       "condition": "CURV"
+      }
+     },
+     {
+      "feature": "constrained",
+      "is": true
+     }
+    ]
+   },
+   "doc": "The IQP subproblem is an LP (solved by LP_solver); unconstrained problems use BoxLPSolver.",
+   "ref": [
+    "uno/ingredients/subproblem_solvers/SubproblemSolverFactory.hpp:43"
+   ]
+  },
+  "LINSOLV": {
+   "expr": {
+    "any": [
+     {
+      "condition": "EQP"
+     },
+     {
+      "all": [
+       {
+        "condition": "QP_sub"
+       },
+       {
+        "option": "inertia_correction_strategy",
+        "in": [
+         "primal",
+         "primal_dual"
+        ]
+       },
+       {
+        "any": [
+         {
+          "option": "hessian_model",
+          "in": [
+           "exact",
+           "LSR1",
+           "zero"
+          ]
+         },
+         {
+          "feature": "is_LP",
+          "is": true
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "doc": "A symmetric indefinite linear solver is created: by the EQPSolver, or lazily by inertia correction at the first regularization on a QP with a non-PD Hessian.",
+   "ref": [
+    "uno/ingredients/subproblem_solvers/SymmetricIndefiniteLinearSolverFactory.cpp:77",
+    "uno/ingredients/inertia_correction_strategies/PrimalInertiaCorrection.cpp:31-32",
+    "uno/ingredients/inertia_correction_strategies/PrimalDualInertiaCorrection.cpp:39-40"
+   ]
+  },
+  "FILTER": {
+   "expr": {
+    "all": [
+     {
+      "condition": "FR"
+     },
+     {
+      "option": "globalization_strategy",
+      "in": [
+       "fletcher_filter_method",
+       "waechter_filter_method"
+      ]
+     }
+    ]
+   },
+   "doc": "A filter method (Fletcher or Waechter) is built.",
+   "ref": [
+    "uno/ingredients/globalization_strategies/GlobalizationStrategyFactory.cpp:19-37"
+   ]
+  },
+  "WAECHTER": {
+   "expr": {
+    "all": [
+     {
+      "condition": "FR"
+     },
+     {
+      "option": "globalization_strategy",
+      "in": [
+       "waechter_filter_method"
+      ]
+     }
+    ]
+   },
+   "doc": "The Waechter filter method is built.",
+   "ref": [
+    "uno/ingredients/globalization_strategies/switching_methods/filter_methods/WaechterFilterMethod.cpp:16-25"
+   ]
+  },
+  "FUNNEL": {
+   "expr": {
+    "all": [
+     {
+      "condition": "FR"
+     },
+     {
+      "option": "globalization_strategy",
+      "in": [
+       "funnel_method"
+      ]
+     }
+    ]
+   },
+   "doc": "The funnel method is built.",
+   "ref": [
+    "uno/ingredients/globalization_strategies/switching_methods/funnel_methods/FunnelMethod.cpp"
+   ]
+  },
+  "MERIT": {
+   "expr": {
+    "any": [
+     {
+      "all": [
+       {
+        "condition": "FR"
+       },
+       {
+        "option": "globalization_strategy",
+        "in": [
+         "merit_function"
+        ]
+       }
+      ]
+     },
+     {
+      "feature": "constrained",
+      "is": false
+     }
+    ]
+   },
+   "doc": "A merit function is used: requested on a constrained problem, or hard-wired on unconstrained ones.",
+   "ref": [
+    "uno/ingredients/constraint_relaxation_strategies/NoRelaxation.hpp:60"
+   ]
+  },
+  "SWITCHING": {
+   "expr": {
+    "any": [
+     {
+      "option": "globalization_mechanism",
+      "in": [
+       "LS"
+      ]
+     },
+     {
+      "all": [
+       {
+        "condition": "FR"
+       },
+       {
+        "option": "globalization_strategy",
+        "in": [
+         "fletcher_filter_method",
+         "waechter_filter_method",
+         "funnel_method"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "doc": "Switching-condition parameters are used: by switching methods (filters, funnel), and by the LS minimum-step computation for every strategy.",
+   "ref": [
+    "uno/ingredients/globalization_strategies/switching_methods/SwitchingMethod.cpp:10-13",
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:30-35,204-232"
+   ]
+  },
+  "QN_LBFGS": {
+   "expr": {
+    "any": [
+     {
+      "option": "hessian_model",
+      "in": [
+       "LBFGS"
+      ]
+     },
+     {
+      "all": [
+       {
+        "option": "hessian_model",
+        "in": [
+         "exact"
+        ]
+       },
+       {
+        "feature": "has_hessian",
+        "is": false
+       }
+      ]
+     }
+    ]
+   },
+   "doc": "An L-BFGS model is used (requested, or the fallback for exact without a Hessian).",
+   "ref": [
+    "uno/ingredients/hessian_models/HessianSubproblemSolverJointFactory.cpp:42-80"
+   ]
+  },
+  "BOUND_RELAX": {
+   "expr": {
+    "all": [
+     {
+      "option": "inequality_handling_method",
+      "in": [
+       "interior_point"
+      ]
+     },
+     {
+      "option": "barrier_function",
+      "in": [
+       "log"
+      ]
+     },
+     {
+      "feature": "has_bounds_or_inequalities",
+      "is": true
+     }
+    ]
+   },
+   "doc": "The BoundRelaxedModel reformulation is built (interior point, log barrier, model with bounds/inequalities).",
+   "ref": [
+    "uno/Uno.cpp:92-98",
+    "uno/model/BoundRelaxedModel.cpp:17-25"
+   ]
+  }
+ },
+ "options": {
+  "primal_tolerance": {
+   "active_when": null,
+   "role": "termination",
+   "evidence": [
+    "uno/Uno.cpp:56,119",
+    "uno/ingredients/globalization_mechanisms/GlobalizationMechanism.cpp:24",
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategy.cpp:23"
+   ]
+  },
+  "dual_tolerance": {
+   "active_when": null,
+   "role": "termination",
+   "note": "Also sets the IPM's smallest barrier parameter (with tight_unscaled_complementarity_tolerance, barrier_update_fraction).",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategy.cpp:24",
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/BarrierParameterUpdateStrategy.hpp:49"
+   ]
+  },
+  "tight_unscaled_stationarity_tolerance": {
+   "active_when": null,
+   "role": "termination",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategy.cpp:27"
+   ]
+  },
+  "tight_unscaled_primal_infeasibility_tolerance": {
+   "active_when": null,
+   "role": "termination",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategy.cpp:28"
+   ]
+  },
+  "tight_unscaled_complementarity_tolerance": {
+   "active_when": null,
+   "role": "termination",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategy.cpp:29"
+   ]
+  },
+  "acceptable_tolerance": {
+   "active_when": null,
+   "effective_when": {
+    "option": "acceptable_iteration_threshold",
+    "cmp": ">",
+    "value": 0
+   },
+   "role": "termination",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategy.cpp:30"
+   ]
+  },
+  "acceptable_unscaled_stationarity_tolerance": {
+   "active_when": null,
+   "effective_when": {
+    "option": "acceptable_iteration_threshold",
+    "cmp": ">",
+    "value": 0
+   },
+   "role": "termination",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategy.cpp:31"
+   ]
+  },
+  "acceptable_unscaled_primal_infeasibility_tolerance": {
+   "active_when": null,
+   "effective_when": {
+    "option": "acceptable_iteration_threshold",
+    "cmp": ">",
+    "value": 0
+   },
+   "role": "termination",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategy.cpp:32"
+   ]
+  },
+  "acceptable_unscaled_complementarity_tolerance": {
+   "active_when": null,
+   "effective_when": {
+    "option": "acceptable_iteration_threshold",
+    "cmp": ">",
+    "value": 0
+   },
+   "role": "termination",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategy.cpp:33"
+   ]
+  },
+  "acceptable_objective_change_tolerance": {
+   "active_when": null,
+   "effective_when": {
+    "option": "acceptable_iteration_threshold",
+    "cmp": ">",
+    "value": 0
+   },
+   "role": "termination",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategy.cpp:34"
+   ]
+  },
+  "acceptable_iteration_threshold": {
+   "active_when": null,
+   "role": "termination",
+   "special_values": {
+    "0": "acceptable termination disabled"
+   },
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategy.cpp:35,184,278"
+   ]
+  },
+  "roundoff_feasibility_factor": {
+   "active_when": null,
+   "effective_when": {
+    "option": "roundoff_feasibility_factor",
+    "cmp": ">",
+    "value": 0
+   },
+   "role": "tunable",
+   "special_values": {
+    "<= 0": "disabled (default 0; ipopt preset 1e-2)"
+   },
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategy.cpp:36,114-116"
+   ]
+  },
+  "initial_point_perturbation_attempts": {
+   "active_when": null,
+   "role": "tunable",
+   "special_values": {
+    "0": "no retry from a perturbed initial point"
+   },
+   "evidence": [
+    "uno/Uno.cpp:279"
+   ]
+  },
+  "max_iterations": {
+   "active_when": null,
+   "role": "termination",
+   "special_values": {
+    "0": "returns ITERATION_LIMIT immediately; no ingredient is built"
+   },
+   "evidence": [
+    "uno/Uno.cpp:174-178"
+   ]
+  },
+  "time_limit": {
+   "active_when": null,
+   "role": "termination",
+   "evidence": [
+    "uno/Uno.cpp:192"
+   ]
+  },
+  "print_solution": {
+   "active_when": null,
+   "role": "output",
+   "evidence": [
+    "uno/Uno.cpp:70,74,78,133,249"
+   ]
+  },
+  "diverging_iterate_threshold": {
+   "active_when": null,
+   "role": "termination",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategy.cpp:25,154"
+   ]
+  },
+  "unbounded_objective_threshold": {
+   "active_when": null,
+   "role": "termination",
+   "note": "Only tested once unscaled infeasibility <= tight_unscaled_primal_infeasibility_tolerance.",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategy.cpp:26,161-165"
+   ]
+  },
+  "logger": {
+   "active_when": null,
+   "role": "output",
+   "note": "Read by the interface, not by Uno::solve. The harness parses INFO-level output: keep INFO.",
+   "evidence": [
+    "interfaces/AMPL/uno_ampl.cpp:77"
+   ]
+  },
+  "constraint_relaxation_strategy": {
+   "active_when": null,
+   "effective_when": {
+    "feature": "constrained",
+    "is": true
+   },
+   "role": "search_space",
+   "note": "Only feasibility_restoration is selectable; unconstrained problems are overridden to no_relaxation.",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategyFactory.cpp:15-21"
+   ]
+  },
+  "inequality_handling_method": {
+   "active_when": null,
+   "effective_when": {
+    "not": {
+     "condition": "PURE_SQP"
+    }
+   },
+   "role": "search_space",
+   "note": "interior_point + TR is deferred in 2.9.3 (see relation ipm_tr).",
+   "evidence": [
+    "uno/Uno.cpp:92",
+    "uno/ingredients/inequality_handling_methods/InequalityHandlingMethodFactory.cpp:20,34"
+   ]
+  },
+  "globalization_mechanism": {
+   "active_when": null,
+   "role": "search_space",
+   "evidence": [
+    "uno/ingredients/globalization_mechanisms/GlobalizationMechanismFactory.cpp:14-19"
+   ]
+  },
+  "globalization_strategy": {
+   "active_when": {
+    "condition": "FR"
+   },
+   "role": "search_space",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/GlobalizationStrategyFactory.cpp:19-37",
+    "uno/ingredients/constraint_relaxation_strategies/FeasibilityRestoration.cpp:39-40"
+   ]
+  },
+  "hessian_model": {
+   "active_when": null,
+   "role": "search_space",
+   "note": "Overridden to zero on LP problems; exact falls back to LBFGS without a Hessian.",
+   "evidence": [
+    "uno/ingredients/hessian_models/HessianSubproblemSolverJointFactory.cpp:26-99"
+   ]
+  },
+  "inertia_correction_strategy": {
+   "active_when": null,
+   "role": "search_space",
+   "note": "No effect with positive-definite models (LBFGS, identity) outside the EQP path.",
+   "evidence": [
+    "uno/ingredients/inertia_correction_strategies/InertiaCorrectionStrategyFactory.cpp:14-22"
+   ]
+  },
+  "progress_norm": {
+   "active_when": null,
+   "role": "tunable",
+   "note": "The l1 feasibility problem always uses L1 regardless (l1RelaxedProblem.cpp:419-422).",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategy.cpp:21",
+    "uno/ingredients/inequality_handling_methods/InequalityHandlingMethod.cpp:10"
+   ]
+  },
+  "residual_norm": {
+   "active_when": null,
+   "role": "termination",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategy.cpp:22,45-58",
+    "uno/Uno.cpp:117"
+   ]
+  },
+  "residual_scaling_threshold": {
+   "active_when": null,
+   "role": "termination",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/NoRelaxation.cpp:21",
+    "uno/ingredients/constraint_relaxation_strategies/FeasibilityRestoration.cpp:30",
+    "uno/optimization/OptimizationProblem.cpp:256-274"
+   ]
+  },
+  "protect_actual_reduction_against_roundoff": {
+   "active_when": null,
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/GlobalizationStrategy.cpp:14,33"
+   ]
+  },
+  "protected_actual_reduction_macheps_coefficient": {
+   "active_when": null,
+   "effective_when": {
+    "option": "protect_actual_reduction_against_roundoff",
+    "in": [
+     "true"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/GlobalizationStrategy.cpp:15,33-36"
+   ]
+  },
+  "print_subproblem": {
+   "active_when": {
+    "condition": "IQP"
+   },
+   "role": "output",
+   "evidence": [
+    "uno/ingredients/subproblem_solvers/BQPD/BQPDSolver.cpp:72",
+    "uno/ingredients/subproblem_solvers/HiGHS/HiGHSSolver.cpp:16"
+   ]
+  },
+  "use_function_scaling": {
+   "active_when": null,
+   "role": "tunable",
+   "evidence": [
+    "uno/model/ScaledModel.cpp:21"
+   ]
+  },
+  "function_scaling_threshold": {
+   "active_when": null,
+   "effective_when": {
+    "option": "use_function_scaling",
+    "in": [
+     "true"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/model/ScaledModel.cpp:17"
+   ]
+  },
+  "function_scaling_lower_bound": {
+   "active_when": null,
+   "effective_when": {
+    "option": "use_function_scaling",
+    "in": [
+     "true"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/model/ScaledModel.cpp:18"
+   ]
+  },
+  "print_minor_iterations": {
+   "active_when": null,
+   "effective_when": {
+    "option": "logger",
+    "in": [
+     "INFO"
+    ]
+   },
+   "role": "output",
+   "evidence": [
+    "uno/ingredients/globalization_mechanisms/TrustRegionStrategy.cpp:30",
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:39"
+   ]
+  },
+  "print_extended_statistics": {
+   "active_when": null,
+   "effective_when": {
+    "option": "logger",
+    "in": [
+     "INFO"
+    ]
+   },
+   "role": "output",
+   "evidence": [
+    "uno/Uno.cpp:159"
+   ]
+  },
+  "armijo_decrease_fraction": {
+   "active_when": null,
+   "role": "tunable",
+   "note": "Shared by every globalization strategy, incl. the hard-wired merit of unconstrained problems.",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/GlobalizationStrategy.cpp:12"
+   ]
+  },
+  "armijo_tolerance": {
+   "active_when": null,
+   "role": "tunable",
+   "note": "Shared by every globalization strategy, incl. the hard-wired merit of unconstrained problems.",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/GlobalizationStrategy.cpp:13"
+   ]
+  },
+  "switching_delta": {
+   "active_when": {
+    "condition": "SWITCHING"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/SwitchingMethod.cpp:11",
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:30-35"
+   ]
+  },
+  "switching_merit_exponent": {
+   "active_when": {
+    "condition": "SWITCHING"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/SwitchingMethod.cpp:12",
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:30-35"
+   ]
+  },
+  "switching_infeasibility_exponent": {
+   "active_when": {
+    "condition": "SWITCHING"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/SwitchingMethod.cpp:13",
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:30-35"
+   ]
+  },
+  "sufficient_infeasibility_decrease_ratio": {
+   "active_when": {
+    "condition": "MERIT"
+   },
+   "effective_when": {
+    "all": [
+     {
+      "condition": "FR"
+     },
+     {
+      "option": "globalization_strategy",
+      "in": [
+       "merit_function"
+      ]
+     }
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/MeritFunction.cpp:15,59",
+    "uno/ingredients/constraint_relaxation_strategies/FeasibilityRestoration.cpp:236"
+   ]
+  },
+  "merit_infeasibility_reduction_fraction": {
+   "active_when": {
+    "condition": "MERIT"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/MeritFunction.cpp:16,82-97"
+   ]
+  },
+  "filter_beta": {
+   "active_when": {
+    "any": [
+     {
+      "option": "globalization_mechanism",
+      "in": [
+       "LS"
+      ]
+     },
+     {
+      "condition": "FILTER"
+     }
+    ]
+   },
+   "role": "tunable",
+   "note": "Also used by the LS minimum step length for every strategy.",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/filter_methods/Filter.cpp:19",
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:32"
+   ]
+  },
+  "filter_gamma": {
+   "active_when": {
+    "any": [
+     {
+      "option": "globalization_mechanism",
+      "in": [
+       "LS"
+      ]
+     },
+     {
+      "condition": "FILTER"
+     }
+    ]
+   },
+   "role": "tunable",
+   "note": "Also used by the LS minimum step length for every strategy.",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/filter_methods/Filter.cpp:19",
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:33"
+   ]
+  },
+  "filter_ubd": {
+   "active_when": {
+    "condition": "FILTER"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/filter_methods/FilterMethod.cpp:13,22"
+   ]
+  },
+  "filter_fact": {
+   "active_when": {
+    "condition": "FILTER"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/filter_methods/FilterMethod.cpp:14,22"
+   ]
+  },
+  "filter_capacity": {
+   "active_when": {
+    "condition": "FILTER"
+   },
+   "role": "tunable",
+   "special_values": {
+    "0": "unlimited"
+   },
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/filter_methods/Filter.cpp:18,22,134"
+   ]
+  },
+  "filter_sufficient_infeasibility_decrease_factor": {
+   "active_when": {
+    "condition": "FILTER"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/filter_methods/FletcherFilterMethod.cpp:16,81",
+    "uno/ingredients/globalization_strategies/switching_methods/filter_methods/WaechterFilterMethod.cpp:18"
+   ]
+  },
+  "filter_margin_uses_entry_infeasibility": {
+   "active_when": {
+    "condition": "FILTER"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/filter_methods/Filter.cpp:20,74,86"
+   ]
+  },
+  "filter_reset_iteration_threshold": {
+   "active_when": {
+    "condition": "WAECHTER"
+   },
+   "effective_when": {
+    "option": "max_number_filter_resets",
+    "cmp": ">",
+    "value": 0
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/filter_methods/WaechterFilterMethod.cpp:19"
+   ]
+  },
+  "max_number_filter_resets": {
+   "active_when": {
+    "condition": "WAECHTER"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/filter_methods/WaechterFilterMethod.cpp:20"
+   ]
+  },
+  "filter_ubd_raise_trigger": {
+   "active_when": {
+    "condition": "WAECHTER"
+   },
+   "effective_when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "LS"
+    ]
+   },
+   "role": "tunable",
+   "special_values": {
+    "0": "infeasibility upper-bound raise disabled"
+   },
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/filter_methods/WaechterFilterMethod.cpp:21,147",
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:334"
+   ]
+  },
+  "filter_ubd_raise_factor": {
+   "active_when": {
+    "condition": "WAECHTER"
+   },
+   "effective_when": {
+    "all": [
+     {
+      "all": [
+       {
+        "option": "globalization_mechanism",
+        "in": [
+         "LS"
+        ]
+       },
+       {
+        "option": "filter_ubd_raise_trigger",
+        "cmp": ">",
+        "value": 0
+       }
+      ]
+     },
+     {
+      "option": "filter_ubd_raise_factor",
+      "cmp": ">",
+      "value": 1
+     }
+    ]
+   },
+   "role": "tunable",
+   "special_values": {
+    "<= 1": "raise disabled"
+   },
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/filter_methods/WaechterFilterMethod.cpp:23,153"
+   ]
+  },
+  "filter_ubd_max_raises": {
+   "active_when": {
+    "condition": "WAECHTER"
+   },
+   "effective_when": {
+    "all": [
+     {
+      "option": "globalization_mechanism",
+      "in": [
+       "LS"
+      ]
+     },
+     {
+      "option": "filter_ubd_raise_trigger",
+      "cmp": ">",
+      "value": 0
+     }
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/filter_methods/WaechterFilterMethod.cpp:24"
+   ]
+  },
+  "filter_merit_max_increase": {
+   "active_when": {
+    "condition": "WAECHTER"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/filter_methods/WaechterFilterMethod.cpp:22,82"
+   ]
+  },
+  "funnel_kappa": {
+   "active_when": {
+    "condition": "FUNNEL"
+   },
+   "role": "tunable",
+   "note": "Acts in update strategies 1 and 2 and in the restoration update, not strategy 3.",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/funnel_methods/Funnel.cpp:15,36-61"
+   ]
+  },
+  "funnel_beta": {
+   "active_when": {
+    "condition": "FUNNEL"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/funnel_methods/Funnel.cpp:13",
+    "uno/ingredients/globalization_strategies/switching_methods/funnel_methods/FunnelMethod.cpp:19"
+   ]
+  },
+  "funnel_gamma": {
+   "active_when": {
+    "condition": "FUNNEL"
+   },
+   "effective_when": {
+    "option": "funnel_require_acceptance_wrt_current_iterate",
+    "in": [
+     "true"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/funnel_methods/FunnelMethod.cpp:20,50,129"
+   ]
+  },
+  "funnel_ubd": {
+   "active_when": {
+    "condition": "FUNNEL"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/funnel_methods/FunnelMethod.cpp:17,26"
+   ]
+  },
+  "funnel_fact": {
+   "active_when": {
+    "condition": "FUNNEL"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/funnel_methods/FunnelMethod.cpp:18,26"
+   ]
+  },
+  "funnel_update_strategy": {
+   "active_when": {
+    "condition": "FUNNEL"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/funnel_methods/Funnel.cpp:14,37-55"
+   ]
+  },
+  "funnel_require_acceptance_wrt_current_iterate": {
+   "active_when": {
+    "condition": "FUNNEL"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/switching_methods/funnel_methods/FunnelMethod.cpp:22"
+   ]
+  },
+  "LS_backtracking_ratio": {
+   "active_when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "LS"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:28,42-44"
+   ]
+  },
+  "LS_scale_duals_with_step_length": {
+   "active_when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "LS"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:29"
+   ]
+  },
+  "gamma_alpha": {
+   "active_when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "LS"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:31"
+   ]
+  },
+  "LS_watchdog_shortened_iterations_trigger": {
+   "active_when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "LS"
+    ]
+   },
+   "role": "tunable",
+   "special_values": {
+    "0": "watchdog disabled"
+   },
+   "evidence": [
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:40,405"
+   ]
+  },
+  "LS_watchdog_max_trial_iterations": {
+   "active_when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "LS"
+    ]
+   },
+   "effective_when": {
+    "option": "LS_watchdog_shortened_iterations_trigger",
+    "cmp": ">",
+    "value": 0
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:41"
+   ]
+  },
+  "barrier_small_direction_factor": {
+   "active_when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "LS"
+    ]
+   },
+   "role": "tunable",
+   "note": "Despite the name, the LS tiny-step test for any inequality handling method (not IPM-specific).",
+   "evidence": [
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:38,390"
+   ]
+  },
+  "SOC_max_iterations": {
+   "active_when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "LS"
+    ]
+   },
+   "effective_when": {
+    "condition": "EQP"
+   },
+   "role": "tunable",
+   "special_values": {
+    "0": "no second-order correction"
+   },
+   "evidence": [
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:36,289-291",
+    "uno/ingredients/subproblem_solvers/EQPSolver.cpp:248-250"
+   ]
+  },
+  "SOC_infeasibility_fraction": {
+   "active_when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "LS"
+    ]
+   },
+   "effective_when": {
+    "condition": "EQP"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:37,556"
+   ]
+  },
+  "quasi_newton_memory_size": {
+   "active_when": {
+    "all": [
+     {
+      "any": [
+       {
+        "option": "hessian_model",
+        "in": [
+         "LBFGS",
+         "LSR1"
+        ]
+       },
+       {
+        "all": [
+         {
+          "option": "hessian_model",
+          "in": [
+           "exact"
+          ]
+         },
+         {
+          "feature": "has_hessian",
+          "is": false
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "feature": "is_LP",
+      "is": false
+     }
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/hessian_models/QuasiNewtonHessian.cpp:21,30-32"
+   ]
+  },
+  "quasi_newton_delta_lower_bound": {
+   "active_when": {
+    "all": [
+     {
+      "any": [
+       {
+        "option": "hessian_model",
+        "in": [
+         "LBFGS",
+         "LSR1"
+        ]
+       },
+       {
+        "all": [
+         {
+          "option": "hessian_model",
+          "in": [
+           "exact"
+          ]
+         },
+         {
+          "feature": "has_hessian",
+          "is": false
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "feature": "is_LP",
+      "is": false
+     }
+    ]
+   },
+   "effective_when": {
+    "condition": "QN_LBFGS"
+   },
+   "role": "tunable",
+   "note": "LSR1 hard-wires delta = 1 (LSR1Hessian.cpp:175-178).",
+   "evidence": [
+    "uno/ingredients/hessian_models/QuasiNewtonHessian.cpp:28",
+    "uno/ingredients/hessian_models/LBFGSHessian.cpp:228",
+    "uno/ingredients/hessian_models/InverseLBFGSHessian.cpp:175"
+   ]
+  },
+  "quasi_newton_delta_upper_bound": {
+   "active_when": {
+    "all": [
+     {
+      "any": [
+       {
+        "option": "hessian_model",
+        "in": [
+         "LBFGS",
+         "LSR1"
+        ]
+       },
+       {
+        "all": [
+         {
+          "option": "hessian_model",
+          "in": [
+           "exact"
+          ]
+         },
+         {
+          "feature": "has_hessian",
+          "is": false
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "feature": "is_LP",
+      "is": false
+     }
+    ]
+   },
+   "effective_when": {
+    "condition": "QN_LBFGS"
+   },
+   "role": "tunable",
+   "note": "LSR1 hard-wires delta = 1 (LSR1Hessian.cpp:175-178).",
+   "evidence": [
+    "uno/ingredients/hessian_models/QuasiNewtonHessian.cpp:29",
+    "uno/ingredients/hessian_models/LBFGSHessian.cpp:228",
+    "uno/ingredients/hessian_models/InverseLBFGSHessian.cpp:175"
+   ]
+  },
+  "LBFGS_max_skips_before_reset": {
+   "active_when": {
+    "all": [
+     {
+      "condition": "QN_LBFGS"
+     },
+     {
+      "any": [
+       {
+        "feature": "constrained",
+        "is": true
+       },
+       {
+        "feature": "has_bounds_or_inequalities",
+        "is": true
+       },
+       {
+        "option": "globalization_mechanism",
+        "in": [
+         "TR"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/hessian_models/LBFGSHessian.cpp:32,56",
+    "uno/ingredients/hessian_models/HessianSubproblemSolverJointFactory.cpp:69"
+   ]
+  },
+  "LSR1_pivot_max_magnitude": {
+   "active_when": {
+    "option": "hessian_model",
+    "in": [
+     "LSR1"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/hessian_models/LSR1Hessian.cpp:18"
+   ]
+  },
+  "regularization_failure_threshold": {
+   "active_when": {
+    "option": "inertia_correction_strategy",
+    "in": [
+     "primal",
+     "primal_dual"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inertia_correction_strategies/PrimalInertiaCorrection.cpp:20",
+    "uno/ingredients/inertia_correction_strategies/PrimalDualInertiaCorrection.cpp:18"
+   ]
+  },
+  "primal_regularization_initial_factor": {
+   "active_when": {
+    "option": "inertia_correction_strategy",
+    "in": [
+     "primal",
+     "primal_dual"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inertia_correction_strategies/PrimalInertiaCorrection.cpp:18",
+    "uno/ingredients/inertia_correction_strategies/PrimalDualInertiaCorrection.cpp:19"
+   ]
+  },
+  "regularization_increase_factor": {
+   "active_when": {
+    "option": "inertia_correction_strategy",
+    "in": [
+     "primal"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inertia_correction_strategies/PrimalInertiaCorrection.cpp:19"
+   ]
+  },
+  "dual_regularization_fraction": {
+   "active_when": {
+    "option": "inertia_correction_strategy",
+    "in": [
+     "primal_dual"
+    ]
+   },
+   "effective_when": {
+    "condition": "EQP"
+   },
+   "role": "tunable",
+   "special_values": {
+    "0": "no dual regularization"
+   },
+   "evidence": [
+    "uno/ingredients/inertia_correction_strategies/PrimalDualInertiaCorrection.cpp:20,102,130,180"
+   ]
+  },
+  "primal_regularization_lb": {
+   "active_when": {
+    "option": "inertia_correction_strategy",
+    "in": [
+     "primal_dual"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inertia_correction_strategies/PrimalDualInertiaCorrection.cpp:21"
+   ]
+  },
+  "primal_regularization_decrease_factor": {
+   "active_when": {
+    "option": "inertia_correction_strategy",
+    "in": [
+     "primal_dual"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inertia_correction_strategies/PrimalDualInertiaCorrection.cpp:22"
+   ]
+  },
+  "primal_regularization_fast_increase_factor": {
+   "active_when": {
+    "option": "inertia_correction_strategy",
+    "in": [
+     "primal_dual"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inertia_correction_strategies/PrimalDualInertiaCorrection.cpp:23"
+   ]
+  },
+  "primal_regularization_slow_increase_factor": {
+   "active_when": {
+    "option": "inertia_correction_strategy",
+    "in": [
+     "primal_dual"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inertia_correction_strategies/PrimalDualInertiaCorrection.cpp:24"
+   ]
+  },
+  "threshold_unsuccessful_attempts": {
+   "active_when": {
+    "option": "inertia_correction_strategy",
+    "in": [
+     "primal_dual"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inertia_correction_strategies/PrimalDualInertiaCorrection.cpp:25"
+   ]
+  },
+  "regularize_all_variables": {
+   "active_when": {
+    "option": "inertia_correction_strategy",
+    "in": [
+     "primal_dual"
+    ]
+   },
+   "effective_when": {
+    "condition": "EQP"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inertia_correction_strategies/PrimalDualInertiaCorrection.cpp:26,142-150"
+   ]
+  },
+  "iterative_refinement_min_steps": {
+   "active_when": {
+    "condition": "EQP"
+   },
+   "effective_when": {
+    "not": {
+     "option": "hessian_model",
+     "in": [
+      "LBFGS",
+      "LSR1"
+     ]
+    }
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/subproblem_solvers/EQPSolver.cpp:33,40-51,331"
+   ]
+  },
+  "iterative_refinement_max_steps": {
+   "active_when": {
+    "condition": "EQP"
+   },
+   "effective_when": {
+    "not": {
+     "option": "hessian_model",
+     "in": [
+      "LBFGS",
+      "LSR1"
+     ]
+    }
+   },
+   "role": "tunable",
+   "special_values": {
+    "0": "iterative refinement disabled"
+   },
+   "evidence": [
+    "uno/ingredients/subproblem_solvers/EQPSolver.cpp:34,40-51,331"
+   ]
+  },
+  "iterative_refinement_residual_ratio_max": {
+   "active_when": {
+    "condition": "EQP"
+   },
+   "effective_when": {
+    "not": {
+     "option": "hessian_model",
+     "in": [
+      "LBFGS",
+      "LSR1"
+     ]
+    }
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/subproblem_solvers/EQPSolver.cpp:35,40-51,331"
+   ]
+  },
+  "iterative_refinement_residual_ratio_singular": {
+   "active_when": {
+    "condition": "EQP"
+   },
+   "effective_when": {
+    "not": {
+     "option": "hessian_model",
+     "in": [
+      "LBFGS",
+      "LSR1"
+     ]
+    }
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/subproblem_solvers/EQPSolver.cpp:36,40-51,331"
+   ]
+  },
+  "iterative_refinement_improvement_factor": {
+   "active_when": {
+    "condition": "EQP"
+   },
+   "effective_when": {
+    "not": {
+     "option": "hessian_model",
+     "in": [
+      "LBFGS",
+      "LSR1"
+     ]
+    }
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/subproblem_solvers/EQPSolver.cpp:37,40-51,331"
+   ]
+  },
+  "TR_radius": {
+   "active_when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "TR"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_mechanisms/TrustRegionStrategy.cpp:23"
+   ]
+  },
+  "TR_increase_factor": {
+   "active_when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "TR"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_mechanisms/TrustRegionStrategy.cpp:24"
+   ]
+  },
+  "TR_decrease_factor": {
+   "active_when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "TR"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_mechanisms/TrustRegionStrategy.cpp:25"
+   ]
+  },
+  "TR_aggressive_decrease_factor": {
+   "active_when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "TR"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_mechanisms/TrustRegionStrategy.cpp:26"
+   ]
+  },
+  "TR_activity_tolerance": {
+   "active_when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "TR"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_mechanisms/TrustRegionStrategy.cpp:27"
+   ]
+  },
+  "TR_min_radius": {
+   "active_when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "TR"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_mechanisms/TrustRegionStrategy.cpp:28"
+   ]
+  },
+  "TR_radius_reset_threshold": {
+   "active_when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "TR"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/globalization_mechanisms/TrustRegionStrategy.cpp:29"
+   ]
+  },
+  "switch_to_optimality_requires_linearized_feasibility": {
+   "active_when": {
+    "condition": "FR"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/FeasibilityRestoration.cpp:35,237"
+   ]
+  },
+  "l1_constraint_violation_coefficient": {
+   "active_when": {
+    "condition": "FR"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/FeasibilityRestoration.cpp:32",
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/InteriorPointMethod.hpp:220-230"
+   ]
+  },
+  "use_proximal_term": {
+   "active_when": {
+    "condition": "FR"
+   },
+   "effective_when": {
+    "condition": "IPM"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/FeasibilityRestoration.cpp:33",
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/InteriorPointMethod.hpp:303-305"
+   ]
+  },
+  "bound_multiplier_max_norm": {
+   "active_when": {
+    "condition": "FR"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/FeasibilityRestoration.cpp:37,281"
+   ]
+  },
+  "barrier_function": {
+   "active_when": {
+    "option": "inequality_handling_method",
+    "in": [
+     "interior_point"
+    ]
+   },
+   "role": "single_value",
+   "evidence": [
+    "uno/Uno.cpp:92",
+    "uno/ingredients/inequality_handling_methods/InequalityHandlingMethodFactory.cpp:50"
+   ]
+  },
+  "barrier_initial_parameter": {
+   "active_when": {
+    "condition": "IPM"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/BarrierParameterUpdateStrategy.hpp:47"
+   ]
+  },
+  "barrier_default_multiplier": {
+   "active_when": {
+    "condition": "IPM"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/InteriorPointMethod.hpp:114"
+   ]
+  },
+  "barrier_tau_min": {
+   "active_when": {
+    "condition": "IPM"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/InteriorPointMethod.hpp:108"
+   ]
+  },
+  "barrier_k_sigma": {
+   "active_when": {
+    "condition": "IPM"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/InteriorPointMethod.hpp:109"
+   ]
+  },
+  "barrier_k_mu": {
+   "active_when": {
+    "condition": "IPM"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/BarrierParameterUpdateStrategy.hpp:52"
+   ]
+  },
+  "barrier_theta_mu": {
+   "active_when": {
+    "condition": "IPM"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/BarrierParameterUpdateStrategy.hpp:53"
+   ]
+  },
+  "barrier_k_epsilon": {
+   "active_when": {
+    "condition": "IPM"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/BarrierParameterUpdateStrategy.hpp:54"
+   ]
+  },
+  "barrier_update_fraction": {
+   "active_when": {
+    "condition": "IPM"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/BarrierParameterUpdateStrategy.hpp:55"
+   ]
+  },
+  "barrier_push_variable_to_interior_k1": {
+   "active_when": {
+    "condition": "IPM"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/InteriorPointMethod.hpp:111"
+   ]
+  },
+  "barrier_push_variable_to_interior_k2": {
+   "active_when": {
+    "condition": "IPM"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/InteriorPointMethod.hpp:112"
+   ]
+  },
+  "barrier_damping_factor": {
+   "active_when": {
+    "condition": "IPM"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/InteriorPointMethod.hpp:113"
+   ]
+  },
+  "barrier_regularization_exponent": {
+   "active_when": {
+    "condition": "IPM"
+   },
+   "effective_when": {
+    "option": "inertia_correction_strategy",
+    "in": [
+     "primal_dual"
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/InteriorPointMethod.hpp:110",
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/barrier_problems/PrimalDualInteriorPointProblem.cpp:515"
+   ]
+  },
+  "barrier_small_infeasibility_factor": {
+   "active_when": null,
+   "effective_when": {
+    "any": [
+     {
+      "option": "globalization_mechanism",
+      "in": [
+       "LS"
+      ]
+     },
+     {
+      "condition": "WAECHTER"
+     }
+    ]
+   },
+   "role": "tunable",
+   "note": "Despite the name, a theta_min for every strategy (not IPM-specific).",
+   "evidence": [
+    "uno/ingredients/globalization_strategies/GlobalizationStrategy.cpp:16",
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:222",
+    "uno/ingredients/globalization_strategies/switching_methods/filter_methods/WaechterFilterMethod.cpp:56,180-182"
+   ]
+  },
+  "least_square_multiplier_max_norm": {
+   "active_when": null,
+   "effective_when": {
+    "condition": "EQP"
+   },
+   "role": "tunable",
+   "special_values": {
+    "0": "disabled"
+   },
+   "evidence": [
+    "uno/ingredients/constraint_relaxation_strategies/NoRelaxation.cpp:23",
+    "uno/ingredients/constraint_relaxation_strategies/FeasibilityRestoration.cpp:36",
+    "uno/ingredients/subproblem_solvers/EQPSolver.cpp:112",
+    "uno/ingredients/subproblem_solvers/IQPSolver.cpp:24-27"
+   ]
+  },
+  "constraint_violation_tolerance": {
+   "active_when": {
+    "condition": "BOUND_RELAX"
+   },
+   "effective_when": {
+    "option": "bound_relaxation_factor",
+    "cmp": ">",
+    "value": 0
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/Uno.cpp:92-96",
+    "uno/model/BoundRelaxedModel.cpp:18"
+   ]
+  },
+  "bound_relaxation_factor": {
+   "active_when": {
+    "condition": "BOUND_RELAX"
+   },
+   "role": "tunable",
+   "special_values": {
+    "<= 0": "no bound relaxation"
+   },
+   "evidence": [
+    "uno/model/BoundRelaxedModel.cpp:17,23-25"
+   ]
+  },
+  "BQPD_kmax_heuristic": {
+   "active_when": {
+    "any": [
+     {
+      "all": [
+       {
+        "condition": "QP_sub"
+       },
+       {
+        "option": "QP_solver",
+        "in": [
+         "BQPD"
+        ]
+       }
+      ]
+     },
+     {
+      "all": [
+       {
+        "condition": "LP_sub"
+       },
+       {
+        "option": "LP_solver",
+        "in": [
+         "BQPD"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "effective_when": {
+    "all": [
+     {
+      "condition": "QP_sub"
+     },
+     {
+      "option": "QP_solver",
+      "in": [
+       "BQPD"
+      ]
+     }
+    ]
+   },
+   "role": "tunable",
+   "note": "Unknown values are not rejected by 2.8.0; 2.9.3 validates (filtersqp | minotaur).",
+   "evidence": [
+    "uno/ingredients/subproblem_solvers/BQPD/BQPDSolver.cpp:69,109-110"
+   ]
+  },
+  "QP_solver": {
+   "active_when": {
+    "condition": "QP_sub"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/subproblem_solvers/QPSolverFactory.cpp:21-35",
+    "uno/ingredients/subproblem_solvers/SubproblemSolverFactory.hpp:67"
+   ]
+  },
+  "LP_solver": {
+   "active_when": {
+    "condition": "LP_sub"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/subproblem_solvers/LPSolverFactory.cpp:21-35",
+    "uno/ingredients/subproblem_solvers/SubproblemSolverFactory.hpp:43"
+   ]
+  },
+  "linear_solver": {
+   "active_when": {
+    "condition": "LINSOLV"
+   },
+   "role": "tunable",
+   "note": "HIPO is a known value but unavailable in the installed build (HiGHS without HIPO).",
+   "evidence": [
+    "uno/ingredients/subproblem_solvers/SymmetricIndefiniteLinearSolverFactory.cpp:77-151",
+    "uno/ingredients/subproblem_solvers/EQPSolver.cpp:59"
+   ]
+  },
+  "preset": {
+   "active_when": null,
+   "role": "interface_only",
+   "note": "Applied by the interface before solve: defaults -> preset -> user options.",
+   "evidence": [
+    "interfaces/AMPL/uno_ampl.cpp:88-89",
+    "uno/options/Presets.cpp"
+   ]
+  },
+  "option_file": {
+   "active_when": null,
+   "role": "input",
+   "note": "Honoured only on the uno_ampl command line; ignored inside an option file.",
+   "evidence": [
+    "interfaces/AMPL/uno_ampl.cpp:62-71"
+   ]
+  },
+  "write_solution_to_file": {
+   "active_when": null,
+   "role": "output",
+   "note": "uno_ampl overwrites it from the -AMPL flag, so a user value has no effect.",
+   "evidence": [
+    "interfaces/AMPL/uno_ampl.cpp:31,54,72"
+   ]
+  },
+  "libhsl_path": {
+   "active_when": {
+    "condition": "LINSOLV"
+   },
+   "role": "dead_in_build",
+   "note": "Only compiled with HSL_RUNTIME_LOADING=ON; OFF in the installed 2.9.3 build, so ignored.",
+   "evidence": [
+    "uno/ingredients/subproblem_solvers/SymmetricIndefiniteLinearSolverFactory.cpp:78-81"
+   ]
+  },
+  "MA57_use_scaling": {
+   "active_when": {
+    "all": [
+     {
+      "condition": "LINSOLV"
+     },
+     {
+      "option": "linear_solver",
+      "in": [
+       "MA57"
+      ]
+     }
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/subproblem_solvers/SymmetricIndefiniteLinearSolverFactory.cpp:83-90"
+   ]
+  },
+  "MUMPS_use_scaling": {
+   "active_when": {
+    "all": [
+     {
+      "condition": "LINSOLV"
+     },
+     {
+      "option": "linear_solver",
+      "in": [
+       "MUMPS"
+      ]
+     }
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/subproblem_solvers/SymmetricIndefiniteLinearSolverFactory.cpp:119-120"
+   ]
+  },
+  "dump_kkt_path": {
+   "active_when": {
+    "condition": "EQP"
+   },
+   "role": "output",
+   "evidence": [
+    "uno/ingredients/subproblem_solvers/KKTSystemDumper.cpp:19,27-30"
+   ]
+  },
+  "dump_kkt_frequency": {
+   "active_when": {
+    "condition": "EQP"
+   },
+   "effective_when": {
+    "option": "hessian_model",
+    "in": [
+     "exact",
+     "identity"
+    ]
+   },
+   "role": "output",
+   "evidence": [
+    "uno/ingredients/subproblem_solvers/KKTSystemDumper.cpp:18-24"
+   ]
+  },
+  "linear_system_scaling": {
+   "active_when": {
+    "condition": "LINSOLV"
+   },
+   "effective_when": {
+    "condition": "EQP"
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/subproblem_solvers/SymmetricIndefiniteLinearSolverFactory.cpp:56,66-71"
+   ]
+  },
+  "linear_system_scaling_on_demand": {
+   "active_when": {
+    "condition": "LINSOLV"
+   },
+   "effective_when": {
+    "all": [
+     {
+      "condition": "EQP"
+     },
+     {
+      "option": "linear_system_scaling",
+      "in": [
+       "ruiz"
+      ]
+     }
+    ]
+   },
+   "role": "tunable",
+   "evidence": [
+    "uno/ingredients/subproblem_solvers/SymmetricIndefiniteLinearSolverFactory.cpp:57",
+    "uno/ingredients/subproblem_solvers/ScalingStrategy.cpp:13"
+   ]
+  },
+  "linear_system_scaling_delayed_pivots_threshold": {
+   "active_when": {
+    "condition": "LINSOLV"
+   },
+   "effective_when": {
+    "all": [
+     {
+      "condition": "EQP"
+     },
+     {
+      "option": "linear_system_scaling",
+      "in": [
+       "ruiz"
+      ]
+     },
+     {
+      "option": "linear_system_scaling_on_demand",
+      "in": [
+       "true"
+      ]
+     },
+     {
+      "option": "linear_system_scaling_delayed_pivots_threshold",
+      "cmp": "<",
+      "value": 1
+     }
+    ]
+   },
+   "role": "tunable",
+   "special_values": {
+    ">= 1": "trigger disabled"
+   },
+   "evidence": [
+    "uno/ingredients/subproblem_solvers/ScalingStrategy.cpp:64-76"
+   ]
+  },
+  "loose_primal_tolerance": {
+   "active_when": null,
+   "role": "termination",
+   "note": "Replaced by the acceptable_* family in 2.9 (UNO #974).",
+   "evidence": [
+    "manual (<= 2.8.0)"
+   ]
+  },
+  "loose_dual_tolerance": {
+   "active_when": null,
+   "role": "termination",
+   "note": "Replaced by the acceptable_* family in 2.9 (UNO #974).",
+   "evidence": [
+    "manual (<= 2.8.0)"
+   ]
+  },
+  "loose_tolerance_iteration_threshold": {
+   "active_when": null,
+   "role": "termination",
+   "note": "Replaced by the acceptable_* family in 2.9 (UNO #974).",
+   "evidence": [
+    "manual (<= 2.8.0)"
+   ]
+  },
+  "LS_min_step_length": {
+   "active_when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "LS"
+    ]
+   },
+   "role": "tunable",
+   "note": "Replaced by a computed minimum step (gamma_alpha) in 2.9 (UNO #910).",
+   "evidence": [
+    "manual (<= 2.8.0)"
+   ]
+  },
+  "filter_type": {
+   "active_when": {
+    "any": [
+     {
+      "option": "globalization_strategy",
+      "in": [
+       "fletcher_filter_method",
+       "waechter_filter_method"
+      ]
+     }
+    ]
+   },
+   "role": "single_value",
+   "note": "Removed in 2.9 (UNO #951).",
+   "evidence": [
+    "manual (<= 2.8.0)"
+   ]
+  },
+  "LBFGS_delta_upper_bound": {
+   "active_when": {
+    "option": "hessian_model",
+    "in": [
+     "LBFGS"
+    ]
+   },
+   "role": "tunable",
+   "note": "Renamed quasi_newton_delta_upper_bound in 2.8.0 (UNO ad758516).",
+   "evidence": [
+    "docs v2.7.4"
+   ]
+  }
+ },
+ "relations": [
+  {
+   "id": "rw_unconstrained_no_relaxation",
+   "kind": "rewrites",
+   "when": {
+    "feature": "constrained",
+    "is": false
+   },
+   "sets": {
+    "constraint_relaxation_strategy": "no_relaxation (internal)",
+    "globalization_strategy": "merit (hard-wired)"
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategyFactory.cpp:17-21",
+    "uno/ingredients/constraint_relaxation_strategies/NoRelaxation.hpp:60"
+   ],
+   "note": "Unconstrained / bound-only problems: globalization_strategy and all filter/funnel options are ignored."
+  },
+  {
+   "id": "rw_lp_zero_hessian",
+   "kind": "rewrites",
+   "when": {
+    "feature": "is_LP",
+    "is": true
+   },
+   "sets": {
+    "hessian_model": "zero"
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/hessian_models/HessianSubproblemSolverJointFactory.cpp:30-31"
+   ]
+  },
+  {
+   "id": "rw_no_hessian_lbfgs",
+   "kind": "rewrites",
+   "when": {
+    "all": [
+     {
+      "option": "hessian_model",
+      "in": [
+       "exact"
+      ]
+     },
+     {
+      "feature": "has_hessian",
+      "is": false
+     }
+    ]
+   },
+   "sets": {
+    "hessian_model": "LBFGS"
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/hessian_models/HessianSubproblemSolverJointFactory.cpp:42-67"
+   ],
+   "note": "Also when only a Hessian operator exists and the subproblem solver needs a matrix."
+  },
+  {
+   "id": "rw_pure_sqp",
+   "kind": "rewrites",
+   "when": {
+    "condition": "PURE_SQP"
+   },
+   "sets": {
+    "inequality_handling_method": "ignored (pure SQP/Newton)"
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/inequality_handling_methods/InequalityHandlingMethodFactory.cpp:20-31"
+   ],
+   "note": "Optimality phase only; the l1 feasibility phase always has bounds and uses the requested method."
+  },
+  {
+   "id": "rw_inverse_lbfgs",
+   "kind": "rewrites",
+   "when": {
+    "all": [
+     {
+      "option": "hessian_model",
+      "in": [
+       "LBFGS"
+      ]
+     },
+     {
+      "feature": "constrained",
+      "is": false
+     },
+     {
+      "feature": "has_bounds_or_inequalities",
+      "is": false
+     },
+     {
+      "option": "globalization_mechanism",
+      "in": [
+       "LS"
+      ]
+     }
+    ]
+   },
+   "sets": {
+    "subproblem solver": "InverseLBFGSHessian + InverseNewtonSolver (no linear_solver)"
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/hessian_models/HessianSubproblemSolverJointFactory.cpp:69-80"
+   ]
+  },
+  {
+   "id": "rw_no_curvature_lp",
+   "kind": "rewrites",
+   "when": {
+    "all": [
+     {
+      "condition": "IQP"
+     },
+     {
+      "not": {
+       "condition": "CURV"
+      }
+     }
+    ]
+   },
+   "sets": {
+    "subproblem solver": "LP_solver (BoxLPSolver if unconstrained)"
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/subproblem_solvers/SubproblemSolverFactory.hpp:36-68"
+   ],
+   "note": "hessian_model=zero with ICS primal/primal_dual still has curvature (regularization) and uses the QP solver."
+  },
+  {
+   "id": "rw_write_solution_ampl",
+   "kind": "rewrites",
+   "when": null,
+   "sets": {
+    "write_solution_to_file": "from the -AMPL flag"
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "interfaces/AMPL/uno_ampl.cpp:54,72"
+   ]
+  },
+  {
+   "id": "rw_auto_preset",
+   "kind": "rewrites",
+   "when": {
+    "option": "preset",
+    "in": [
+     "auto"
+    ]
+   },
+   "sets": {
+    "preset": "ipopt if n+m >= 2000 or nnz(J)+nnz(H) >= 50000 or no QP solver; filtersqp if no linear solver; else filtersqp"
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/options/Presets.cpp:28-69"
+   ]
+  },
+  {
+   "id": "req_hsl",
+   "kind": "requires",
+   "when": {
+    "option": "linear_solver",
+    "in": [
+     "MA27",
+     "MA57",
+     "MA86"
+    ]
+   },
+   "needs": "a functional HSL library",
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/subproblem_solvers/SymmetricIndefiniteLinearSolverFactory.cpp:144-147"
+   ],
+   "note": "Installed 2.9.3 build links HSL at build time: MA27/MA57/MA86 available."
+  },
+  {
+   "id": "req_qp_solver",
+   "kind": "requires",
+   "when": {
+    "condition": "QP_sub"
+   },
+   "needs": "a compiled QP solver (BQPD, HIGHS)",
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/subproblem_solvers/QPSolverFactory.cpp:32-40"
+   ]
+  },
+  {
+   "id": "inv_highs_quasi_newton",
+   "kind": "invalid",
+   "when": {
+    "all": [
+     {
+      "condition": "QP_sub"
+     },
+     {
+      "option": "QP_solver",
+      "in": [
+       "HIGHS"
+      ]
+     },
+     {
+      "option": "hessian_model",
+      "in": [
+       "LBFGS",
+       "LSR1"
+      ]
+     }
+    ]
+   },
+   "message": "The subproblem does not have an explicit Hessian matrix and cannot be solved with HiGHS",
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/subproblem_solvers/HiGHS/HiGHSQuadraticProgram.cpp:128-130"
+   ]
+  },
+  {
+   "id": "inv_bqpd_lsr1_regularized",
+   "kind": "invalid",
+   "when": {
+    "all": [
+     {
+      "condition": "QP_sub"
+     },
+     {
+      "option": "QP_solver",
+      "in": [
+       "BQPD"
+      ]
+     },
+     {
+      "option": "hessian_model",
+      "in": [
+       "LSR1"
+      ]
+     },
+     {
+      "option": "inertia_correction_strategy",
+      "in": [
+       "primal",
+       "primal_dual"
+      ]
+     }
+    ]
+   },
+   "message": "The Lagrangian Hessian has no appropriate representation",
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/subproblem_solvers/BQPD/BQPDQuadraticProgram.cpp:101-106"
+   ],
+   "note": "Raised at the first QP fill (run time)."
+  },
+  {
+   "id": "inv_highs_negative_curvature",
+   "kind": "invalid",
+   "when": {
+    "all": [
+     {
+      "condition": "QP_sub"
+     },
+     {
+      "option": "QP_solver",
+      "in": [
+       "HIGHS"
+      ]
+     },
+     {
+      "option": "hessian_model",
+      "in": [
+       "exact",
+       "LSR1"
+      ]
+     },
+     {
+      "option": "inertia_correction_strategy",
+      "in": [
+       "none"
+      ]
+     }
+    ]
+   },
+   "message": "HiGHS encountered negative curvature, which it cannot handle. Terminating.",
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/subproblem_solvers/HiGHS/HiGHSSolver.cpp:77-79"
+   ],
+   "note": "Run time and problem-dependent: only if the Hessian is indefinite at some iterate."
+  },
+  {
+   "id": "inv_ls_no_curvature",
+   "kind": "invalid",
+   "when": {
+    "all": [
+     {
+      "option": "globalization_mechanism",
+      "in": [
+       "LS"
+      ]
+     },
+     {
+      "condition": "IQP"
+     },
+     {
+      "not": {
+       "condition": "CURV"
+      }
+     }
+    ]
+   },
+   "message": "The subproblem is unbounded, this should not happen. If the subproblem has curvature,use regularization. If not, use a trust-region method.",
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:577-581"
+   ],
+   "note": "Run time and problem-dependent (unbounded LP subproblem)."
+  },
+  {
+   "id": "inv_funnel_update_strategy",
+   "kind": "invalid",
+   "when": {
+    "all": [
+     {
+      "condition": "FUNNEL"
+     },
+     {
+      "not": {
+       "option": "funnel_update_strategy",
+       "in": [
+        "1",
+        "2",
+        "3"
+       ]
+      }
+     }
+    ]
+   },
+   "message": "Funnel update strategy N is unknown",
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/globalization_strategies/switching_methods/funnel_methods/Funnel.cpp:53-55"
+   ],
+   "note": "Raised at the first h-type funnel update, not at setup."
+  },
+  {
+   "id": "inv_hipo_unavailable",
+   "kind": "invalid",
+   "when": {
+    "all": [
+     {
+      "condition": "LINSOLV"
+     },
+     {
+      "option": "linear_solver",
+      "in": [
+       "HIPO"
+      ]
+     }
+    ]
+   },
+   "message": "The linear solver HIPO is unknown",
+   "evidence": "source",
+   "observed_on": "2.9.3 (installed build)",
+   "ref": [
+    "uno/ingredients/subproblem_solvers/SymmetricIndefiniteLinearSolverFactory.cpp:148-151"
+   ],
+   "note": "Build-specific: HiGHS compiled without HIPO."
+  },
+  {
+   "id": "ipm_tr",
+   "kind": "deferred",
+   "when": {
+    "all": [
+     {
+      "option": "inequality_handling_method",
+      "in": [
+       "interior_point"
+      ]
+     },
+     {
+      "option": "globalization_mechanism",
+      "in": [
+       "TR"
+      ]
+     }
+    ]
+   },
+   "status": "deferred",
+   "reason": "UNO 2.9.3 solves the barrier subproblems with a direct linear solver, which has no trust-region support; a QP fallback would bypass the fraction-to-boundary rule and the bound dual directions.",
+   "message": "The interior-point method does not support the trust-region globalization mechanism (globalization_mechanism = TR); use a line search (LS)",
+   "unsupported_in": [
+    "2.9.3"
+   ],
+   "ran_in": [
+    "2.8.0"
+   ],
+   "planned_in": "later UNO version",
+   "n_search_space_combos": 60,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/inequality_handling_methods/InequalityHandlingMethodFactory.cpp:44-49",
+    "git 74587e8d (#1008)",
+    "docs/architecture.md:22"
+   ],
+   "docs_quote": "At the moment, Uno prohibits the combination of interior-point methods and trust-region strategies. A possible strategy is KNITRO's step decomposition [...] This limitation will be resolved in later Uno versions.",
+   "note": "Trust-region interior-point methods exist (e.g. Byrd-Gilbert-Nocedal; KNITRO Interior/CG). On 2.8.0 these configs composed and solved ~28-31% of the HS set. Keep them in the search space; the probe re-checks support on every run.",
+   "recheck": {
+    "problem": "hs071",
+    "options": {
+     "constraint_relaxation_strategy": "feasibility_restoration",
+     "inequality_handling_method": "interior_point",
+     "hessian_model": "exact",
+     "inertia_correction_strategy": "primal_dual",
+     "globalization_mechanism": "TR",
+     "globalization_strategy": "waechter_filter_method"
+    },
+    "supported_if": "banner != 'strategy combination not initialized'"
+   }
+  },
+  {
+   "id": "dead_primal_dual_tr",
+   "kind": "dead_region",
+   "when": {
+    "all": [
+     {
+      "option": "inertia_correction_strategy",
+      "in": [
+       "primal_dual"
+      ]
+     },
+     {
+      "option": "globalization_mechanism",
+      "in": [
+       "TR"
+      ]
+     },
+     {
+      "option": "hessian_model",
+      "in": [
+       "exact",
+       "LSR1",
+       "zero"
+      ]
+     }
+    ]
+   },
+   "evidence": "empirical",
+   "observed_on": "2.8.0",
+   "ref": [
+    "docs/failed_configs.md"
+   ],
+   "note": "All 24 configs solved 0 problems on HS (121), CUTE UNO subset (425) and CUTE all (727) with bundled 2.8.0. On 2.9.3 the interior_point half is deferred (ipm_tr); the inequality_constrained half is not yet re-run."
+  },
+  {
+   "id": "dead_primal_dual_ic",
+   "kind": "dead_region",
+   "when": {
+    "all": [
+     {
+      "option": "inertia_correction_strategy",
+      "in": [
+       "primal_dual"
+      ]
+     },
+     {
+      "option": "inequality_handling_method",
+      "in": [
+       "inequality_constrained"
+      ]
+     }
+    ]
+   },
+   "evidence": "empirical",
+   "observed_on": "2.8.0",
+   "ref": [
+    "tres/uno_config_options.json (schema v1) known_problematic_combinations"
+   ],
+   "note": "'Algorithmic error' on essentially every problem with 2.8.0. The 2.9.3 source treats this as a fixed bug (unotest/functional_tests/SQPPathTests.cpp:45-47); re-checked by the probe on hs071."
+  },
+  {
+   "id": "c_tr_radius_pos",
+   "kind": "constraint",
+   "expr": "TR_radius > 0",
+   "options": [
+    "TR_radius"
+   ],
+   "enforced": true,
+   "message": "The trust-region radius should be positive",
+   "when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "TR"
+    ]
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/globalization_mechanisms/TrustRegionStrategy.cpp:31-42"
+   ]
+  },
+  {
+   "id": "c_TR_increase_factor_gt1",
+   "kind": "constraint",
+   "expr": "TR_increase_factor > 1",
+   "options": [
+    "TR_increase_factor"
+   ],
+   "enforced": true,
+   "message": "should be > 1",
+   "when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "TR"
+    ]
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/globalization_mechanisms/TrustRegionStrategy.cpp:31-42"
+   ]
+  },
+  {
+   "id": "c_TR_decrease_factor_gt1",
+   "kind": "constraint",
+   "expr": "TR_decrease_factor > 1",
+   "options": [
+    "TR_decrease_factor"
+   ],
+   "enforced": true,
+   "message": "should be > 1",
+   "when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "TR"
+    ]
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/globalization_mechanisms/TrustRegionStrategy.cpp:31-42"
+   ]
+  },
+  {
+   "id": "c_TR_aggressive_decrease_factor_gt1",
+   "kind": "constraint",
+   "expr": "TR_aggressive_decrease_factor > 1",
+   "options": [
+    "TR_aggressive_decrease_factor"
+   ],
+   "enforced": true,
+   "message": "should be > 1",
+   "when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "TR"
+    ]
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/globalization_mechanisms/TrustRegionStrategy.cpp:31-42"
+   ]
+  },
+  {
+   "id": "c_ls_ratio",
+   "kind": "constraint",
+   "expr": "0 < LS_backtracking_ratio < 1",
+   "options": [
+    "LS_backtracking_ratio"
+   ],
+   "enforced": true,
+   "message": "The LS backtracking ratio should be in (0, 1)",
+   "when": {
+    "option": "globalization_mechanism",
+    "in": [
+     "LS"
+    ]
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:42-44"
+   ]
+  },
+  {
+   "id": "c_qn_memory",
+   "kind": "constraint",
+   "expr": "quasi_newton_memory_size > 0",
+   "options": [
+    "quasi_newton_memory_size"
+   ],
+   "enforced": true,
+   "message": "The quasi-Newton memory size should be positive",
+   "when": {
+    "all": [
+     {
+      "any": [
+       {
+        "option": "hessian_model",
+        "in": [
+         "LBFGS",
+         "LSR1"
+        ]
+       },
+       {
+        "all": [
+         {
+          "option": "hessian_model",
+          "in": [
+           "exact"
+          ]
+         },
+         {
+          "feature": "has_hessian",
+          "is": false
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "feature": "is_LP",
+      "is": false
+     }
+    ]
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/hessian_models/QuasiNewtonHessian.cpp:30-32"
+   ]
+  },
+  {
+   "id": "c_dump_kkt_frequency",
+   "kind": "constraint",
+   "expr": "dump_kkt_frequency > 0",
+   "options": [
+    "dump_kkt_frequency"
+   ],
+   "enforced": true,
+   "message": "dump_kkt_frequency should be positive",
+   "when": {
+    "all": [
+     {
+      "condition": "EQP"
+     },
+     {
+      "option": "hessian_model",
+      "in": [
+       "exact",
+       "identity"
+      ]
+     }
+    ]
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/subproblem_solvers/KKTSystemDumper.cpp:18-24"
+   ],
+   "note": "Checked even when dump_kkt_path is empty."
+  },
+  {
+   "id": "c_ir_steps",
+   "kind": "constraint",
+   "expr": "iterative_refinement_max_steps >= iterative_refinement_min_steps (unless max_steps = 0)",
+   "options": [
+    "iterative_refinement_max_steps",
+    "iterative_refinement_min_steps"
+   ],
+   "enforced": true,
+   "when": {
+    "condition": "EQP"
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/subproblem_solvers/EQPSolver.cpp:40-51"
+   ]
+  },
+  {
+   "id": "c_ir_ratio_max",
+   "kind": "constraint",
+   "expr": "iterative_refinement_residual_ratio_max >= 0",
+   "options": [
+    "iterative_refinement_residual_ratio_max"
+   ],
+   "enforced": true,
+   "when": {
+    "condition": "EQP"
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/subproblem_solvers/EQPSolver.cpp:40-51"
+   ]
+  },
+  {
+   "id": "c_ir_improvement",
+   "kind": "constraint",
+   "expr": "0 < iterative_refinement_improvement_factor <= 1",
+   "options": [
+    "iterative_refinement_improvement_factor"
+   ],
+   "enforced": true,
+   "when": {
+    "condition": "EQP"
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/subproblem_solvers/EQPSolver.cpp:40-51"
+   ]
+  },
+  {
+   "id": "c_ir_singular",
+   "kind": "constraint",
+   "expr": "iterative_refinement_residual_ratio_singular >= iterative_refinement_residual_ratio_max",
+   "options": [
+    "iterative_refinement_residual_ratio_singular",
+    "iterative_refinement_residual_ratio_max"
+   ],
+   "enforced": true,
+   "when": {
+    "condition": "EQP"
+   },
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/subproblem_solvers/EQPSolver.cpp:40-51"
+   ]
+  },
+  {
+   "id": "c_unsigned",
+   "kind": "constraint",
+   "expr": "integer options read as unsigned must be >= 0",
+   "options": [
+    "max_iterations",
+    "initial_point_perturbation_attempts",
+    "acceptable_iteration_threshold",
+    "filter_capacity",
+    "filter_reset_iteration_threshold",
+    "max_number_filter_resets",
+    "filter_ubd_raise_trigger",
+    "filter_ubd_max_raises",
+    "LS_watchdog_shortened_iterations_trigger",
+    "LS_watchdog_max_trial_iterations",
+    "SOC_max_iterations",
+    "quasi_newton_memory_size",
+    "LBFGS_max_skips_before_reset",
+    "threshold_unsuccessful_attempts",
+    "iterative_refinement_min_steps",
+    "iterative_refinement_max_steps",
+    "dump_kkt_frequency"
+   ],
+   "enforced": true,
+   "message": "The unsigned int option with name O is negative",
+   "when": null,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/options/Options.cpp:312-318"
+   ],
+   "note": "Checked when the option is read (so only if its owner is built)."
+  },
+  {
+   "id": "i_qn_delta_order",
+   "kind": "constraint",
+   "expr": "quasi_newton_delta_lower_bound <= quasi_newton_delta_upper_bound",
+   "options": [
+    "quasi_newton_delta_lower_bound",
+    "quasi_newton_delta_upper_bound"
+   ],
+   "enforced": false,
+   "when": null,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/hessian_models/LBFGSHessian.cpp:228"
+   ],
+   "note": "If violated, delta silently pins to the lower bound."
+  },
+  {
+   "id": "i_tr_min_lt_radius",
+   "kind": "constraint",
+   "expr": "TR_min_radius < TR_radius",
+   "options": [
+    "TR_min_radius",
+    "TR_radius"
+   ],
+   "enforced": false,
+   "when": null,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/globalization_mechanisms/TrustRegionStrategy.cpp:153,177-179"
+   ]
+  },
+  {
+   "id": "i_tr_min_lt_reset",
+   "kind": "constraint",
+   "expr": "TR_min_radius < TR_radius_reset_threshold",
+   "options": [
+    "TR_min_radius",
+    "TR_radius_reset_threshold"
+   ],
+   "enforced": false,
+   "when": null,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/globalization_mechanisms/TrustRegionStrategy.cpp:265-267"
+   ]
+  },
+  {
+   "id": "i_reg_lb_le_initial",
+   "kind": "constraint",
+   "expr": "primal_regularization_lb <= primal_regularization_initial_factor < regularization_failure_threshold",
+   "options": [
+    "primal_regularization_lb",
+    "primal_regularization_initial_factor",
+    "regularization_failure_threshold"
+   ],
+   "enforced": false,
+   "when": null,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/inertia_correction_strategies/PrimalDualInertiaCorrection.cpp:199-211"
+   ]
+  },
+  {
+   "id": "i_reg_factors",
+   "kind": "constraint",
+   "expr": "primal_regularization_fast_increase_factor > primal_regularization_slow_increase_factor > 1; primal_regularization_decrease_factor > 1",
+   "options": [
+    "primal_regularization_fast_increase_factor",
+    "primal_regularization_slow_increase_factor",
+    "primal_regularization_decrease_factor"
+   ],
+   "enforced": false,
+   "when": null,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/inertia_correction_strategies/PrimalDualInertiaCorrection.cpp:199-211"
+   ]
+  },
+  {
+   "id": "i_filter_beta",
+   "kind": "constraint",
+   "expr": "0 < filter_beta < 1",
+   "options": [
+    "filter_beta"
+   ],
+   "enforced": false,
+   "when": null,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/globalization_strategies/switching_methods/filter_methods/Filter.cpp:89-91"
+   ]
+  },
+  {
+   "id": "i_filter_gamma",
+   "kind": "constraint",
+   "expr": "filter_gamma >= 0 (small)",
+   "options": [
+    "filter_gamma"
+   ],
+   "enforced": false,
+   "when": null,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:210-212"
+   ]
+  },
+  {
+   "id": "i_funnel_beta",
+   "kind": "constraint",
+   "expr": "0 < funnel_beta < 1",
+   "options": [
+    "funnel_beta"
+   ],
+   "enforced": false,
+   "when": null,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/globalization_strategies/switching_methods/funnel_methods/Funnel.cpp:32-34"
+   ]
+  },
+  {
+   "id": "i_funnel_kappa",
+   "kind": "constraint",
+   "expr": "0 <= funnel_kappa <= 1",
+   "options": [
+    "funnel_kappa"
+   ],
+   "enforced": false,
+   "when": null,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/globalization_strategies/switching_methods/funnel_methods/Funnel.cpp:36-61"
+   ]
+  },
+  {
+   "id": "i_barrier_tau_min",
+   "kind": "constraint",
+   "expr": "0 < barrier_tau_min < 1",
+   "options": [
+    "barrier_tau_min"
+   ],
+   "enforced": false,
+   "when": null,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/barrier_problems/PrimalDualInteriorPointProblem.cpp:501,848"
+   ],
+   "note": "IPOPT convention."
+  },
+  {
+   "id": "i_barrier_k_mu",
+   "kind": "constraint",
+   "expr": "0 < barrier_k_mu < 1",
+   "options": [
+    "barrier_k_mu"
+   ],
+   "enforced": false,
+   "when": null,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/BarrierParameterUpdateStrategy.hpp:105-107"
+   ],
+   "note": "IPOPT convention; a non-decreasing mu just exits the update loop."
+  },
+  {
+   "id": "i_barrier_theta_mu",
+   "kind": "constraint",
+   "expr": "1 < barrier_theta_mu < 2",
+   "options": [
+    "barrier_theta_mu"
+   ],
+   "enforced": false,
+   "when": null,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/BarrierParameterUpdateStrategy.hpp"
+   ],
+   "note": "IPOPT convention (uncertain beyond that)."
+  },
+  {
+   "id": "i_barrier_push",
+   "kind": "constraint",
+   "expr": "barrier_push_variable_to_interior_k1 > 0; 0 < barrier_push_variable_to_interior_k2 <= 0.5",
+   "options": [
+    "barrier_push_variable_to_interior_k1",
+    "barrier_push_variable_to_interior_k2"
+   ],
+   "enforced": false,
+   "when": null,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/barrier_problems/PrimalDualInteriorPointProblem.cpp:522"
+   ],
+   "note": "Debug assert only (off in Release)."
+  },
+  {
+   "id": "i_barrier_k_sigma",
+   "kind": "constraint",
+   "expr": "barrier_k_sigma >= 1",
+   "options": [
+    "barrier_k_sigma"
+   ],
+   "enforced": false,
+   "when": null,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/barrier_problems/PrimalDualInteriorPointProblem.cpp:622-638"
+   ],
+   "note": "Debug assert only (off in Release)."
+  },
+  {
+   "id": "i_merit_fraction",
+   "kind": "constraint",
+   "expr": "0 < merit_infeasibility_reduction_fraction < 1",
+   "options": [
+    "merit_infeasibility_reduction_fraction"
+   ],
+   "enforced": false,
+   "when": null,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/globalization_strategies/MeritFunction.cpp:82"
+   ]
+  },
+  {
+   "id": "i_positive_divisors",
+   "kind": "constraint",
+   "expr": "residual_scaling_threshold > 0; l1_constraint_violation_coefficient > 0; barrier_update_fraction > 0",
+   "options": [
+    "residual_scaling_threshold",
+    "l1_constraint_violation_coefficient",
+    "barrier_update_fraction"
+   ],
+   "enforced": false,
+   "when": null,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/optimization/OptimizationProblem.cpp:261,271",
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/InteriorPointMethod.hpp:220",
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/BarrierParameterUpdateStrategy.hpp:97-98"
+   ],
+   "note": "Used as divisors."
+  },
+  {
+   "id": "i_filter_reset",
+   "kind": "constraint",
+   "expr": "filter_reset_iteration_threshold >= 1; filter_ubd_raise_factor > 1",
+   "options": [
+    "filter_reset_iteration_threshold",
+    "filter_ubd_raise_factor"
+   ],
+   "enforced": false,
+   "when": null,
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/options/DefaultOptions.cpp:101-104"
+   ],
+   "note": "Default-file comments."
+  },
+  {
+   "id": "m_residual_norm",
+   "kind": "modulates",
+   "source": "residual_norm",
+   "targets": [
+    "primal_tolerance",
+    "dual_tolerance",
+    "tight_unscaled_primal_infeasibility_tolerance",
+    "tight_unscaled_stationarity_tolerance",
+    "tight_unscaled_complementarity_tolerance"
+   ],
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategy.cpp:45-58"
+   ],
+   "note": "Norm of every termination residual."
+  },
+  {
+   "id": "m_function_scaling",
+   "kind": "modulates",
+   "source": "use_function_scaling",
+   "targets": [
+    "tight_unscaled_stationarity_tolerance",
+    "tight_unscaled_primal_infeasibility_tolerance",
+    "tight_unscaled_complementarity_tolerance",
+    "acceptable_unscaled_stationarity_tolerance",
+    "acceptable_unscaled_primal_infeasibility_tolerance",
+    "acceptable_unscaled_complementarity_tolerance"
+   ],
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/model/ScaledModel.cpp:266-272"
+   ],
+   "note": "Unscaled tests divide by the objective scaling."
+  },
+  {
+   "id": "m_primal_tolerance",
+   "kind": "modulates",
+   "source": "primal_tolerance",
+   "targets": [
+    "roundoff_feasibility_factor"
+   ],
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/Uno.cpp:56",
+    "uno/ingredients/constraint_relaxation_strategies/FeasibilityRestoration.cpp:35",
+    "uno/ingredients/constraint_relaxation_strategies/ConstraintRelaxationStrategy.cpp:114"
+   ],
+   "note": "Also the fixed-variable reduction tolerance (0.1*tol) and the linearized-feasibility tolerance."
+  },
+  {
+   "id": "m_mu_floor",
+   "kind": "modulates",
+   "source": "dual_tolerance",
+   "targets": [
+    "barrier_update_fraction",
+    "tight_unscaled_complementarity_tolerance"
+   ],
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/BarrierParameterUpdateStrategy.hpp:49-50,97-98"
+   ],
+   "note": "Together they set the IPM's smallest barrier parameter."
+  },
+  {
+   "id": "m_tr_relaxes_linear",
+   "kind": "modulates",
+   "source": "globalization_mechanism",
+   "targets": [
+    "l1_constraint_violation_coefficient"
+   ],
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/constraint_relaxation_strategies/FeasibilityRestoration.cpp:31-33"
+   ],
+   "note": "Only TR relaxes linear constraints in the restoration problem."
+  },
+  {
+   "id": "m_dual_reg",
+   "kind": "modulates",
+   "source": "barrier_regularization_exponent",
+   "targets": [
+    "dual_regularization_fraction"
+   ],
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/inequality_handling_methods/interior_point_methods/barrier_problems/PrimalDualInteriorPointProblem.cpp:514-516"
+   ],
+   "note": "delta_c = dual_regularization_fraction * mu^exponent under IPM."
+  },
+  {
+   "id": "m_pd_models_no_reg",
+   "kind": "modulates",
+   "source": "hessian_model",
+   "targets": [
+    "inertia_correction_strategy"
+   ],
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/subproblem/Subproblem.cpp:103,131"
+   ],
+   "note": "Positive-definite models (LBFGS, identity) are never primal-regularized; zero + regularization creates curvature (QP path)."
+  },
+  {
+   "id": "m_ls_min_step",
+   "kind": "modulates",
+   "source": "globalization_mechanism",
+   "targets": [
+    "filter_beta",
+    "filter_gamma",
+    "switching_delta",
+    "switching_infeasibility_exponent",
+    "switching_merit_exponent",
+    "barrier_small_infeasibility_factor"
+   ],
+   "evidence": "source",
+   "observed_on": "2.9.3",
+   "ref": [
+    "uno/ingredients/globalization_mechanisms/BacktrackingLineSearch.cpp:204-232"
+   ],
+   "note": "Under LS these feed the minimum step length for every strategy."
+  },
+  {
+   "id": "rn_lbfgs_delta",
+   "kind": "renamed",
+   "old": [
+    "LBFGS_delta_upper_bound"
+   ],
+   "new": [
+    "quasi_newton_delta_upper_bound"
+   ],
+   "from_version": "2.7.4",
+   "to_version": "2.8.0",
+   "evidence": "source",
+   "ref": [
+    "git ad758516 (#783)"
+   ]
+  },
+  {
+   "id": "rn_loose_acceptable",
+   "kind": "renamed",
+   "old": [
+    "loose_primal_tolerance",
+    "loose_dual_tolerance",
+    "loose_tolerance_iteration_threshold"
+   ],
+   "new": [
+    "acceptable_tolerance",
+    "acceptable_unscaled_primal_infeasibility_tolerance",
+    "acceptable_unscaled_stationarity_tolerance",
+    "acceptable_unscaled_complementarity_tolerance",
+    "acceptable_objective_change_tolerance",
+    "acceptable_iteration_threshold"
+   ],
+   "from_version": "2.8.0",
+   "to_version": "2.9",
+   "evidence": "source",
+   "ref": [
+    "git 25e7f29a (#974) Acceptable termination"
+   ],
+   "note": "Replaced by a family; not a 1:1 rename."
+  },
+  {
+   "id": "rn_ls_min_step",
+   "kind": "renamed",
+   "old": [
+    "LS_min_step_length"
+   ],
+   "new": [
+    "gamma_alpha"
+   ],
+   "from_version": "2.8.0",
+   "to_version": "2.9",
+   "evidence": "source",
+   "ref": [
+    "git be7e3245 (#910)"
+   ],
+   "note": "The minimum step is now computed (IPOPT-style) with safety factor gamma_alpha."
+  },
+  {
+   "id": "rn_filter_type",
+   "kind": "renamed",
+   "old": [
+    "filter_type"
+   ],
+   "new": [],
+   "from_version": "2.8.0",
+   "to_version": "2.9",
+   "evidence": "source",
+   "ref": [
+    "git ed9eb77c (#951)"
+   ],
+   "note": "Removed (it only had one value)."
+  }
+ ],
+ "validation_checks": [
+  {
+   "id": "tr_radius_under_ls",
+   "kind": "inactive_trace",
+   "option": "TR_radius",
+   "value": 0.001,
+   "base": {
+    "preset": "filtersqp",
+    "globalization_mechanism": "LS"
+   },
+   "active_base": {
+    "preset": "filtersqp"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "ls_ratio_under_tr",
+   "kind": "inactive_trace",
+   "option": "LS_backtracking_ratio",
+   "value": 0.9,
+   "base": {
+    "preset": "filtersqp"
+   },
+   "active_base": {
+    "preset": "ipopt"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "filter_ubd_under_funnel",
+   "kind": "inactive_trace",
+   "option": "filter_ubd",
+   "value": 1e-06,
+   "base": {
+    "preset": "funnelsqp"
+   },
+   "active_base": {
+    "preset": "filtersqp"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "funnel_kappa_under_fletcher",
+   "kind": "inactive_trace",
+   "option": "funnel_kappa",
+   "value": 0.01,
+   "base": {
+    "preset": "filtersqp"
+   },
+   "active_base": {
+    "preset": "funnelsqp"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "barrier_k_mu_under_ic",
+   "kind": "inactive_trace",
+   "option": "barrier_k_mu",
+   "value": 0.9,
+   "base": {
+    "preset": "filtersqp"
+   },
+   "active_base": {
+    "preset": "ipopt"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "qn_memory_under_exact",
+   "kind": "inactive_trace",
+   "option": "quasi_newton_memory_size",
+   "value": 1,
+   "base": {
+    "preset": "filtersqp"
+   },
+   "active_base": {
+    "preset": "filtersqp",
+    "hessian_model": "LBFGS"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "lsr1_pivot_under_lbfgs",
+   "kind": "inactive_trace",
+   "option": "LSR1_pivot_max_magnitude",
+   "value": 0.5,
+   "base": {
+    "preset": "filtersqp",
+    "hessian_model": "LBFGS"
+   },
+   "active_base": {
+    "preset": "filtersqp",
+    "hessian_model": "LSR1"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "bqpd_kmax_under_ipopt",
+   "kind": "inactive_trace",
+   "option": "BQPD_kmax_heuristic",
+   "value": "minotaur",
+   "base": {
+    "preset": "ipopt"
+   },
+   "active_base": {
+    "preset": "filtersqp"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "ma57_scaling_with_mumps",
+   "kind": "inactive_trace",
+   "option": "MA57_use_scaling",
+   "value": "true",
+   "base": {
+    "preset": "ipopt",
+    "linear_solver": "MUMPS"
+   },
+   "active_base": {
+    "preset": "ipopt",
+    "linear_solver": "MA57"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "pd_reg_lb_under_primal",
+   "kind": "inactive_trace",
+   "option": "primal_regularization_lb",
+   "value": 0.01,
+   "base": {
+    "preset": "filtersqp",
+    "inertia_correction_strategy": "primal"
+   },
+   "active_base": {
+    "preset": "ipopt"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "soc_under_tr",
+   "kind": "inactive_trace",
+   "option": "SOC_max_iterations",
+   "value": 0,
+   "base": {
+    "preset": "filtersqp"
+   },
+   "active_base": {
+    "preset": "ipopt"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "acceptable_tol_threshold0",
+   "kind": "inactive_trace",
+   "option": "acceptable_tolerance",
+   "value": 100.0,
+   "base": {
+    "preset": "ipopt",
+    "acceptable_iteration_threshold": 0
+   },
+   "active_base": {
+    "preset": "ipopt"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "funnel_gamma_no_require",
+   "kind": "inactive_trace",
+   "option": "funnel_gamma",
+   "value": 0.5,
+   "base": {
+    "preset": "funnelsqp",
+    "funnel_require_acceptance_wrt_current_iterate": "false"
+   },
+   "active_base": {
+    "preset": "funnelsqp",
+    "funnel_require_acceptance_wrt_current_iterate": "true"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "qn_delta_lb_under_lsr1",
+   "kind": "inactive_trace",
+   "option": "quasi_newton_delta_lower_bound",
+   "value": 1000.0,
+   "base": {
+    "preset": "filtersqp",
+    "hessian_model": "LSR1"
+   },
+   "active_base": {
+    "preset": "filtersqp",
+    "hessian_model": "LBFGS"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "gs_on_unconstrained",
+   "kind": "inactive_trace",
+   "option": "globalization_strategy",
+   "value": "funnel_method",
+   "base": {
+    "preset": "filtersqp"
+   },
+   "active_base": {
+    "preset": "filtersqp"
+   },
+   "problem": "hs038"
+  },
+  {
+   "id": "ir_under_tr",
+   "kind": "inactive_trace",
+   "option": "iterative_refinement_max_steps",
+   "value": 0,
+   "base": {
+    "preset": "filtersqp"
+   },
+   "active_base": {
+    "preset": "ipopt"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "lim_tr_radius",
+   "kind": "enforced_limit",
+   "base": {
+    "preset": "filtersqp"
+   },
+   "option": "TR_radius",
+   "value": -1,
+   "expect_fragment": "radius should be positive",
+   "problem": "hs071",
+   "relation_hint": null
+  },
+  {
+   "id": "lim_tr_increase",
+   "kind": "enforced_limit",
+   "base": {
+    "preset": "filtersqp"
+   },
+   "option": "TR_increase_factor",
+   "value": 0.5,
+   "expect_fragment": "should be > 1",
+   "problem": "hs071",
+   "relation_hint": null
+  },
+  {
+   "id": "lim_ls_ratio",
+   "kind": "enforced_limit",
+   "base": {
+    "preset": "ipopt"
+   },
+   "option": "LS_backtracking_ratio",
+   "value": 1.5,
+   "expect_fragment": "backtracking ratio should be in (0, 1)",
+   "problem": "hs071",
+   "relation_hint": null
+  },
+  {
+   "id": "lim_qn_memory",
+   "kind": "enforced_limit",
+   "base": {
+    "preset": "filtersqp",
+    "hessian_model": "LBFGS"
+   },
+   "option": "quasi_newton_memory_size",
+   "value": 0,
+   "expect_fragment": "memory size should be positive",
+   "problem": "hs071",
+   "relation_hint": null
+  },
+  {
+   "id": "lim_ir_improvement",
+   "kind": "enforced_limit",
+   "base": {
+    "preset": "ipopt"
+   },
+   "option": "iterative_refinement_improvement_factor",
+   "value": 2,
+   "expect_fragment": "",
+   "problem": "hs071",
+   "relation_hint": null
+  },
+  {
+   "id": "lim_dump_kkt_frequency",
+   "kind": "enforced_limit",
+   "base": {
+    "preset": "ipopt"
+   },
+   "option": "dump_kkt_frequency",
+   "value": 0,
+   "expect_fragment": "dump_kkt_frequency should be positive",
+   "problem": "hs071",
+   "relation_hint": null
+  },
+  {
+   "id": "lim_unsigned",
+   "kind": "enforced_limit",
+   "base": {
+    "preset": "filtersqp"
+   },
+   "option": "max_iterations",
+   "value": -1,
+   "expect_fragment": "is negative",
+   "problem": "hs071",
+   "relation_hint": null
+  },
+  {
+   "id": "combo_highs_lbfgs",
+   "kind": "combo",
+   "relation": "inv_highs_quasi_newton",
+   "options": {
+    "preset": "filtersqp",
+    "hessian_model": "LBFGS",
+    "QP_solver": "HIGHS"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "combo_bqpd_lsr1_primal",
+   "kind": "combo",
+   "relation": "inv_bqpd_lsr1_regularized",
+   "options": {
+    "preset": "filtersqp",
+    "hessian_model": "LSR1",
+    "inertia_correction_strategy": "primal",
+    "QP_solver": "BQPD"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "combo_ls_no_curvature",
+   "kind": "combo",
+   "relation": "inv_ls_no_curvature",
+   "options": {
+    "preset": "filtersqp",
+    "hessian_model": "zero",
+    "inertia_correction_strategy": "none",
+    "globalization_mechanism": "LS"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "combo_funnel_strategy9",
+   "kind": "combo",
+   "relation": "inv_funnel_update_strategy",
+   "options": {
+    "preset": "funnelsqp",
+    "funnel_update_strategy": 9
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "combo_hipo",
+   "kind": "combo",
+   "relation": "inv_hipo_unavailable",
+   "options": {
+    "preset": "ipopt",
+    "linear_solver": "HIPO"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "combo_ipm_tr",
+   "kind": "combo",
+   "relation": "ipm_tr",
+   "options": null,
+   "problem": "hs071"
+  },
+  {
+   "id": "combo_pd_ic_tr",
+   "kind": "combo",
+   "relation": "dead_primal_dual_ic",
+   "options": {
+    "preset": "filtersqp",
+    "inertia_correction_strategy": "primal_dual"
+   },
+   "problem": "hs071"
+  },
+  {
+   "id": "rewrite_unconstrained",
+   "kind": "rewrite_banner",
+   "relation": "rw_unconstrained_no_relaxation",
+   "options": {
+    "preset": "filtersqp"
+   },
+   "problem": "hs038",
+   "expect_banner_contains": "merit"
+  }
+ ]
+}
