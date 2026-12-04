@@ -425,8 +425,8 @@ function ticked() {
 
 /** Layered tree layout of the visible subgraph. Problem features form the first layer on their own;
  *  every other node sits one layer past its deepest dependency, and no earlier than the second layer,
- *  so the other sources (nothing points at them) are packed together there. Each layer is packed from
- *  the top (left, top → down) in byGroupThenName order. */
+ *  so the other sources (nothing points at them) are packed together there. Each layer is packed in
+ *  byGroupThenName order, from the top (left, top → down), and centred on the middle. */
 function layoutTree(visNodes, E) {
   const lr = state.layout === "tree-lr";
   const preds = new Map(visNodes.map(n => [n.id, []]));
@@ -462,9 +462,11 @@ function layoutTree(visNodes, E) {
     return [n.r + 7, n.r + 7];
   };
   const pos = new Map();
-  for (const ns of layers) {                      // packed from the top (left), in layer order
+  for (const ns of layers) {                      // packed in layer order, centred on the middle
     let c = 0;
-    for (const n of ns) { const [lo, hi] = room(n); pos.set(n.id, c + lo); c += lo + hi; }
+    const at = ns.map(n => { const [lo, hi] = room(n); const w = c + lo; c += lo + hi; return w; });
+    const mid = at.length ? (at[0] + at[at.length - 1]) / 2 : 0;
+    ns.forEach((n, i) => pos.set(n.id, at[i] - mid));
   }
 
   const along = [];                               // position of each layer on the layer axis
