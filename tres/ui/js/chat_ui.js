@@ -1,29 +1,65 @@
 "use strict";
-// The chat panel: a Chat tab beside the node details, the messages (model text rendered as safe
-// Markdown: built from DOM nodes with textContent, never as HTML), tool calls as compact chips
-// that open to show their arguments and results, and the controls (model, stop, new chat,
-// export). It shows only when tresAgent.boot() finds the helper.
+// The chat: docked along the bottom of the graph (drag its top edge to resize it, ▾ to fold it;
+// both are remembered), with the messages (model text rendered as safe Markdown: built from DOM
+// nodes with textContent, never as HTML), tool calls as compact chips that open to show their
+// arguments and results, and the controls (model, tour, export, new chat, stop). It shows only
+// when tresAgent.boot() finds the helper; the node details keep the side panel.
 
 const chatUI = (() => {
   const $ = id => document.getElementById(id);
-  const tabs = $("panel-tabs"), chat = $("chat"), log = $("chat-log"), form = $("chat-form"),
+  const chat = $("chat"), log = $("chat-log"), form = $("chat-form"), grip = $("chat-resize"), fold = $("chat-collapse"),
     input = $("chat-input"), sendBtn = $("chat-send"), stopBtn = $("chat-stop"), modelSel = $("chat-model"),
     notice = $("chat-notice");
   let streamEl = null, streamText = "";
   const chips = new Map();                          // tool_call_id -> chip element
 
   // ------------------------------------------------------------------------------------------ //
-  // tabs
+  // the dock: fold, resize (both remembered in localStorage)
   // ------------------------------------------------------------------------------------------ //
-  function showTab(name) {
-    for (const b of tabs.querySelectorAll("button[data-tab]")) b.setAttribute("aria-selected", String(b.dataset.tab === name));
-    panel.hidden = name !== "details";
-    chat.hidden = name !== "chat";
-    if (name === "chat") { input.focus(); log.scrollTop = log.scrollHeight; }
+  const MIN_H = 140, HEIGHT_KEY = "tres-chat-height", FOLD_KEY = "tres-chat-folded";
+  const remember = (k, v) => { try { localStorage.setItem(k, String(v)); } catch (e) { /* ignore */ } };
+  const recall = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+  const maxHeight = () => Math.max(MIN_H, Math.round(chat.parentElement.getBoundingClientRect().height * 0.8));
+
+  function setHeight(h, save = true) {
+    const v = Math.round(Math.min(maxHeight(), Math.max(MIN_H, h)));
+    chat.style.height = `${v}px`;
+    if (save) remember(HEIGHT_KEY, v);
+    return v;
   }
-  tabs.addEventListener("click", ev => {
-    const b = ev.target.closest("button[data-tab]");
-    if (b) showTab(b.dataset.tab);
+
+  function setFolded(folded, save = true) {
+    chat.classList.toggle("collapsed", folded);
+    fold.setAttribute("aria-expanded", String(!folded));
+    fold.title = folded ? "Expand the chat" : "Collapse the chat";
+    if (save) remember(FOLD_KEY, folded ? "1" : "0");
+  }
+
+  /** Show the chat ready to type in (unfolded, scrolled to the end). */
+  function open() {
+    setFolded(false);
+    input.focus();
+    log.scrollTop = log.scrollHeight;
+  }
+
+  fold.addEventListener("click", () => setFolded(!chat.classList.contains("collapsed")));
+  grip.addEventListener("pointerdown", ev => {
+    ev.preventDefault();
+    grip.setPointerCapture(ev.pointerId);
+    const y0 = ev.clientY, h0 = chat.getBoundingClientRect().height;
+    const move = e => setHeight(h0 + (y0 - e.clientY), false);
+    const up = e => {
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", up);
+      remember(HEIGHT_KEY, Math.round(chat.getBoundingClientRect().height));
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", up);
+  });
+  grip.addEventListener("keydown", ev => {
+    const step = ev.shiftKey ? 80 : 20;
+    if (ev.key === "ArrowUp") { ev.preventDefault(); setHeight(chat.getBoundingClientRect().height + step); }
+    if (ev.key === "ArrowDown") { ev.preventDefault(); setHeight(chat.getBoundingClientRect().height - step); }
   });
 
   // ------------------------------------------------------------------------------------------ //
@@ -209,7 +245,10 @@ const chatUI = (() => {
   // ------------------------------------------------------------------------------------------ //
   const ui = {
     onEnabled(health) {
-      tabs.hidden = false;
+      chat.hidden = false;
+      const h = Number(recall(HEIGHT_KEY));
+      if (h) setHeight(h, false);
+      setFolded(recall(FOLD_KEY) === "1", false);
       if (!health.llm || !health.llm.configured) {
         notice.hidden = false;
         setChildren(notice, "The model API is not configured. Restart the helper with ",
@@ -283,7 +322,7 @@ const chatUI = (() => {
   // ------------------------------------------------------------------------------------------ //
   /** "Ask about this": open the chat with a question about the node, ready to send. */
   function ask(n) {
-    showTab("chat");
+    open();
     input.value = `Explain ${n.label} (\`${n.id}\`): what it does, when UNO reads it, and why.`;
     input.focus();
     input.setSelectionRange(input.value.length, input.value.length);
@@ -315,6 +354,6 @@ const chatUI = (() => {
   modelSel.addEventListener("change", () => tresAgent.setModel(modelSel.value));
 
   tresAgent.ui = ui;
-  return { showTab, renderMarkdown, renderHistory, toolSummary, ask, ui };
+  return { open, setFolded, setHeight, renderMarkdown, renderHistory, toolSummary, ask, ui };
 })();
 window.chatUI = chatUI;

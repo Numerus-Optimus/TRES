@@ -240,8 +240,8 @@ def run_file_open(chrome: str) -> Checks:
     m = re.search(r'id="subtitle"[^>]*>([^<]*)<', dom)
     c("subtitle filled", m and m.group(1).startswith("UNO "), m.group(1) if m else dom[:200])
     c("nodes drawn", dom.count('class="node ') > 100, dom.count('class="node '))
-    tabs = re.search(r'<nav[^>]*id="panel-tabs"[^>]*>', dom)
-    c("no agent tab without the helper", not tabs or "hidden" in tabs.group(0), tabs.group(0) if tabs else "")
+    dock = re.search(r'<section[^>]*id="chat"[^>]*>', dom)
+    c("no chat without the helper", dock and "hidden" in dock.group(0), dock.group(0) if dock else "no chat section")
     errs = [l for l in p.stderr.splitlines() if CONSOLE_ERROR.search(l)]
     c("no console errors", not errs, errs[:5])
     return c

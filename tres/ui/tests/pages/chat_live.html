@@ -67,7 +67,7 @@ T.main(async () => {
   T.check("helper: model API configured", A.llmConfigured && A.adapter && A.adapter.name === "openai-compat");
   const opts = [...d.querySelectorAll("#chat-model option")].map(o => o.value);
   T.check("model menu filled from /api/llm/models", opts.length === 3 && !d.getElementById("chat-model").hidden && opts.includes(A.model), opts);
-  w.chatUI.showTab("chat");
+  w.chatUI.open();
   await A.send("Show what FUNNEL depends on.");
   const h = A.history;
   const calls = h.filter(m => m.role === "assistant").flatMap(m => m.tool_calls || []).map(c => c.function.name);

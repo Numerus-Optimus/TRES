@@ -12,13 +12,20 @@ T.main(async () => {
   let { w, d } = T;
   const A = () => T.w.tresAgent, D = () => T.d;
   const count = sel => D().querySelectorAll(sel).length;
+  const near = (a, b, tol = 1) => Math.abs(a - b) <= tol;
   const waitIdle = async (ms = 15000) => { const end = Date.now() + ms; await T.sleep(20); while (A().busy && Date.now() < end) await T.sleep(20); return !A().busy; };
   const lastCall = fake => fake.calls[fake.calls.length - 1];
   const toolMsgs = msgs => msgs.filter(m => m.role === "tool");
 
   // ---- boot: served by the helper with a token, no model API configured ----------------------
   await T.sleep(300);
-  T.check("chat tab shown when the helper serves the page", !d.getElementById("panel-tabs").hidden);
+  T.check("chat shown when the helper serves the page", !d.getElementById("chat").hidden);
+  const box = id => d.getElementById(id).getBoundingClientRect();
+  T.check("chat docked under the graph, details beside them", box("chat").top >= box("graph").bottom - 1
+    && near(box("chat").left, box("graph").left) && near(box("chat").right, box("graph").right)
+    && box("side").left >= box("chat").right - 1 && !d.getElementById("panel").hidden, [box("chat"), box("graph"), box("side")]);
+  const lg = box("legend"), gr = box("graph");
+  T.check("legend in the top-right corner of the graph", near(lg.top, gr.top + 10, 2) && near(lg.right, gr.right - 10, 2), [lg, gr]);
   T.check("token dropped from the address bar", !w.location.search.includes("token"), w.location.search);
   T.check("no model API: the chat says how to set it", !d.getElementById("chat-notice").hidden
     && d.getElementById("chat-notice").textContent.includes("TRES_LLM_BASE_URL"));
@@ -40,8 +47,7 @@ T.main(async () => {
   ]);
   A().useAdapter(fake, "fake-model");
   T.check("adapter connected: send enabled", !d.getElementById("chat-send").disabled);
-  T.w.chatUI.showTab("chat");
-  T.check("chat tab: the panel is hidden", d.getElementById("panel").hidden && !d.getElementById("chat").hidden);
+  T.w.chatUI.open();
   T.click("hessian_model");                                 // a user action before the message
   d.getElementById("chat-input").value = "show me FUNNEL";
   d.getElementById("chat-form").requestSubmit();
