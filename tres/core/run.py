@@ -63,7 +63,7 @@ from .search_space import (all_configs, deferred_relation, effective_ingredients
                            ingredients, load_catalog, match_preset, short_label,
                            validate_config)
 from .uno_runner import DEFAULT_TIME_LIMIT, run_uno, uno_build_id, uno_version
-from .utils import REPO_ROOT, select_uno_bin
+from .utils import REPO_ROOT, project_path, select_uno_bin
 
 RESULTS_DIR = REPO_ROOT / "results"
 SOLVE_FIELDS = ["config_id", "problem", "category", "rewritten", "detail",
@@ -241,7 +241,7 @@ def run_configs(configs, problem_set, out_dir, *, time_limit: float = DEFAULT_TI
         "updated": now,
         "status": "running",
         "git": _git_state(),
-        "uno": {"binary": binary, "version": version, "build": build},
+        "uno": {"binary": project_path(binary), "version": version, "build": build},
         "problem_set": {"spec": source_of(problem_set), "name": problem_set_name(problem_set),
                         "n_problems": len(problems), "problems": problem_list},
         "time_limit": time_limit,
