@@ -5,8 +5,9 @@
     python -m tres.ui.tests.run --only layout,panel
     python -m tres.ui.tests.run --list
 
-Browser checks load ``tests/pages/<name>.html`` from an in-process test server, which also serves
-the generated graph page (``docs/``) on the same origin. Each page posts its results to
+Browser checks load ``tests/pages/<name>.html`` from an in-process test server: the local helper
+(``tres.ui.serve``) plus the test routes, so the graph page, its ``/api`` and the check pages share
+one origin. Each page gets the session token in its URL and posts its results to
 ``/_tests/report``. Chrome runs headless with a throwaway profile and every host name mapped to
 nothing, so no page can reach the internet. Without Chrome, the browser checks are skipped.
 No check calls a real model.
@@ -18,6 +19,7 @@ import importlib
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -25,45 +27,29 @@ import tempfile
 import threading
 import time
 import urllib.parse
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from tres.core.search_space import load_catalog
 from tres.core.utils import REPO_ROOT
+from tres.ui import serve
+from tres.ui.build_option_graph import uno_commit
 from tres.ui.tests.common import Checks, free_port
 
 PAGES = Path(__file__).with_name("pages")
-DOCS = REPO_ROOT / "docs"
-PAGE_FILE = DOCS / "uno_options_graph.html"
+PAGE_FILE = serve.PAGE
 
 # (name, kind): "py" = tres.ui.tests.check_<name>.run(ctx); "page" = pages/<name>.html; "file" = file:// open
-GROUPS = [("probe", "py"), ("static", "file"), ("layout", "page"), ("panel", "page"), ("commands", "page")]
+GROUPS = [("probe", "py"), ("serve", "py"), ("static", "file"), ("layout", "page"), ("panel", "page"),
+          ("commands", "page")]
 
 
 # --------------------------------------------------------------------------- #
-# Test server: docs/ at /, the check pages at /_tests/, results posted to /_tests/report
+# Test server: the helper, plus the check pages at /_tests/ and results at /_tests/report
 # --------------------------------------------------------------------------- #
-class StaticDocs(SimpleHTTPRequestHandler):
-    """docs/ as a static site, "/" being the graph page."""
-
-    def __init__(self, *args, **kw):
-        super().__init__(*args, directory=str(DOCS), **kw)
-
-    def log_message(self, *args):
-        pass
-
-    def do_GET(self):
-        if urllib.parse.urlsplit(self.path).path == "/":
-            self.path = "/" + PAGE_FILE.name
-        super().do_GET()
-
-
 def test_handler(base):
-    """The test routes on top of a page-serving handler class."""
+    """The test routes on top of the helper's handler."""
 
     class TestHandler(base):
-        def log_message(self, *args):
-            pass
-
         def _tests_route(self) -> bool:
             u = urllib.parse.urlsplit(self.path)
             if not u.path.startswith("/_tests/"):
@@ -106,14 +92,19 @@ def test_handler(base):
 
 
 class TestServer:
-    def __init__(self, handler_base=StaticDocs, **server_attrs):
+    """The helper on a free port, with the test routes. UNO from $TRES_UNO_SRC if set; the model
+    API is the given mock's base URL (or none)."""
+
+    def __init__(self, llm_base: str | None = None, llm_key: str | None = None):
         self.port = free_port()
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", self.port), test_handler(handler_base))
-        self.httpd.daemon_threads = True
+        self.token = secrets.token_urlsafe(16)
+        src = os.environ.get("TRES_UNO_SRC")
+        self.cfg = serve.Config(token=self.token, port=self.port, quiet=True,
+                                uno=serve.UnoRepo(src, uno_commit(load_catalog())) if src else serve.UnoRepo(None, None),
+                                llm=serve.ModelApi(llm_base, llm_key))
+        self.httpd = serve.make_server(self.cfg, test_handler(serve.Handler))
         self.httpd.reports = {}
         self.httpd.reported = threading.Event()
-        for k, v in server_attrs.items():
-            setattr(self.httpd, k, v)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
     def url(self, path: str) -> str:
@@ -157,7 +148,8 @@ def chrome_cmd(chrome: str, profile: str, *extra: str) -> list[str]:
 def run_page(chrome: str, server: TestServer, name: str, query: str = "", timeout: float = 90) -> Checks:
     c = Checks(name)
     with tempfile.TemporaryDirectory(prefix="tres-chrome-") as profile:
-        url = server.url(f"/_tests/{name}.html" + (f"?{query}" if query else ""))
+        q = urllib.parse.urlencode({"token": server.token}) + (f"&{query}" if query else "")
+        url = server.url(f"/_tests/{name}.html?{q}")
         proc = subprocess.Popen(chrome_cmd(chrome, profile, url), stdout=subprocess.DEVNULL,
                                 stderr=subprocess.PIPE, text=True, errors="replace")
         errs: list[str] = []

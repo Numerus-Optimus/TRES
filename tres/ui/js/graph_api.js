@@ -575,3 +575,10 @@ const tresGraph = (() => {
   };
 })();
 window.tresGraph = tresGraph;
+
+// The page's internals, for the checks (tres/ui/tests/pages): the page's security policy forbids
+// eval, so they read state through this object instead.
+window.tresPage = {
+  state, nodes, byId, eventLog, eventsSince, describeEvent, agentQueue, MOTION, agentPos, notes,
+  get current() { return current; },
+};

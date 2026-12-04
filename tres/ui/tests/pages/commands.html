@@ -9,7 +9,7 @@
 T.main(async () => {
   await T.load();
   const { w, d } = T;
-  const G = w.tresGraph, ev = s => w.eval(s);           // ev reads the page's own globals
+  const G = w.tresGraph, P = w.tresPage;                 // P: the page's internals
   const count = sel => d.querySelectorAll(sel).length;
   const throws = (fn, re) => { try { fn(); return false; } catch (e) { return e.name === "GraphError" && (!re || re.test(e.message)) ? e : false; } };
   const near = (a, b, tol = 1) => Math.abs(a - b) <= tol;
@@ -48,19 +48,19 @@ T.main(async () => {
   T.check("highlight only: hash mode", w.location.hash.includes("mode=only"));
   e = throws(() => G.highlight(["state:FUNNEL", "nope_option"]));
   T.check("highlight: unknown id rejected with suggestions", e && e.unknown[0].id === "nope_option" && e.suggestions.length, e && e.message);
-  T.check("highlight: at most 40 ids", throws(() => G.highlight(ev("nodes").slice(0, 41).map(n => n.id)), /at most 40/));
+  T.check("highlight: at most 40 ids", throws(() => G.highlight(P.nodes.slice(0, 41).map(n => n.id)), /at most 40/));
   T.check("highlight: bad mode", throws(() => G.highlight(["state:FR"], { mode: "all" })));
 
   // a user click replaces the highlight; the event log tells user and agent apart
-  const mark = ev("eventLog.seq");
+  const mark = P.eventLog.seq;
   T.click("linear_solver");
   T.click("linear_solver");
   T.check("user click clears the highlight", count("g.node.selected") === 0 && T.h2() === "linear_solver");
-  const since = ev(`eventsSince(${mark})`);
+  const since = P.eventsSince(mark);
   T.check("event log: user click, repeats collapsed", since.length === 1 && since[0].actor === "user" && since[0].type === "focus"
     && since[0].via === "click" && since[0].id === "linear_solver", since);
-  T.check("event log: agent actions logged as agent", ev("eventLog.items").filter(x => x.type === "highlight").every(x => x.actor === "agent"));
-  T.check("event log: describeEvent", ev("describeEvent")(since[0]) === "clicked linear_solver (linear_solver)", ev("describeEvent")(since[0]));
+  T.check("event log: agent actions logged as agent", P.eventLog.items.filter(x => x.type === "highlight").every(x => x.actor === "agent"));
+  T.check("event log: describeEvent", P.describeEvent(since[0]) === "clicked linear_solver (linear_solver)", P.describeEvent(since[0]));
 
   // ---- focus / clear / fit -----------------------------------------------------------------
   r = await G.focus("hessian_model");
@@ -93,9 +93,9 @@ T.main(async () => {
   T.toggle("show-matters");
   T.check("move: bad arguments", throws(() => G.move("funnel_kappa", {})) && throws(() => G.move("funnel_kappa", { dx: 5000 }))
     && throws(() => G.move("funnel_kappa", { next_to: "funnel_kappa" })));
-  const hidden = ev("nodes").find(n => n.type === "option" && n.primary && !ev("current").vis.has(n.id));
+  const hidden = P.nodes.find(n => n.type === "option" && n.primary && !P.current.vis.has(n.id));
   r = await G.move(hidden.id, { next_to: "hessian_model", side: "above" });
-  T.check("move shows a node hidden as unconnected", r.ok && ev("current").vis.has(hidden.id), hidden.id);
+  T.check("move shows a node hidden as unconnected", r.ok && P.current.vis.has(hidden.id), hidden.id);
   // double-click puts a node back in its own slot
   T.nodeEl("funnel_kappa").dispatchEvent(new w.MouseEvent("dblclick", { bubbles: true }));
   const fk2 = T.datum("funnel_kappa");
@@ -133,7 +133,7 @@ T.main(async () => {
   await G.annotate("state:FR", "note");
   await G.highlight(["state:FR"]);
   r = await G.reset();
-  const off = ev("nodes").filter(n => ev("current").vis.has(n.id) && (!near(n.x, n.tx) || !near(n.y, n.ty)));
+  const off = P.nodes.filter(n => P.current.vis.has(n.id) && (!near(n.x, n.tx) || !near(n.y, n.ty)));
   T.check("reset: positions, notes, highlight", r.ok && off.length === 0 && count("g.note") === 0 && !G.view().highlight
     && G.view().moved.length === 0, off.map(n => n.id).slice(0, 5));
 
@@ -150,14 +150,14 @@ T.main(async () => {
   const settled = await Promise.allSettled(q);
   T.check("queued agent commands are dropped", settled.every(s => s.status === "rejected" && s.reason.name === "Interrupted")
     && d.getElementById("narration").hidden, settled.map(s => s.status));
-  T.check("the agent is told once", ev("agentQueue.takeInterrupted()") === true && ev("agentQueue.takeInterrupted()") === false);
+  T.check("the agent is told once", P.agentQueue.takeInterrupted() === true && P.agentQueue.takeInterrupted() === false);
   await G.reset();
 
   // ---- #sel= links ---------------------------------------------------------------------------
   await G.highlight(["state:FUNNEL", "funnel_kappa"], { mode: "only" });
   const link = w.location.hash;
   await T.load(link);
-  T.check("#sel= restores the highlight on load", count("g.node.selected") === 2 && T.w.eval("state.highlight.mode") === "only", link);
+  T.check("#sel= restores the highlight on load", count("g.node.selected") === 2 && T.w.tresPage.state.highlight.mode === "only", link);
   T.check("no script errors", T.errors.length === 0, T.errors);
 });
 </script></body></html>

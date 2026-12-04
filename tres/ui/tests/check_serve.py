@@ -1,0 +1,220 @@
+"""Checks for tres/ui/serve.py: security, static files, UNO reads at the pinned commit, model
+forwarding (python -m tres.ui.tests.check_serve).
+
+The UNO part runs on a throwaway git repository made in a temp folder (two branches, the other
+one checked out), so it does not depend on anyone's clone. With TRES_UNO_SRC set, one more check
+reads the real clone (read-only): the FR solver state's citation at the catalogue's commit.
+The model part runs against the mock API: no real model is called.
+"""
+from __future__ import annotations
+
+import contextlib
+import http.client
+import io
+import json
+import os
+import subprocess
+import tempfile
+import threading
+from pathlib import Path
+
+from tres.core.search_space import load_catalog
+from tres.ui import serve
+from tres.ui.build_option_graph import uno_commit
+from tres.ui.tests.common import Checks, free_port, main_for
+from tres.ui.tests.mock_llm import MockLLM
+
+TOKEN = "tok-123"
+KEY = "lab-key-9e8d7c"
+
+
+def make_repo(root: Path) -> tuple[str, str]:
+    """A git repo: pinned commit (src/a.cpp 1000 lines, a binary), then branch "other" checked out."""
+    def git(*args):
+        return subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "commit.gpgsign=false", *args], check=True, capture_output=True, text=True).stdout
+    git("init", "-q", "-b", "main")
+    (root / "src").mkdir()
+    (root / "src" / "a.cpp").write_text("".join(f"int x{i} = {i}; // marker {i}\n" for i in range(1, 1001)))
+    (root / "src" / "b.txt").write_text("alpha\nbeta\n")
+    (root / "blob.bin").write_bytes(b"\x00\x01\x02binary")
+    git("add", ".")
+    git("commit", "-q", "-m", "pinned")
+    pinned = git("rev-parse", "HEAD").strip()
+    git("checkout", "-q", "-b", "other")
+    (root / "src" / "a.cpp").write_text("changed on another branch\n")
+    git("commit", "-q", "-am", "other")
+    return pinned, git("rev-parse", "HEAD").strip()
+
+
+class Client:
+    def __init__(self, port: int):
+        self.port = port
+
+    def __call__(self, method, path, token=TOKEN, host=None, origin=None, body=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        h = {"Host": host or f"127.0.0.1:{self.port}"}
+        if token is not None:
+            h["X-TRES-Token"] = token
+        if origin:
+            h["Origin"] = origin
+        if body is not None:
+            h["Content-Type"] = "application/json"
+            body = json.dumps(body).encode() if not isinstance(body, bytes) else body
+        c.request(method, path, body=body, headers=h)
+        r = c.getresponse()
+        raw = r.read()
+        c.close()
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = raw.decode("utf-8", "replace")
+        return r.status, data, dict(r.getheaders())
+
+
+def start(cfg: serve.Config):
+    httpd = serve.make_server(cfg)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
+def run(ctx) -> Checks:
+    c = Checks("serve")
+    with tempfile.TemporaryDirectory(prefix="tres-serve-") as tmp:
+        root = Path(tmp)
+        pinned, head = make_repo(root)
+        port = free_port()
+        llm = MockLLM(key=KEY)
+        llm.start()
+        cfg = serve.Config(token=TOKEN, port=port, uno=serve.UnoRepo(root, pinned[:10]),
+                           llm=serve.ModelApi(llm.base, KEY), quiet=True)
+        httpd = start(cfg)
+        get = Client(port)
+        try:
+            # --- security --------------------------------------------------------------------
+            c("no token: 401", get("GET", "/api/health", token=None)[0] == 401)
+            c("wrong token: 401", get("GET", "/api/health", token="nope")[0] == 401)
+            c("foreign Host (DNS rebinding): 403", get("GET", "/api/health", host="evil.example:80")[0] == 403)
+            c("foreign Host on static files too", get("GET", "/", host=f"evil.example:{port}")[0] == 403)
+            c("foreign Origin: 403", get("GET", "/api/health", origin="http://evil.example")[0] == 403)
+            c("own Origin accepted", get("GET", "/api/health", origin=f"http://localhost:{port}", host=f"localhost:{port}")[0] == 200)
+            st, h, _ = get("GET", "/api/health")
+            c("health", st == 200 and h["uno"]["ok"] and h["uno"]["commit"] == pinned[:8] and h["llm"]["configured"], h)
+            c("health never shows the key or base URL", KEY not in json.dumps(h) and llm.base not in json.dumps(h))
+            st, h, _ = get("GET", "/api/health?check_llm=1")
+            c("health checks the model API on request", h["llm"].get("reachable") is True and h["llm"].get("models") == 3, h)
+
+            # --- static ------------------------------------------------------------------------
+            st, body, hd = get("GET", "/", token=None)
+            c("page served at /", st == 200 and "UNO option dependencies" in body, st)
+            c("page has a CSP and no referrer", "connect-src 'self'" in hd.get("Content-Security-Policy", "")
+              and hd.get("Referrer-Policy") == "no-referrer", hd)
+            c("vendored D3 served", get("GET", "/vendor/d3.min.js", token=None)[0] == 200)
+            c("no path traversal", all(get("GET", p, token=None)[0] == 404 for p in
+                                       ["/../README.md", "/%2e%2e/README.md", "/vendor/../../README.md", "/..%2fREADME.md"]))
+            c("static is GET only", get("POST", "/", token=None, body={})[0] == 405)
+
+            # --- UNO at the pinned commit, though another branch is checked out --------------------
+            st, r, _ = get("GET", "/api/uno/ls")
+            c("ls root", st == 200 and {"name": "src", "type": "dir"} in r["entries"], r)
+            st, r, _ = get("GET", "/api/uno/ls?path=src")
+            c("ls dir", st == 200 and [e["name"] for e in r["entries"]] == ["src/a.cpp", "src/b.txt"], r)
+            st, r, _ = get("GET", "/api/uno/read?path=src/a.cpp&from=10&to=12")
+            c("read: pinned commit, numbered lines", st == 200 and r["text"].splitlines() ==
+              ["10: int x10 = 10; // marker 10", "11: int x11 = 11; // marker 11", "12: int x12 = 12; // marker 12"]
+              and r["total_lines"] == 1000, r)
+            st, r, _ = get("GET", "/api/uno/read?path=src/a.cpp")
+            c("read: at most 400 lines by default", st == 200 and r["from"] == 1 and r["to"] == 400, {k: r.get(k) for k in ("from", "to")})
+            st, r, _ = get("GET", "/api/uno/read?path=src/a.cpp&from=1&to=1000")
+            c("read: a longer range is cut to 400", st == 200 and r["to"] == 400 and "truncated" in r)
+            c("read: binary refused", get("GET", "/api/uno/read?path=blob.bin")[0] == 400)
+            c("read: directory refused", get("GET", "/api/uno/read?path=src")[0] == 400)
+            c("read: missing file 404", get("GET", "/api/uno/read?path=src/none.cpp")[0] == 404)
+            bad = ["../x", "/etc/passwd", "-x", ":(top)src", "src\\a.cpp", "src/../src/a.cpp", "~/x", "C:/x"]
+            res = {p: get("GET", "/api/uno/read?path=" + p.replace("\\", "%5C"))[0] for p in bad}
+            c("read: bad paths refused", all(v == 400 for v in res.values()), res)
+            st, r, _ = get("GET", "/api/uno/grep?pattern=marker%2099%24&path=src")
+            c("grep", st == 200 and r["matches"] == [{"path": "src/a.cpp", "line": 99, "text": "int x99 = 99; // marker 99"}], r)
+            st, r, _ = get("GET", "/api/uno/grep?pattern=marker")
+            c("grep: at most 200 matches", st == 200 and len(r["matches"]) == 200 and "truncated" in r)
+            c("grep: bad regex 400", get("GET", "/api/uno/grep?pattern=(")[0] == 400)
+            st, r, _ = get("GET", "/api/uno/grep?pattern=-n")
+            c("grep: a pattern starting with - is a pattern", st == 200 and r["matches"] == [], r)
+            c("grep: bad path refused", get("GET", "/api/uno/grep?pattern=x&path=../")[0] == 400)
+            c("unknown endpoint 404", get("GET", "/api/nope")[0] == 404)
+
+            # --- model API forwarding (mock) ------------------------------------------------------
+            st, r, _ = get("GET", "/api/llm/models")
+            c("models listed", st == 200 and r["models"] == sorted(["claude-test-1", "gpt-test-1", "gemini-test-1"]), r)
+            n0 = len(llm.requests)
+            st, body, hd = get("POST", "/api/llm/chat", body={"model": "gpt-test-1", "stream": True,
+                                                                "messages": [{"role": "user", "content": "hi"}]})
+            c("chat streamed through", st == 200 and "text/event-stream" in hd.get("Content-Type", "")
+              and "data: [DONE]" in body, (st, str(body)[:200]))
+            c("the key is added by the helper", llm.requests[n0]["auth"] == f"Bearer {KEY}", llm.requests[n0]["auth"])
+            c("the key never reaches the page", KEY not in str(body))
+            c("chat needs model and messages", get("POST", "/api/llm/chat", body={"model": "x"})[0] == 400)
+            c("chat body must be JSON", get("POST", "/api/llm/chat", body=b"not json")[0] == 400)
+            hc = http.client.HTTPConnection("127.0.0.1", port, timeout=30)   # announce a too-large body
+            hc.putrequest("POST", "/api/llm/chat", skip_host=True)
+            for k, v in {"Host": f"127.0.0.1:{port}", "X-TRES-Token": TOKEN,
+                         "Content-Length": str(serve.BODY_MAX + 1)}.items():
+                hc.putheader(k, v)
+            hc.endheaders()
+            c("chat body size limit", hc.getresponse().status == 413)
+            hc.close()
+            # an upstream error that echoes the key comes back scrubbed
+            bad_cfg = serve.Config(token=TOKEN, port=free_port(), uno=cfg.uno, llm=serve.ModelApi(llm.base, "wrong-key-77"), quiet=True)
+            bad_httpd = start(bad_cfg)
+            st, r, _ = Client(bad_cfg.port)("POST", "/api/llm/chat", body={"model": "m", "messages": []})
+            c("upstream error passed through, key scrubbed", st == 401 and "wrong-key-77" not in json.dumps(r) and "<key>" in json.dumps(r), r)
+            bad_httpd.shutdown()
+            bad_httpd.server_close()
+            # without a configured API
+            off = serve.Config(token=TOKEN, port=free_port(), uno=cfg.uno, llm=serve.ModelApi(None, None), quiet=True)
+            off_httpd = start(off)
+            st, r, _ = Client(off.port)("GET", "/api/llm/models")
+            c("no model API: 503 with how to set it", st == 503 and "TRES_LLM_BASE_URL" in r["error"], r)
+            off_httpd.shutdown()
+            off_httpd.server_close()
+
+            # --- a clone without the commit -------------------------------------------------------
+            missing = serve.UnoRepo(root, "0123456789abcdef")
+            c("missing commit reported", not missing.ok and "no commit" in missing.error, missing.error)
+            c("no clone given reported", "TRES_UNO_SRC" in serve.UnoRepo(None, "abc").error)
+
+            # --- the request log never shows the token or the key ---------------------------------
+            cfg.quiet = False
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                get("GET", f"/?token={TOKEN}", token=None)
+                get("GET", "/api/health")
+                get("POST", "/api/llm/chat", body={"model": "gpt-test-1", "messages": [{"role": "user", "content": "x"}]})
+            cfg.quiet = True
+            log = buf.getvalue()
+            c("log: no token, no key", log and TOKEN not in log and KEY not in log, log)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            llm.stop()
+
+    # --- the real clone, read-only (only if TRES_UNO_SRC is set) ------------------------------------
+    src = os.environ.get("TRES_UNO_SRC")
+    if src:
+        cat = load_catalog()
+        commit = uno_commit(cat)
+        ref = cat["solver_states"]["FR"]["ref"][0]                 # path:15-26
+        path, lines = ref.split(":")
+        a, b = (int(x) for x in lines.split("-"))
+        repo = serve.UnoRepo(src, commit)
+        if c("real clone has the catalogue's commit", repo.ok, repo.error):
+            got = repo.read(path, a, b)["text"].splitlines()
+            want = subprocess.run(["git", "-C", src, "show", f"{commit}:{path}"], capture_output=True,
+                                  text=True, check=True).stdout.splitlines()[a - 1:b]
+            c(f"real clone: {ref} reads as the catalogue cites", got == [f"{i}: {t}" for i, t in zip(range(a, b + 1), want)],
+              got[:3])
+    return c
+
+
+if __name__ == "__main__":
+    main_for(run)
