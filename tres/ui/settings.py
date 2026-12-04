@@ -1,0 +1,127 @@
+"""Where the graph agent's model API is, shared by the helper (serve.py) and the probe.
+
+The base URL of an OpenAI-compatible API ({base}/models, {base}/chat/completions) comes from
+``TRES_LLM_BASE_URL``, else from the local, untracked file ``tres/ui/settings.local.json``:
+
+    {"llm_base_url": "https://your-lab-host/…/v1", "llm_base_urls": ["…", "…"]}
+
+``uno_src`` (optional) is the UNO clone the agent reads; without it (and without
+``TRES_UNO_SRC``) a clone named ``Uno`` next to this checkout is used. ``llm_base_url`` is the one in use; ``llm_base_urls`` the ones offered when you set the API up in
+the page, which also saves the address you pick there. (``settings.local.example.json`` shows the
+format; .gitignore keeps the local file out of the repository, so a lab's address is never
+published.) The key, your ID for the API, comes from ``TRES_LLM_KEY`` or is typed into the page,
+which hands it to the helper's memory: it is never written to any file.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+LOCAL_FILE = Path(__file__).with_name("settings.local.json")
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CHAT_MODEL_EXCLUDE = ("embedding",)      # model ids with these words cannot chat: kept out of the menu
+MAX_SAVED = 10
+
+
+def local_settings() -> dict:
+    """The local settings file, or {} if there is none (a broken file is reported, then ignored)."""
+    try:
+        data = json.loads(LOCAL_FILE.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        print(f"warning: ignoring {LOCAL_FILE.name}: {e}", file=sys.stderr)
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def llm_base_url() -> str:
+    """TRES_LLM_BASE_URL, else llm_base_url from the local file, else "" (not configured)."""
+    base = os.environ.get("TRES_LLM_BASE_URL") or local_settings().get("llm_base_url") or ""
+    return str(base).strip().rstrip("/")
+
+
+def uno_src() -> str | None:
+    """The UNO clone the agent reads: TRES_UNO_SRC, else uno_src in the local file (a relative path
+    is taken from this checkout), else a git clone named Uno next to this checkout, else None."""
+    v = os.environ.get("TRES_UNO_SRC") or local_settings().get("uno_src")
+    if v:
+        p = Path(str(v)).expanduser()
+        return str(p if p.is_absolute() else (REPO_ROOT / p).resolve())
+    sibling = REPO_ROOT.parent / "Uno"
+    return str(sibling) if (sibling / ".git").exists() else None
+
+
+def llm_key() -> str:
+    return os.environ.get("TRES_LLM_KEY", "").strip()
+
+
+def _status(url: str, timeout: float) -> int:
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, method="GET"), timeout=timeout) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except (urllib.error.URLError, OSError):
+        return 0
+
+
+def resolve_base(base: str, timeout: float = 5) -> str:
+    """The base URL whose /models answers: a base given without its /v1 gets it added when only
+    {base}/v1/models exists. Unchanged if neither answers (off the VPN, say) or if empty."""
+    base = (base or "").rstrip("/")
+    if not base or base.endswith("/v1") or _status(f"{base}/models", timeout) != 404:
+        return base
+    return f"{base}/v1" if _status(f"{base}/v1/models", timeout) in (200, 401, 403) else base
+
+
+def check_base_url(url: str) -> str:
+    """A cleaned base URL, or ValueError saying what is wrong with it."""
+    url = (url or "").strip().rstrip("/")
+    u = urllib.parse.urlsplit(url)
+    if len(url) > 500 or any(ch.isspace() for ch in url):
+        raise ValueError("the address is too long or has spaces")
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise ValueError("give an http(s) address, e.g. https://host/path/v1")
+    if u.username or u.password or u.query or u.fragment:
+        raise ValueError("give the address alone: no user name, password, ?query or #fragment (the key is asked next)")
+    return url
+
+
+def saved_base_urls() -> list[str]:
+    """The addresses to offer: the one in use first, then the saved ones, without repeats."""
+    data = local_settings()
+    urls = [os.environ.get("TRES_LLM_BASE_URL"), data.get("llm_base_url"), *(data.get("llm_base_urls") or [])]
+    out = []
+    for u in urls:
+        if isinstance(u, str) and u.strip() and u.strip().rstrip("/") not in out:
+            out.append(u.strip().rstrip("/"))
+    return out[:MAX_SAVED]
+
+
+def save_base_url(url: str) -> None:
+    """Make url the address in use in the local file and keep it first among the saved ones."""
+    data = local_settings()
+    rest = [u for u in (data.get("llm_base_urls") or []) if isinstance(u, str) and u.rstrip("/") != url]
+    old = data.get("llm_base_url")
+    if isinstance(old, str) and old.rstrip("/") not in (url, *rest):
+        rest.insert(0, old.rstrip("/"))
+    data["llm_base_url"] = url
+    data["llm_base_urls"] = [url, *rest][:MAX_SAVED]
+    tmp = LOCAL_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, LOCAL_FILE)
+
+
+def reachable(base: str, timeout: float = 8) -> int:
+    """HTTP status of GET {base}/models without a key (0: no answer)."""
+    return _status(f"{base}/models", timeout)
+
+
+def is_chat_model(model_id: str) -> bool:
+    return not any(w in model_id.lower() for w in CHAT_MODEL_EXCLUDE)

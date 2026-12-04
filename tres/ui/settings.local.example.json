@@ -1,0 +1,4 @@
+{
+  "llm_base_url": "https://your-lab-host/path/v1",
+  "uno_src": "../Uno"
+}

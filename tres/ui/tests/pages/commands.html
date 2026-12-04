@@ -1,0 +1,190 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>graph command checks</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// window.tresGraph: every command's end state, errors with suggestions, agent-placed positions
+// across re-layouts, the event log (user vs agent), interruption by the user, #sel= links.
+
+T.main(async () => {
+  await T.load();
+  const { w, d } = T;
+  const G = w.tresGraph, P = w.tresPage;                 // P: the page's internals
+  const count = sel => d.querySelectorAll(sel).length;
+  const throws = (fn, re) => { try { fn(); return false; } catch (e) { return e.name === "GraphError" && (!re || re.test(e.message)) ? e : false; } };
+  const near = (a, b, tol = 1) => Math.abs(a - b) <= tol;
+  const n0 = T.nodes().length;                              // nodes drawn by a fresh page
+
+  // ---- read ----------------------------------------------------------------------------
+  const f = G.find("funnel");
+  T.check("find: name matches first", f.results.length > 3 && f.results.every(r => r.id.toLowerCase().includes("funnel")), f);
+  T.check("find: types filter", G.find("FR", { types: ["state"] }).results[0].id === "state:FR");
+  T.check("find: words in descriptions", G.find("radius successful").results.some(r => r.id === "TR_increase_factor"));
+  const hm = G.node("hessian_model");
+  T.check("node: option fields", hm.type === "option" && hm.read_when && Array.isArray(hm.values) && hm.visible === true, hm);
+  const fn = G.node("FUNNEL");
+  T.check("node: a unique label resolves (FUNNEL -> state:FUNNEL)", fn.id === "state:FUNNEL" && fn.definition.includes("FR")
+    && fn.depends_on.some(x => x.id === "state:FR") && fn.needed_by.length > 0, fn);
+  let e = throws(() => G.node("hesian_model"));
+  T.check("node: unknown id suggests the closest", e && e.suggestions[0] === "hessian_model", e && e.suggestions);
+  const nb = G.neighbours("state:FUNNEL", { direction: "up", depth: 2 });
+  T.check("neighbours up", nb.up.some(x => x.id === "state:FR") && nb.up.some(x => x.id === "globalization_strategy") && !nb.down, nb);
+  const p = G.path("feat:constrained", "funnel_kappa");
+  T.check("path: constrained → … → funnel_kappa", p.found && p.direction === "down" && p.nodes[0] === "feat:constrained"
+    && p.nodes.at(-1) === "funnel_kappa" && p.nodes.includes("state:FUNNEL"), p);
+  T.check("path: reversed", G.path("funnel_kappa", "feat:constrained").direction === "up");
+  T.check("view: defaults", G.view().layout === "tree-lr" && G.view().filters.states === true && G.view().focus === null);
+
+  // ---- highlight ---------------------------------------------------------------------------
+  let r = await G.highlight(["state:FUNNEL", "state:FR"]);
+  T.check("highlight: resolves ok", r.ok && !r.interrupted && r.lit > 2, r);
+  T.check("highlight: rings, fade, lit closure", count("g.node.selected") === 2 && count("g.node.lit") === r.lit
+    && d.getElementById("graph").classList.contains("has-focus") && count(".links .up") + count(".links .down") > 0);
+  T.check("highlight: panel lists them", (d.querySelector("#panel .highlighted h3") || {}).textContent === "Highlighted (2)");
+  const selHash = w.location.hash;
+  T.check("highlight: hash records it", /sel=state%3AFUNNEL%2Cstate%3AFR/.test(selHash), selHash);
+  r = await G.highlight(["globalization_strategy", "state:FUNNEL", "funnel_kappa"], { mode: "only", numbered: true });
+  T.check("highlight only: just them, numbered", count("g.node.lit") === 3 && count("g.node.selected") === 3 && count("g.badge") === 3
+    && count(".links .between") >= 2 && count(".links .up") === 0, [count("g.node.lit"), count(".links .between")]);
+  T.check("highlight only: hash mode", w.location.hash.includes("mode=only"));
+  e = throws(() => G.highlight(["state:FUNNEL", "nope_option"]));
+  T.check("highlight: unknown id rejected with suggestions", e && e.unknown[0].id === "nope_option" && e.suggestions.length, e && e.message);
+  T.check("highlight: at most 40 ids", throws(() => G.highlight(P.nodes.slice(0, 41).map(n => n.id)), /at most 40/));
+  T.check("highlight: bad mode", throws(() => G.highlight(["state:FR"], { mode: "all" })));
+
+  // a user click replaces the highlight; the event log tells user and agent apart
+  const mark = P.eventLog.seq;
+  T.click("linear_solver");
+  T.click("linear_solver");
+  T.check("user click clears the highlight", count("g.node.selected") === 0 && T.h2() === "linear_solver");
+  const since = P.eventsSince(mark);
+  T.check("event log: user click, repeats collapsed", since.length === 1 && since[0].actor === "user" && since[0].type === "focus"
+    && since[0].via === "click" && since[0].id === "linear_solver", since);
+  T.check("event log: agent actions logged as agent", P.eventLog.items.filter(x => x.type === "highlight").every(x => x.actor === "agent"));
+  T.check("event log: describeEvent", P.describeEvent(since[0]) === "clicked linear_solver (linear_solver)", P.describeEvent(since[0]));
+
+  // ---- focus / clear / fit -----------------------------------------------------------------
+  r = await G.focus("hessian_model");
+  T.check("focus: same as a click", r.ok && T.h2() === "hessian_model" && w.location.hash === "#focus=hessian_model" && count("g.node.focus") === 1, r);
+  r = await G.clear();
+  T.check("clear", r.ok && !d.getElementById("graph").classList.contains("has-focus") && w.location.hash === "");
+  r = await G.fit(["state:FUNNEL", "funnel_kappa"]);
+  const tf = w.d3.zoomTransform(d.getElementById("graph"));
+  T.check("fit: zooms in on the nodes", r.ok && tf.k > 1, tf.k);
+
+  // ---- arrange / move: kept across re-layouts until reset ------------------------------------
+  const group = ["state:FR", "state:FUNNEL", "funnel_kappa"];
+  r = await G.arrange(group, { as: "column", near: "feat:constrained" });
+  let ns = group.map(id => T.datum(id)), c0 = T.datum("feat:constrained");
+  T.check("arrange column: aligned beside near", r.ok && ns.every(n => near(n.x, ns[0].x)) && ns[0].x > c0.x
+    && near(ns[1].y - ns[0].y, 28) && near(ns[2].y - ns[1].y, 28), ns.map(n => [n.x, n.y]));
+  T.check("arrange: view lists the moved nodes", JSON.stringify(G.view().moved.sort()) === JSON.stringify([...group].sort()));
+  r = await G.arrange(["hessian_model", "inertia_correction_strategy", "globalization_mechanism"], { as: "row" });
+  ns = ["hessian_model", "inertia_correction_strategy", "globalization_mechanism"].map(id => T.datum(id));
+  T.check("arrange row: same y, left to right", ns.every(n => near(n.y, ns[0].y)) && ns[0].x < ns[1].x && ns[1].x < ns[2].x);
+  r = await G.arrange(["feat:constrained", "state:FR", "state:FUNNEL", "funnel_kappa"], { as: "tree" });
+  ns = ["feat:constrained", "state:FR", "state:FUNNEL", "funnel_kappa"].map(id => T.datum(id));
+  T.check("arrange tree: one column per step", ns[0].x < ns[1].x && ns[1].x < ns[2].x && ns[2].x < ns[3].x, ns.map(n => n.x));
+  r = await G.move("funnel_kappa", { next_to: "hessian_model", side: "below", gap: 40 });
+  const fk = T.datum("funnel_kappa"), hmN = T.datum("hessian_model");
+  T.check("move next_to below", r.ok && near(fk.x, hmN.x) && near(fk.y, hmN.y + 40), [fk.x, fk.y, hmN.x, hmN.y]);
+  const placed = { x: fk.x, y: fk.y };
+  T.toggle("show-matters");                                  // a user filter change re-runs the layout
+  T.check("a move survives a re-layout", near(T.datum("funnel_kappa").x, placed.x) && near(T.datum("funnel_kappa").y, placed.y));
+  T.toggle("show-matters");
+  T.check("move: bad arguments", throws(() => G.move("funnel_kappa", {})) && throws(() => G.move("funnel_kappa", { dx: 5000 }))
+    && throws(() => G.move("funnel_kappa", { next_to: "funnel_kappa" })));
+  const hidden = P.nodes.find(n => n.type === "option" && n.primary && !P.current.vis.has(n.id));
+  r = await G.move(hidden.id, { next_to: "hessian_model", side: "above" });
+  T.check("move shows a node hidden as unconnected", r.ok && P.current.vis.has(hidden.id), hidden.id);
+  // double-click puts a node back in its own slot
+  T.nodeEl("funnel_kappa").dispatchEvent(new w.MouseEvent("dblclick", { bubbles: true }));
+  const fk2 = T.datum("funnel_kappa");
+  T.check("double-click restores a node", near(fk2.x, fk2.tx) && near(fk2.y, fk2.ty) && !G.view().moved.includes("funnel_kappa"));
+
+  // ---- notes, narration ----------------------------------------------------------------------
+  r = await G.annotate("hessian_model", "UNO reads this in every configuration; it picks the Hessian model.");
+  T.check("annotate: a note follows the node", r.ok && count("g.note") === 1 && d.querySelector("g.note").textContent.includes("Hessian"));
+  r = await G.unannotate("hessian_model");
+  T.check("unannotate", r.ok && count("g.note") === 0);
+  T.check("annotate: empty text rejected", throws(() => G.annotate("hessian_model", "  ")));
+  r = await G.narrate("Step 1: <b>FR</b> holds for constrained problems.");
+  const nar = d.getElementById("narration");
+  T.check("narrate: caption as text", r.ok && !nar.hidden && nar.textContent.startsWith("Step 1: <b>FR</b>") && !nar.querySelector("b"));
+  await G.narrate("");
+  T.check("narrate: empty removes it", nar.hidden);
+
+  // ---- filters, layout ---------------------------------------------------------------------
+  r = await G.filter({ states: false });
+  T.check("filter: solver states off", r.ok && count("g.node.state") === 0 && !d.getElementById("show-states").checked);
+  r = await G.filter({ states: true, relations: ["invalid"] });
+  T.check("filter: one relation kind", count("g.node.state") === 16 && count("g.node.relation") > 0
+    && [...d.querySelectorAll("g.node.relation")].every(g => g.__data__.rkind === "invalid"), count("g.node.relation"));
+  await G.filter({ relations: false });
+  T.check("filter: unknown key and bad value rejected", throws(() => G.filter({ bogus: true }), /unknown filter/)
+    && throws(() => G.filter({ relations: ["nope"] })) && throws(() => G.filter({ states: "yes" })));
+  r = await G.setLayout("tree-td");
+  T.check("setLayout", r.ok && d.getElementById("graph").classList.contains("tree-td") && d.getElementById("layout-mode").value === "tree-td"
+    && w.location.hash === "#layout=tree-td");
+  T.check("setLayout: bad name", throws(() => G.setLayout("circle")));
+  await G.setLayout("tree-lr");
+
+  // ---- reset ---------------------------------------------------------------------------------
+  await G.arrange(group, { as: "row" });
+  await G.annotate("state:FR", "note");
+  await G.highlight(["state:FR"]);
+  r = await G.reset();
+  const off = P.nodes.filter(n => P.current.vis.has(n.id) && (!near(n.x, n.tx) || !near(n.y, n.ty)));
+  T.check("reset: positions, notes, highlight", r.ok && off.length === 0 && count("g.note") === 0 && !G.view().highlight
+    && G.view().moved.length === 0, off.map(n => n.id).slice(0, 5));
+
+  // ---- the user wins -------------------------------------------------------------------------
+  const p1 = G.arrange(group, { as: "row" });
+  await T.sleep(150);                                        // mid-animation
+  T.click("hessian_model");
+  r = await p1;
+  ns = group.map(id => T.datum(id));
+  T.check("a click mid-animation cuts it short, nodes land where they were going", r.interrupted === true
+    && ns.every(n => near(n.y, ns[0].y)), r);
+  const q = [G.highlight(["state:FR"]), G.narrate("later"), G.fit(["state:FR"])];
+  T.click("linear_solver");
+  const settled = await Promise.allSettled(q);
+  T.check("queued agent commands are dropped", settled.every(s => s.status === "rejected" && s.reason.name === "Interrupted")
+    && d.getElementById("narration").hidden, settled.map(s => s.status));
+  T.check("the agent is told once", P.agentQueue.takeInterrupted() === true && P.agentQueue.takeInterrupted() === false);
+  await G.reset();
+
+  // ---- Reset view: back to the starting view, whatever the user and the agent changed -------------------
+  T.toggle("show-states"); T.toggle("all-labels"); T.toggle("show-relations");
+  T.setLayout("tree-td");
+  T.click("hessian_model");
+  await G.arrange(["state:FR", "state:FUNNEL"], { as: "row" });
+  await G.annotate("hessian_model", "a note");
+  await G.narrate("a caption");
+  T.datum("linear_solver").x += 120;                     // as if the user had dragged it
+  const pending = G.arrange(["funnel_kappa", "hessian_model"], { as: "column" });
+  await T.sleep(60);
+  d.getElementById("reset-view").click();
+  const pr = await pending.then(x => x, e => e);
+  const st = P.state;
+  T.check("Reset view: default filters, layout and focus", st.focus === null && st.highlight === null && st.layout === "tree-lr"
+    && st.showStates && !st.allLabels && !st.showRelations && st.primaryOnly && st.hideUnconnected
+    && d.getElementById("show-states").checked && !d.getElementById("all-labels").checked
+    && d.getElementById("layout-mode").value === "tree-lr" && w.location.hash === "", { layout: st.layout, hash: w.location.hash });
+  const offSlot = P.nodes.filter(n => P.current.vis.has(n.id) && (!near(n.x, n.tx) || !near(n.y, n.ty)));
+  T.check("Reset view: every node back in its slot, no notes or caption", offSlot.length === 0 && count("g.note") === 0
+    && d.getElementById("narration").hidden && Object.values(P.agentPos).every(m => m.size === 0), offSlot.map(n => n.id).slice(0, 5));
+  T.check("Reset view: the agent's running animation stops", pr.interrupted === true || pr.name === "Interrupted", pr);
+  const lastUser = P.eventLog.items.filter(e => e.actor === "user").at(-1);
+  T.check("Reset view: logged for the agent's context", lastUser.type === "reset-view"
+    && P.describeEvent(lastUser).startsWith("reset the view"), lastUser);
+  T.check("Reset view: the same node count as a fresh page", T.nodes().length === n0, [T.nodes().length, n0]);
+
+  // ---- #sel= links ---------------------------------------------------------------------------
+  await G.highlight(["state:FUNNEL", "funnel_kappa"], { mode: "only" });
+  const link = w.location.hash;
+  await T.load(link);
+  T.check("#sel= restores the highlight on load", count("g.node.selected") === 2 && T.w.tresPage.state.highlight.mode === "only", link);
+  T.check("no script errors", T.errors.length === 0, T.errors);
+});
+</script></body></html>

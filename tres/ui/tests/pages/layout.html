@@ -1,0 +1,125 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>layout checks</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// The tree layouts: no node can move closer to the sources, no edge points backwards, each layer
+// runs by group then name, and a click on a node's shape or name lands on that node.
+const GROUP = { state: 0, feature: 1, ingredient: 2, discrete: 3, numeric: 4, relation: 5 };
+
+/** Slack: a node sits in the column right after its deepest dependency (features have column 0
+ *  to themselves); no edge the layout layers by points backwards. */
+function slack(axis) {
+  const ns = T.nodes().map(g => g.__data__);
+  const ls = [...T.d.querySelectorAll(".links .link")].map(p => p.__data__)
+    .filter(l => l.type !== "rel-out" && l.source.id !== l.target.id);
+  const vals = [...new Set(ns.map(n => Math.round(n[axis])))].sort((a, b) => a - b);
+  const col = n => vals.indexOf(Math.round(n[axis]));
+  const hasFeat = ns.some(n => n.type === "feature");
+  const movable = [], back = [];
+  for (const n of ns) {
+    const ps = ls.filter(l => l.target.id === n.id).map(l => l.source);
+    const lowest = Math.max(hasFeat && n.type !== "feature" ? 1 : 0, ...ps.map(p => col(p) + 1));
+    if (col(n) > lowest) movable.push(`${n.label} ${col(n)}->${lowest}`);
+  }
+  for (const l of ls) if (col(l.target) <= col(l.source)) back.push(`${l.source.label}->${l.target.label}`);
+  const col0 = [...new Set(ns.filter(n => col(n) === 0).map(n => n.type))];
+  return { movable, back, col0, hasFeat, n: ns.length };
+}
+
+/** Order: within each layer, by group then alphabetically. */
+function order(layerAxis, alongAxis) {
+  const cols = new Map();
+  for (const g of T.nodes()) {
+    const n = g.__data__, k = Math.round(n[layerAxis]);
+    if (!cols.has(k)) cols.set(k, []);
+    cols.get(k).push(n);
+  }
+  const bad = [];
+  for (const ns of cols.values()) {
+    ns.sort((a, b) => a[alongAxis] - b[alongAxis]);
+    const key = n => [GROUP[n.type === "option" ? n.cls : n.type], n.label];
+    for (let i = 1; i < ns.length; i++) {
+      const [ga, la] = key(ns[i - 1]), [gb, lb] = key(ns[i]);
+      if (ga > gb || (ga === gb && la.localeCompare(lb, "en") > 0)) bad.push(`${ns[i - 1].label} before ${ns[i].label}`);
+    }
+  }
+  return bad;
+}
+
+/** Hit test: points on each visible node's shape (centre, top, bottom) and on its shown name. */
+function hits() {
+  const { w, d } = T;
+  const wrong = [], labelMiss = [];
+  let checked = 0;
+  for (const g of T.nodes()) {
+    const n = g.__data__, shape = g.querySelector(".shape").getBoundingClientRect();
+    if (shape.width < 2 || shape.bottom < 0 || shape.top > w.innerHeight || shape.right < 0 || shape.left > w.innerWidth * 0.7) continue;
+    const cx = (shape.left + shape.right) / 2, cy = (shape.top + shape.bottom) / 2;
+    for (const [px, py, where] of [[cx, cy, "centre"], [cx, shape.top + 1, "top"], [cx, shape.bottom - 1, "bottom"]]) {
+      const hit = d.elementFromPoint(px, py), hg = hit && hit.closest("g.node");
+      if (!hit || !hit.closest("#graph")) continue;          // off screen or under the legend
+      checked++;
+      if (!hg || hg.__data__.id !== n.id) wrong.push(`${n.label} ${where} -> ${hg ? hg.__data__.label : hit.tagName}`);
+    }
+    const lab = g.querySelector(".label");
+    if (lab && w.getComputedStyle(lab).display !== "none") {
+      const b = lab.getBoundingClientRect();
+      if (b.width > 2 && b.left < w.innerWidth * 0.7) {
+        const hit = d.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2), hg = hit && hit.closest("g.node");
+        if (hit && hit.closest("#graph") && (!hg || hg.__data__.id !== n.id))
+          labelMiss.push(`${n.label} label -> ${hg ? hg.__data__.label : hit.tagName}`);
+      }
+    }
+  }
+  return { checked, wrong, labelMiss };
+}
+
+function slackChecks(view, axis) {
+  const s = slack(axis);
+  T.check(`${view}: no node can move closer to the sources`, s.movable.length === 0, s.movable.slice(0, 10));
+  T.check(`${view}: no backward edges`, s.back.length === 0, s.back.slice(0, 10));
+  if (s.hasFeat) T.check(`${view}: first layer is the features alone`, s.col0.length === 1 && s.col0[0] === "feature", s.col0);
+}
+
+T.main(async () => {
+  await T.load();
+  const { w } = T;
+  T.check("page drew nodes", T.nodes().length > 100, T.nodes().length);
+
+  slackChecks("default", "x");
+  T.check("default: layer order", order("x", "y").length === 0, order("x", "y").slice(0, 10));
+  T.toggle("show-matters"); slackChecks("no matters edges", "x"); T.toggle("show-matters");
+  T.toggle("show-states"); slackChecks("no solver states", "x"); T.toggle("show-states");
+  T.toggle("show-relations"); slackChecks("relations", "x");
+  T.check("relations: layer order", order("x", "y").length === 0, order("x", "y").slice(0, 10)); T.toggle("show-relations");
+  T.toggle("primary-only"); T.toggle("hide-unconnected"); slackChecks("everything", "x");
+  T.check("everything: layer order", order("x", "y").length === 0, order("x", "y").slice(0, 10));
+  T.toggle("primary-only"); T.toggle("hide-unconnected");
+  T.toggle("show-features"); slackChecks("no features", "x"); T.toggle("show-features");
+  T.click("feat:constrained"); T.toggle("neighbours-only"); slackChecks("neighbours of constrained", "x");
+  T.toggle("neighbours-only"); T.escape();
+
+  // hit areas, as drawn after "fit", zoomed 3x, and top-down
+  await T.sleep(500);
+  let h = hits();
+  T.check("fit: clicks land on the node", h.checked > 100 && h.wrong.length === 0, h);
+  T.check("fit: names are clickable", h.labelMiss.length === 0, h.labelMiss.slice(0, 8));
+  const svg = w.d3.select("#graph"), t0 = w.d3.zoomTransform(svg.node());
+  const box = svg.node().getBoundingClientRect(), k = 3, cx = box.width * 0.3, cy = box.height / 2;
+  T.d.querySelector("svg#graph > g").setAttribute("transform",
+    `translate(${cx - (cx - t0.x) * k},${cy - (cy - t0.y) * k}) scale(${t0.k * k})`);
+  await T.sleep(50);
+  h = hits();
+  T.check("zoom 3x: clicks land on the node", h.checked > 20 && h.wrong.length === 0, h);
+  T.check("zoom 3x: names are clickable", h.labelMiss.length === 0, h.labelMiss.slice(0, 8));
+
+  T.setLayout("tree-td");
+  await T.sleep(500);
+  slackChecks("top-down", "y");
+  T.check("top-down: layer order", order("y", "x").length === 0, order("y", "x").slice(0, 10));
+  h = hits();
+  T.check("top-down: clicks land on the node", h.checked > 50 && h.wrong.length === 0, h);
+  T.check("no script errors", T.errors.length === 0, T.errors);
+});
+</script></body></html>

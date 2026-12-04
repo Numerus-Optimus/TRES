@@ -15,6 +15,8 @@ The six ingredients and their values (`tres/core/uno_search_space.json`) give 1 
 
 Requires Python ≥ 3.9 (standard library only) and a UNO `uno_ampl` binary (default: UNO 2.9.3; override with `--uno-bin` or `$UNO_AMPL_BIN`).
 
+Run the commands from the repository root, or install TRES in editable mode (`pip install -e .`) to import `tres` from anywhere. It finds its data (`docs/`, `problems/`, the catalogue) from this checkout, so install it editable, not as a copy. Relative paths such as `--problems problems/sets/…` are still taken from the current directory.
+
 ```bash
 # Brute force: every combination over a problem set, then rank
 python -m tres.core.run --problems problems/sets/hs_model_all.json --all
@@ -53,6 +55,35 @@ The scripts that scrape the CUTE models and translate them from AMPL `.mod` to `
 ### Option graph
 
 [`docs/uno_options_graph.html`](docs/uno_options_graph.html) draws the catalogue as a clickable graph: which options UNO reads only when other options, solver states (what UNO builds internally, worked out from the options and the problem, e.g. `FUNNEL` = the funnel method is built) or problem features hold, plus the relations between options (presets, rewrites, invalid combinations, …). Click a node to see everything it depends on and everything that depends on it, with links to the UNO source lines behind each rule. By default it is laid out as a left-to-right tree: the problem features have the first column to themselves, the other sources (ingredients and other options nothing depends on) sit together in the second, and every other node one step past its deepest dependency. Within a column, nodes run from the top by group (solver states, ingredients, discrete options, numeric options), alphabetically within each group. A top-down tree and a force layout are in the Layout menu. Open the file in a browser; it needs no server or internet (D3 is in `docs/vendor/`). After rebuilding the catalogue, regenerate it with `python -m tres.ui.build_option_graph`.
+
+#### Chatting with the graph (optional)
+
+Served by a small local helper, the graph gets a **chat** docked along its bottom: an agent that explains options and drives the graph for you. Drag the chat's top edge to resize it, or fold it with ▾; the node details stay in the side panel. It can highlight nodes (as a click does, or just a chain, numbered step by step), lay a group out beside the node it explains, pin notes and captions, change filters and layouts, and undo all of it. It sees your clicks, so "why is this one here?" refers to what you are looking at. Clicking or changing the view while it animates stops it. It answers from the catalogue, and when asked about the code, from UNO's source at the commit the catalogue was built from, citing `path:line`.
+
+```bash
+python -m tres.ui.serve --open              # prints and opens http://127.0.0.1:8765/?token=…
+```
+
+The agent reads UNO's source from a full clone of UNO, at the commit the catalogue was built from; the clone's checked-out branch does not matter. By default the helper uses a clone named `Uno` next to this checkout (`../Uno`). Another location goes in `TRES_UNO_SRC`, `--uno PATH`, or `uno_src` in the local settings file below.
+
+The model API is any OpenAI-compatible API (e.g. your lab's). The first time you open the page, the chat asks for it in two steps:
+1. **The address.** Pick a saved address or enter a new one: the part before `/chat/completions`, with `/v1` added if missing. The helper checks that it answers, and saves it in `tres/ui/settings.local.json`, which git ignores, so a lab's address is never published.
+2. **Your key (ID).** The helper keeps it in memory until it stops, and you type it again after a restart. It is never saved in the page, a file or the chat. Choosing another address drops the key, so a key only goes where it was entered for.
+
+**API…** in the chat bar changes either later. You can also preset both: `TRES_LLM_BASE_URL` or `cp tres/ui/settings.local.example.json tres/ui/settings.local.json` for the address, and `read -rs TRES_LLM_KEY && export TRES_LLM_KEY` for the key. Then the chat skips the setup. The model menu lists the API's chat models.
+
+- **Runs on your machine only.** The helper (Python standard library) listens on 127.0.0.1 only.
+- **Protected by a session token.** Every request needs the token in the URL it prints, so other web pages in your browser cannot use it.
+- **Read-only, except one local file.** It reads UNO with git at one commit. The only thing it writes is the API address you pick, to the git-ignored `tres/ui/settings.local.json`.
+- **Your key stays in the helper.** The page hands it over once. The helper adds it to the requests it forwards, and never sends it back to the page, writes it to a file or logs it.
+- **What the model API receives:** your messages, a summary of your recent clicks, a compact index of the graph's nodes (about 6k tokens per request), and the results of the agent's tool calls (catalogue entries and excerpts of UNO's source, which is MIT-licensed).
+- **Without the model API:** the graph and the UNO tools still work. `--no-llm` turns the model API off. Without a UNO clone the agent cannot read the code, and says so.
+
+Each answer ends with its token count. **Export** saves a conversation as JSON. **Tour…** replays the graph actions of an exported conversation, one step at a time, as a walkthrough for someone else.
+
+To check what the API supports (model list; whether streaming and tool calls work per model family), run `python -m tres.ui.probe_lab_api`. It reads the address from `TRES_LLM_BASE_URL` or the local file and the key from `TRES_LLM_KEY`, and never prints the key.
+
+The page, helper and agent have their own checks, which call no real model: `python -m tres.ui.tests.run`. They need Google Chrome or Chromium for the browser part. With a UNO clone found as above, they also read the real source (read-only).
 
 ## References
 * [Vanaret & Leyffer. Implementing a unified solver for nonlinearly constrained optimization. MPC (2026)](https://link.springer.com/article/10.1007/s12532-026-00310-9)

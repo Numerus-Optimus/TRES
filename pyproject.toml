@@ -1,0 +1,21 @@
+# Packaging for an editable install (pip install -e .), so `tres` imports from any directory.
+# TRES finds its data (docs/, problems/, the catalogue) from its own location in this checkout,
+# so install it editable, not as a copy. It needs only the Python standard library.
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tres"
+version = "0.1.0"
+description = "Thorough Ranking of Every Strategy: benchmarks every UNO solver configuration and ranks them"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+dependencies = []
+
+[tool.setuptools.packages.find]
+include = ["tres*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.json", "*.html", "*.md", "*.js"]

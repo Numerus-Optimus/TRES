@@ -62,3 +62,13 @@ References/*.pdf
 # Problem-corpus pipeline: scraping (COCONUT/CUTE) and .mod -> .nl translation
 # scripts are kept locally only, like the corpora they produce.
 scripts/ignore/
+
+# Design plans for upcoming work (plans/*.md): kept locally only
+plans/
+
+# Packaging: what pip install -e . leaves behind
+*.egg-info/
+/build/
+
+# Local settings for the graph agent's helper (the model API's address): never published
+tres/ui/settings.local.json*

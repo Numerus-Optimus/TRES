@@ -3,8 +3,9 @@
 
 Reads only ``tres/core/uno_config_options.json`` (built by tres/core/build_option_catalog.py),
 so the catalogue stays the single source of truth, and fills the template
-``tres/ui/option_graph.html`` with the graph data. The page loads D3 from
-``docs/vendor/d3.min.js`` and needs no server. Run from the repo root:
+``tres/ui/option_graph.html`` with the graph data. Each ``<script src="js/…"></script>`` in the
+template is replaced by that file from ``tres/ui/js/``, so the page stays one file. It loads D3
+from ``docs/vendor/d3.min.js`` and needs no server. Run from the repo root:
 
     python -m tres.ui.build_option_graph
 
@@ -38,8 +39,12 @@ from tres.core.search_space import CATALOG_PATH, load_catalog
 from tres.core.utils import REPO_ROOT
 
 TEMPLATE = Path(__file__).with_name("option_graph.html")
+JS_DIR = Path(__file__).with_name("js")
+PROMPT = Path(__file__).with_name("agent_prompt.md")
 OUT = REPO_ROOT / "docs" / "uno_options_graph.html"
 PLACEHOLDER = "/*__GRAPH_DATA__*/null"
+PROMPT_PLACEHOLDER = "/*__AGENT_PROMPT__*/null"
+SCRIPT_TAG = re.compile(r'<script src="(js/[\w./-]+\.js)"></script>')
 UNO_GITHUB = "https://github.com/cvanaret/Uno"
 
 # Option kind -> colour class. A node-link graph puts any two nodes side by side, so node colour
@@ -112,11 +117,16 @@ def evidence(refs, uno_commit: str | None) -> list[dict]:
 # --------------------------------------------------------------------------- #
 # Graph
 # --------------------------------------------------------------------------- #
+def uno_commit(cat: dict) -> str | None:
+    """The UNO commit the catalogue was built from (``git describe`` of the probed source)."""
+    describe = (cat.get("source", {}).get("uno_source", {}) or {}).get("describe") or ""
+    return m.group(1) if (m := re.search(r"g([0-9a-f]{7,40})$", describe)) else None
+
+
 def build_graph(cat: dict) -> dict:
     opts, states, feats = cat["options"], cat["solver_states"], cat["problem_features"]
     primary = cat["uno_version"]
-    describe = (cat.get("source", {}).get("uno_source", {}) or {}).get("describe") or ""
-    commit = (m.group(1) if (m := re.search(r"g([0-9a-f]{7,40})$", describe)) else None)
+    commit = uno_commit(cat)
 
     nodes: dict[str, dict] = {}
     for name, o in opts.items():
@@ -241,6 +251,16 @@ def build_graph(cat: dict) -> dict:
     }
 
 
+def inline_scripts(template: str) -> str:
+    """Replace each <script src="js/…"></script> with the file's text (tres/ui/js/…)."""
+    def sub(m: re.Match) -> str:
+        text = (TEMPLATE.parent / m.group(1)).read_text()
+        if re.search(r"</script", text, re.I):
+            raise ValueError(f"{m.group(1)} contains '</script' and cannot be inlined")
+        return f"<script>\n// ---- tres/ui/{m.group(1)} ----\n{text}</script>"
+    return SCRIPT_TAG.sub(sub, template)
+
+
 def main() -> int:
     graph = build_graph(load_catalog())
     data = json.dumps(graph, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
@@ -248,7 +268,16 @@ def main() -> int:
     if template.count(PLACEHOLDER) != 1:
         print(f"error: {TEMPLATE.name} must contain {PLACEHOLDER!r} exactly once", file=sys.stderr)
         return 1
-    OUT.write_text(template.replace(PLACEHOLDER, data))
+    try:
+        page = inline_scripts(template)
+    except (OSError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    if page.count(PROMPT_PLACEHOLDER) != 1:
+        print(f"error: the inlined scripts must contain {PROMPT_PLACEHOLDER!r} exactly once", file=sys.stderr)
+        return 1
+    prompt = json.dumps(PROMPT.read_text(), ensure_ascii=False).replace("</", "<\\/")
+    OUT.write_text(page.replace(PLACEHOLDER, data, 1).replace(PROMPT_PLACEHOLDER, prompt, 1))
 
     count = defaultdict(int)
     for n in graph["nodes"]:

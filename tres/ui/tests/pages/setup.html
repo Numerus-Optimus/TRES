@@ -1,0 +1,104 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>model API setup checks</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// Setting the model API up from the page: the helper starts with none; the saved addresses come
+// from a throwaway settings file. Step 1 picks or enters an address (checked by the helper), step 2
+// takes the key. The runner started two mock APIs (no real model): ?mock= (wants the key ?key=,
+// given here without its /v1) and ?other= (open). The runner then checks what the mocks received
+// and that the key reached neither the page nor the settings file.
+
+const Q = new URLSearchParams(location.search);
+const MOCK_ROOT = Q.get("mock"), OTHER = Q.get("other"), KEY = Q.get("key");
+
+T.main(async () => {
+  await T.load();
+  const ready = async (cond, ms = 8000) => { const end = Date.now() + ms; while (!cond() && Date.now() < end) await T.sleep(30); return cond(); };
+  await ready(() => T.d.querySelector("#chat-setup h4"));
+  let { w, d } = T;
+  const box = () => d.getElementById("chat-setup");
+  const h4 = () => (box().querySelector("h4") || {}).textContent || "";
+  const err = () => (box().querySelector(".setup-error") || {}).textContent || "";
+  const radios = () => [...box().querySelectorAll('input[type="radio"]')];
+  const btn = text => [...box().querySelectorAll("button")].find(b => b.textContent === text);
+  const cont = () => btn("Continue").click();
+  const settled = () => ready(() => !/Checking|Connecting/.test(err()));
+
+  // ---- first open: the setup, unfolded, in place of the conversation --------------------------
+  T.check("first open: the chat asks for the model API", h4() === "Connect a model API" && !box().hidden
+    && !d.getElementById("chat").classList.contains("collapsed") && d.getElementById("chat-form").offsetParent === null, h4());
+  T.check("saved addresses offered, plus a new one", radios().length === 2 && radios()[0].value === "http://127.0.0.1:9/v1"
+    && radios()[0].checked, radios().map(r => r.value));
+
+  // ---- step 1: errors stay on step 1 ---------------------------------------------------------------
+  cont(); await settled();
+  T.check("an address with no model list is refused", h4() === "Connect a model API" && /no answer/.test(err()), err());
+  const url = box().querySelector(".setup-url");
+  url.value = "ftp://example.org/v1"; url.dispatchEvent(new w.Event("focus")); cont(); await settled();
+  T.check("a non-http address is refused", /http\(s\)/.test(err()), err());
+  url.value = MOCK_ROOT; url.dispatchEvent(new w.Event("focus")); cont(); await settled();
+  const host = new URL(MOCK_ROOT).host;
+  T.check("a good address moves on to the key (given without /v1)", h4() === `Your key for ${host}`, [h4(), err()]);
+  let cfg = await w.tresAgent.getApiConfig();
+  T.check("the helper completed it with /v1", cfg.base === MOCK_ROOT + "/v1" && !cfg.has_key, cfg);
+
+  // ---- step 2: the key -------------------------------------------------------------------------------
+  const key = box().querySelector(".setup-key");
+  T.check("the key field hides what is typed", key.type === "password" && d.activeElement === key);
+  btn("Connect").click(); await settled();
+  T.check("an empty key is refused", /Enter your key/.test(err()));
+  key.value = KEY;
+  btn("Connect").click();
+  await ready(() => box().hidden);
+  T.check("connected: the conversation is back", box().hidden && d.getElementById("chat-form").offsetParent !== null
+    && !d.getElementById("chat-send").disabled, err());
+  T.check("the page kept no copy of the key", key.value === "" && !d.documentElement.outerHTML.includes(KEY));
+  const opts = [...d.querySelectorAll("#chat-model option")].map(o => o.value);
+  T.check("model menu filled", opts.length === 3, opts);
+  await w.tresAgent.send("Show what FUNNEL depends on.");
+  T.check("a question goes through with the key", w.tresAgent.history.filter(m => m.role === "assistant").at(-1).content.startsWith("Done:")
+    && d.querySelectorAll("g.node.selected").length === 2);
+
+  // ---- API… again: keep the key for the same address ----------------------------------------------------
+  d.getElementById("chat-api").click();
+  await ready(() => !box().hidden && h4() === "Connect a model API");
+  T.check("API… reopens the setup, the address in use first and chosen", radios()[0].value === MOCK_ROOT + "/v1" && radios()[0].checked
+    && box().textContent.includes("(in use)") && btn("Cancel"));
+  cont(); await settled();
+  T.check("same address: the key can be kept", !!btn("Keep the current key"), h4());
+  btn("Keep the current key").click();
+  await ready(() => box().hidden);
+  T.check("kept: back to the conversation", box().hidden && (await w.tresAgent.getApiConfig()).has_key);
+
+  // ---- another address drops the key ----------------------------------------------------------------
+  d.getElementById("chat-api").click();
+  await ready(() => !box().hidden && h4() === "Connect a model API");
+  const u2 = box().querySelector(".setup-url");
+  u2.value = OTHER; u2.dispatchEvent(new w.Event("focus")); cont(); await settled();
+  cfg = await w.tresAgent.getApiConfig();
+  T.check("a new address drops the key", h4() === `Your key for ${new URL(OTHER).host}` && cfg.base === OTHER && !cfg.has_key
+    && !btn("Keep the current key"), cfg);
+  btn("Back").click();
+  await ready(() => h4() === "Connect a model API");
+  T.check("both addresses are now saved", radios().map(r => r.value).slice(0, 2).join() === [OTHER, MOCK_ROOT + "/v1"].join(),
+    radios().map(r => r.value));
+  radios()[1].checked = true; cont(); await settled();
+  box().querySelector(".setup-key").value = KEY;
+  btn("Connect").click();
+  await ready(() => box().hidden);
+  T.check("switched back with the key typed again", box().hidden && (await w.tresAgent.getApiConfig()).base === MOCK_ROOT + "/v1");
+
+  // ---- a reload: the helper still holds the key, so no prompt ------------------------------------------
+  await T.load();
+  await T.sleep(400);
+  ({ w, d } = T);
+  T.check("after a reload: no prompt, ready to chat", box().hidden && !d.getElementById("chat-send").disabled);
+  T.check("no script errors", T.errors.length === 0, T.errors);
+  T.results.push(["__snapshot__", true, JSON.stringify({
+    text: d.documentElement.outerHTML,
+    session: JSON.stringify(Object.fromEntries(Object.entries(w.sessionStorage))),
+    local: JSON.stringify(Object.fromEntries(Object.entries(w.localStorage))),
+  })]);
+});
+</script></body></html>
