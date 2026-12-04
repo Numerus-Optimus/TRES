@@ -62,3 +62,6 @@ References/*.pdf
 # Problem-corpus pipeline: scraping (COCONUT/CUTE) and .mod -> .nl translation
 # scripts are kept locally only, like the corpora they produce.
 scripts/ignore/
+
+# Design plans for upcoming work (plans/*.md): kept locally only
+plans/
