@@ -126,6 +126,10 @@ svg#graph:active { cursor: grabbing; }
 svg.tree-lr .node .label, svg.zoomed .node.option .label, svg.all-labels .node .label, .node.lit .label, .node:hover .label,
 .node:focus-visible .label { display: block; }
 .node:hover .shape, .node:focus-visible .shape { stroke: var(--ink-1); stroke-width: 2px; }
+/* names clickable where the tree layout reserves room for them, so they never cover another node */
+svg.tree-lr .node .label, svg.tree-td .node.feature .label, svg.tree-td .node.option.ingredient .label {
+  pointer-events: auto;
+}
 .node:focus { outline: none; }
 .node.pinned .shape { stroke-dasharray: 2 2; stroke: var(--ink-1); }
 
@@ -490,7 +494,14 @@ function layoutTree(visNodes, E) {
 }
 
 function drawShape(g, n) {
-  g.append("circle").attr("class", "hit").attr("r", Math.max(n.r + 6, 12));
+  // click / hover area: the shape plus a small margin, never into the next row of a tree layer
+  // (rows are at least 20 px apart, 24 px next to a solver state; see room() in layoutTree)
+  if (n.type === "state") {
+    g.append("rect").attr("class", "hit").attr("x", -n.w / 2 - 4).attr("y", -n.h / 2 - 3)
+      .attr("width", n.w + 8).attr("height", n.h + 6);
+  } else {
+    g.append("circle").attr("class", "hit").attr("r", n.cls === "ingredient" ? 14 : 10);
+  }
   if (n.type === "option") {
     g.append("circle").attr("class", "shape").attr("r", n.r);
   } else if (n.type === "state") {
@@ -564,6 +575,7 @@ function update({ layout = "settle", animate = true } = {}) {
   svg.classed("all-labels", state.allLabels);
   renderPanel();
   svg.classed("tree-lr", state.layout === "tree-lr");
+  svg.classed("tree-td", state.layout === "tree-td");
   if (state.layout !== "force") {
     sim.stop();
     if (layout !== "none") layoutTree(visNodes, current.E);
