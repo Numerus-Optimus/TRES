@@ -52,7 +52,7 @@ The scripts that scrape the CUTE models and translate them from AMPL `.mod` to `
 
 ### Option graph
 
-[`docs/uno_options_graph.html`](docs/uno_options_graph.html) draws the catalogue as a clickable graph: which options UNO reads only when other options, named conditions or problem features hold, plus the relations between options (presets, rewrites, invalid combinations, …). Click a node to see everything it depends on and everything that depends on it, with links to the UNO source lines behind each rule. Open the file in a browser; it needs no server or internet (D3 is in `docs/vendor/`). After rebuilding the catalogue, regenerate it with `python -m tres.ui.build_option_graph`.
+[`docs/uno_options_graph.html`](docs/uno_options_graph.html) draws the catalogue as a clickable graph: which options UNO reads only when other options, named conditions or problem features hold, plus the relations between options (presets, rewrites, invalid combinations, …). Click a node to see everything it depends on and everything that depends on it, with links to the UNO source lines behind each rule. By default it is laid out as a left-to-right tree: the sources (problem features, ingredients and other options nothing depends on) sit together in the first column, and every other node one step past its deepest dependency. A top-down tree and a force layout are in the Layout menu. Open the file in a browser; it needs no server or internet (D3 is in `docs/vendor/`). After rebuilding the catalogue, regenerate it with `python -m tres.ui.build_option_graph`.
 
 ## References
 * [Vanaret & Leyffer. Implementing a unified solver for nonlinearly constrained optimization. MPC (2026)](https://link.springer.com/article/10.1007/s12532-026-00310-9)

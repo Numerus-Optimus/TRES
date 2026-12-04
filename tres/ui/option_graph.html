@@ -68,6 +68,10 @@ header.bar { padding: 10px 14px; border-bottom: 1px solid var(--border); backgro
 .title .sub { color: var(--ink-2); }
 .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 8px; }
 .controls label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; }
+.controls select {
+  font: inherit; color: var(--ink-1); background: var(--surface-1);
+  border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px;
+}
 .controls input[type="search"] {
   width: 230px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px;
   background: var(--surface-1); color: var(--ink-1); font: inherit;
@@ -119,7 +123,7 @@ svg#graph:active { cursor: grabbing; }
 .node.condition .label { font-size: 10.5px; font-weight: 600; display: block; stroke-width: 0; }
 .node.feature .label, .node.option.ingredient .label { display: block; }
 .node.option.ingredient .label { font-weight: 600; }
-svg.zoomed .node.option .label, svg.all-labels .node .label, .node.lit .label, .node:hover .label,
+svg.tree-lr .node .label, svg.zoomed .node.option .label, svg.all-labels .node .label, .node.lit .label, .node:hover .label,
 .node:focus-visible .label { display: block; }
 .node:hover .shape, .node:focus-visible .shape { stroke: var(--ink-1); stroke-width: 2px; }
 .node:focus { outline: none; }
@@ -190,17 +194,24 @@ aside.panel { overflow: auto; border-left: 1px solid var(--border); background: 
     <div class="controls" role="toolbar" aria-label="Graph filters">
       <input id="search" type="search" list="names" placeholder="Find an option, condition…" aria-label="Find a node">
       <datalist id="names"></datalist>
-      <label><input type="checkbox" id="show-conditions" checked> Conditions as nodes</label>
-      <label><input type="checkbox" id="show-features" checked> Problem features</label>
-      <label><input type="checkbox" id="show-matters" checked> “Value matters” edges</label>
+      <label><input type="checkbox" id="show-conditions" checked> Conditions</label>
+      <label><input type="checkbox" id="show-features" checked> Features</label>
+      <label><input type="checkbox" id="show-matters" checked> “Matters” edges</label>
       <details class="menu" id="relations-menu">
         <summary>Relations</summary>
         <div class="menu-body" id="relation-kinds"></div>
       </details>
       <label><input type="checkbox" id="primary-only" checked> <span id="primary-label">Primary version only</span></label>
       <label><input type="checkbox" id="hide-unconnected" checked> Hide unconnected</label>
-      <label><input type="checkbox" id="neighbours-only"> Focus: neighbours only</label>
+      <label><input type="checkbox" id="neighbours-only"> Neighbours only</label>
       <label><input type="checkbox" id="all-labels"> All labels</label>
+      <label>Layout
+        <select id="layout-mode">
+          <option value="tree-lr">Tree, left → right</option>
+          <option value="tree-td">Tree, top → down</option>
+          <option value="force">Force</option>
+        </select>
+      </label>
       <button id="fit" type="button">Fit view</button>
     </div>
   </header>
@@ -252,10 +263,25 @@ for (const n of nodes) {
   const labelled = n.type === "feature" || n.cls === "ingredient";
   n.cr = labelled ? Math.max(n.r + 6, n.label.length * 3.2 + 6) : n.r + 6;
 }
+// label widths, measured once with the page font (the tree layout reserves room for them)
+const measure = document.createElement("canvas").getContext("2d");
+for (const n of nodes) {
+  measure.font = `${n.cls === "ingredient" ? "600 " : ""}11px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  n.lw = n.type === "condition" ? 0 : measure.measureText(n.label).width;
+}
+// first-column order of the tree before crossing reduction: problem features, then the ingredients
+const ROOT_ORDER = ["feat:constrained", "feat:has_bounds_or_inequalities", "feat:is_LP", "feat:has_hessian",
+  "constraint_relaxation_strategy", "inequality_handling_method", "hessian_model",
+  "inertia_correction_strategy", "globalization_mechanism", "globalization_strategy"];
+const ROOT_RANK = new Map(ROOT_ORDER.map((id, i) => [id, i]));
+const TYPE_RANK = { feature: 1, option: 2, condition: 3, relation: 4 };
+const LAYOUTS = ["tree-lr", "tree-td", "force"];
+const DEFAULT_LAYOUT = "tree-lr";
+
 const relKinds = [...new Set(nodes.filter(n => n.type === "relation").map(n => n.rkind))].sort();
 
 const state = {
-  focus: null,
+  focus: null, layout: DEFAULT_LAYOUT,
   showConditions: true, showFeatures: true, showMatters: true,
   showRelations: false, relKinds: new Set(relKinds.filter(k => !REL_DEFAULT_OFF.has(k))),
   primaryOnly: true, hideUnconnected: true, neighboursOnly: false, allLabels: false,
@@ -353,7 +379,7 @@ const sim = d3.forceSimulation()
   .on("tick", ticked)
   .stop();
 
-let linkSel = linkLayer.selectAll("line");
+let linkSel = linkLayer.selectAll("path");
 let nodeSel = nodeLayer.selectAll("g.node");
 let current = { vis: new Set(), E: [], up: new Set(), down: new Set() };
 
@@ -365,16 +391,124 @@ function boundary(n, ux, uy) {
   return n.r;
 }
 
+// extent of a node (with its label, which sits to its right) along the left-to-right axis
+const rightExtent = n => (n.type === "condition" ? n.w / 2 : n.r + 4 + n.lw);
+const leftExtent = n => (n.type === "condition" ? n.w / 2 : n.r);
+
+/** Edge geometry: a curve leaving after the source's label (left → right) or below the
+ *  source (top → down) when the target lies ahead; otherwise a straight shortened line. */
+function linkPath(l) {
+  const s = l.source, t = l.target;
+  if (state.layout === "tree-lr" && t.x - leftExtent(t) > s.x + rightExtent(s) + 4) {
+    const x1 = s.x + rightExtent(s) + 3, x2 = t.x - leftExtent(t) - 2, mx = (x1 + x2) / 2;
+    return `M${x1},${s.y}C${mx},${s.y} ${mx},${t.y} ${x2},${t.y}`;
+  }
+  if (state.layout === "tree-td" && t.y > s.y + 1) {
+    const y1 = s.y + boundary(s, 0, 1), y2 = t.y - boundary(t, 0, 1) - 2, my = (y1 + y2) / 2;
+    return `M${s.x},${y1}C${s.x},${my} ${t.x},${my} ${t.x},${y2}`;
+  }
+  const dx = t.x - s.x, dy = t.y - s.y, d = Math.hypot(dx, dy) || 1;
+  const ux = dx / d, uy = dy / d;
+  const a = boundary(s, ux, uy), b = boundary(t, ux, uy) + 2;
+  return `M${s.x + ux * a},${s.y + uy * a}L${t.x - ux * b},${t.y - uy * b}`;
+}
+
 function ticked() {
-  linkSel.each(function (l) {
-    const s = l.source, t = l.target;
-    const dx = t.x - s.x, dy = t.y - s.y, d = Math.hypot(dx, dy) || 1;
-    const ux = dx / d, uy = dy / d;
-    const a = boundary(s, ux, uy), b = boundary(t, ux, uy) + 2;
-    this.setAttribute("x1", s.x + ux * a); this.setAttribute("y1", s.y + uy * a);
-    this.setAttribute("x2", t.x - ux * b); this.setAttribute("y2", t.y - uy * b);
-  });
+  linkSel.attr("d", linkPath);
   nodeSel.attr("transform", d => `translate(${d.x},${d.y})`);
+}
+
+/** Layered tree layout of the visible subgraph. Sources (nothing points at them) form the first
+ *  layer, packed together; every other node sits one layer past its deepest dependency. Layers are
+ *  ordered by barycentre sweeps (fewer crossings) and each node is placed near its parents. */
+function layoutTree(visNodes, E) {
+  const lr = state.layout === "tree-lr";
+  const preds = new Map(visNodes.map(n => [n.id, []]));
+  const succs = new Map(visNodes.map(n => [n.id, []]));
+  for (const e of E) {
+    if (e.type === "rel-out") continue;          // a relation hangs after its inputs, not before its targets
+    preds.get(e.t).push(e.s);
+    succs.get(e.s).push(e.t);
+  }
+  const layer = new Map(), onStack = new Set();
+  const depth = id => {                          // longest path from a source; cycle-guarded
+    if (layer.has(id)) return layer.get(id);
+    onStack.add(id);
+    let d = 0;
+    for (const p of preds.get(id)) if (!onStack.has(p)) d = Math.max(d, depth(p) + 1);
+    onStack.delete(id);
+    layer.set(id, d);
+    return d;
+  };
+  visNodes.forEach(n => depth(n.id));
+  const nLayers = 1 + Math.max(0, ...layer.values());
+  const layers = Array.from({ length: nLayers }, () => []);
+  const rank = n => (ROOT_RANK.has(n.id) ? ROOT_RANK.get(n.id) : 100 + TYPE_RANK[n.type]);
+  for (const n of [...visNodes].sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label))) {
+    layers[layer.get(n.id)].push(n);
+  }
+
+  // room a node needs before / after its centre along the layer. Left → right, labels sit beside
+  // the node so rows can be tight; top → down, an always-shown label extends to the right.
+  const room = n => {
+    if (lr) { const h = n.type === "condition" ? 14 : n.cls === "ingredient" ? 15 : 10; return [h, h]; }
+    if (n.type === "condition") return [n.w / 2 + 7, n.w / 2 + 7];
+    if (n.type === "feature" || n.cls === "ingredient") return [n.r + 6, n.r + 4 + n.lw + 12];
+    return [n.r + 7, n.r + 7];
+  };
+  const pos = new Map();
+  const place = (L, want) => {                   // in order, as near `want` as the spacing allows
+    const ns = layers[L];
+    if (!ns.length) return;
+    if (!want) { let c = 0; want = ns.map(n => { const [lo, hi] = room(n); const w = c + lo; c += lo + hi; return w; }); }
+    const at = [];
+    let edge = -Infinity;
+    ns.forEach((n, i) => { const [lo, hi] = room(n); at[i] = Math.max(want[i], edge + lo); edge = at[i] + hi; });
+    const shift = L === 0 ? -(at[0] + at[at.length - 1]) / 2 : d3.mean(ns, (n, i) => want[i] - at[i]);
+    ns.forEach((n, i) => pos.set(n.id, at[i] + shift));
+  };
+  const bary = (n, nbrs) => {
+    const xs = nbrs.get(n.id).filter(m => pos.has(m)).map(m => pos.get(m));
+    return xs.length ? d3.mean(xs) : pos.get(n.id);
+  };
+  for (let L = 0; L < nLayers; L++) place(L, null);
+  for (let sweep = 0; sweep < 4; sweep++) {
+    for (let L = 1; L < nLayers; L++) {
+      const key = new Map(layers[L].map(n => [n.id, bary(n, preds)]));
+      layers[L].sort((a, b) => key.get(a.id) - key.get(b.id));
+      place(L, null);
+    }
+    for (let L = nLayers - 2; L >= 0; L--) {
+      const key = new Map(layers[L].map(n => [n.id, bary(n, succs)]));
+      layers[L].sort((a, b) => key.get(a.id) - key.get(b.id));
+      place(L, null);
+    }
+  }
+  place(0, null);                                 // sources: one compact block
+  for (let L = 1; L < nLayers; L++) {             // the rest: under / beside their parents
+    const key = new Map(layers[L].map(n => [n.id, bary(n, preds)]));
+    layers[L].sort((a, b) => key.get(a.id) - key.get(b.id));
+    place(L, layers[L].map(n => key.get(n.id)));
+  }
+
+  const along = [];                               // position of each layer on the layer axis
+  if (lr) {
+    let x = 0;
+    for (let L = 0; L < nLayers; L++) {
+      if (L > 0) x += d3.max(layers[L], leftExtent) || 0;
+      along[L] = x;
+      x += (d3.max(layers[L], rightExtent) || 0) + 90;
+    }
+  } else {
+    for (let L = 0; L < nLayers; L++) along[L] = L * 120;
+  }
+  for (const n of visNodes) {
+    const a = along[layer.get(n.id)], b = pos.get(n.id);
+    if (lr) { n.x = a; n.y = b; } else { n.x = b; n.y = a; }
+    n.tx = n.x; n.ty = n.y;
+    n.fx = n.fy = null;
+  }
+  nodeSel.classed("pinned", false);
 }
 
 function drawShape(g, n) {
@@ -397,13 +531,13 @@ function drawShape(g, n) {
 
 /** Re-join the visible subgraph. layout: "settle" (new subset: settle, then fit),
  *  "nudge" (same subset: brief reheat) or "none" (same subset: just restyle). */
-function update({ layout = "settle" } = {}) {
+function update({ layout = "settle", animate = true } = {}) {
   current = compute();
   const visNodes = nodes.filter(n => current.vis.has(n.id));
   const links = current.E.map(e => ({ e, key: e.key, type: e.type, source: byId.get(e.s), target: byId.get(e.t) }));
 
-  linkSel = linkLayer.selectAll("line").data(links, l => l.key)
-    .join("line")
+  linkSel = linkLayer.selectAll("path").data(links, l => l.key)
+    .join("path")
     .attr("class", l => {
       const e = l.e;
       const cls = ["link", e.type === "rel-in" || e.type === "rel-out" ? "rel" : e.type];
@@ -420,7 +554,11 @@ function update({ layout = "settle" } = {}) {
         .attr("transform", d => `translate(${d.x},${d.y})`);
       g.each(function (d) { drawShape(d3.select(this), d); });
       g.on("click", (ev, d) => { ev.stopPropagation(); setFocus(d.id); })
-        .on("dblclick", (ev, d) => { ev.stopPropagation(); d.fx = d.fy = null; d3.select(ev.currentTarget).classed("pinned", false); sim.alpha(0.3).restart(); })
+        .on("dblclick", (ev, d) => {
+          ev.stopPropagation();
+          if (state.layout !== "force") { d.x = d.tx; d.y = d.ty; ticked(); return; }   // back to its tree slot
+          d.fx = d.fy = null; d3.select(ev.currentTarget).classed("pinned", false); sim.alpha(0.3).restart();
+        })
         .on("pointerenter", (ev, d) => showTooltip(d, ev))
         .on("pointermove", (ev, d) => showTooltip(d, ev))
         .on("pointerleave", hideTooltip)
@@ -430,11 +568,12 @@ function update({ layout = "settle" } = {}) {
         .call(d3.drag()
           .on("start", (ev, d) => { d.moved = false; })
           .on("drag", (ev, d) => {
+            if (state.layout !== "force") { d.moved = true; d.x = ev.x; d.y = ev.y; ticked(); return; }
             if (!d.moved) { d.moved = true; sim.alphaTarget(0.2).restart(); }
             d.fx = ev.x; d.fy = ev.y;
           })
           .on("end", function (ev, d) {
-            if (!d.moved) return;
+            if (!d.moved || state.layout !== "force") return;
             sim.alphaTarget(0);
             d3.select(this).classed("pinned", true);
           }));
@@ -446,11 +585,17 @@ function update({ layout = "settle" } = {}) {
   applyFocusClasses();
   svg.classed("all-labels", state.allLabels);
   renderPanel();
-  if (layout === "settle") {
+  svg.classed("tree-lr", state.layout === "tree-lr");
+  if (state.layout !== "force") {
+    sim.stop();
+    if (layout !== "none") layoutTree(visNodes, current.E);
+    ticked();
+    if (layout === "settle") state.focus ? fitFocus(animate) : fit(animate);
+  } else if (layout === "settle") {
     sim.alpha(0.9);
     for (let i = 0; i < 250; i++) sim.tick();
     ticked();
-    state.focus ? fitFocus() : fit(true);
+    state.focus ? fitFocus(animate) : fit(animate);
     sim.alpha(0.05).restart();
   } else if (layout === "nudge") {
     sim.alpha(0.3).restart();
@@ -492,9 +637,9 @@ function fit(animate, only) {
 }
 
 /** Zoom to the focused node and everything lit with it (upstream + downstream). */
-function fitFocus() {
+function fitFocus(animate = true) {
   if (!state.focus) return;
-  fit(true, new Set([state.focus, ...current.up, ...current.down]));
+  fit(animate, new Set([state.focus, ...current.up, ...current.down]));
 }
 
 // --------------------------------------------------------------------------- //
@@ -572,7 +717,8 @@ function renderPanel() {
     el("h2", null, "UNO option dependencies"),
     el("p", null, "Click a node to see what it depends on and what depends on it. ",
       "Arrows point from a dependency to the option UNO reads only when that dependency holds. ",
-      "Drag to pin a node, double-click to release it, Esc to clear the focus."),
+      "Drag a node to move it (double-click puts it back); Esc clears the focus. ",
+      "The layout menu switches between a left-to-right tree, a top-down tree and a force layout."),
     el("p", { class: "muted" }, `${vis.length} nodes shown: `,
       [...counts].map(([t, c]) => `${c} ${t}${c === 1 ? "" : "s"}`).join(", "),
       `; ${current.E.length} edges.`),
@@ -590,7 +736,7 @@ function neighbourList(id, dir) {
   const items = current.E.filter(e => (dir === "in" ? e.t === id : e.s === id))
     .map(e => {
       const id = dir === "in" ? e.s : e.t;
-      const text = e.text === byId.get(id).label ? "" : e.text;
+      const text = e.text === byId.get(e.s).label || e.text === byId.get(e.t).label ? "" : e.text;
       return { id, text: [e.type === "matters" ? "matters" : null, text].filter(Boolean).join(": ") };
     })
     .sort((a, b) => byId.get(a.id).label.localeCompare(byId.get(b.id).label));
@@ -646,6 +792,17 @@ function renderDetail(n) {
 // --------------------------------------------------------------------------- //
 // Focus, controls, hash
 // --------------------------------------------------------------------------- //
+/** Keep the URL hash in step: #focus=<id>&layout=<mode> (both optional). */
+function writeHash() {
+  const p = new URLSearchParams();
+  if (state.focus) p.set("focus", state.focus);
+  if (state.layout !== DEFAULT_LAYOUT) p.set("layout", state.layout);
+  const h = p.toString();
+  try {
+    history.replaceState(null, "", h ? `#${h}` : location.pathname + location.search);
+  } catch (err) { /* some browsers refuse history changes on file:// pages */ }
+}
+
 /** Focus a node, first switching on whatever filter would hide it. */
 function setFocus(id, { center = false } = {}) {
   if (id) {
@@ -659,9 +816,7 @@ function setFocus(id, { center = false } = {}) {
   }
   const changedSubset = state.neighboursOnly || (id && !current.vis.has(id));
   state.focus = id;
-  try {
-    history.replaceState(null, "", id ? `#focus=${encodeURIComponent(id)}` : location.pathname + location.search);
-  } catch (err) { /* some browsers refuse history changes on file:// pages */ }
+  writeHash();
   update({ layout: changedSubset ? "settle" : "none" });
   if (id && center) fitFocus();
 }
@@ -699,6 +854,13 @@ function syncControls() {
   for (const box of kindsBox.querySelectorAll("input[data-kind]")) box.checked = state.relKinds.has(box.dataset.kind);
 }
 
+const layoutSelect = document.getElementById("layout-mode");
+layoutSelect.addEventListener("change", ev => {
+  state.layout = ev.target.value;
+  for (const n of nodes) n.fx = n.fy = null;
+  writeHash();
+  update();
+});
 document.getElementById("fit").addEventListener("click", () => fit(true));
 document.addEventListener("keydown", ev => {
   if (ev.key === "Escape" && state.focus && document.activeElement !== search) setFocus(null);
@@ -736,16 +898,22 @@ syncControls();
 
 const hash = new URLSearchParams(location.hash.slice(1));
 const initial = hash.get("focus") ? (byId.get(hash.get("focus")) || findNode(hash.get("focus"))) : null;
+if (LAYOUTS.includes(hash.get("layout"))) state.layout = hash.get("layout");
+layoutSelect.value = state.layout;
 if (initial) {
   if (initial.type === "relation") { state.showRelations = true; state.relKinds.add(initial.rkind); }
   if (initial.type === "option" && !initial.primary) state.primaryOnly = false;
   syncControls();
 }
-update({ layout: "none" });                          // join nodes + links into the simulation
-sim.alpha(1);
-for (let i = 0; i < 400; i++) sim.tick();            // settle before the first paint
-ticked();
-fit(false);
+if (state.layout === "force") {
+  update({ layout: "none" });                        // join nodes + links into the simulation
+  sim.alpha(1);
+  for (let i = 0; i < 400; i++) sim.tick();          // settle before the first paint
+  ticked();
+  fit(false);
+} else {
+  update({ layout: "settle", animate: false });
+}
 if (initial) setFocus(initial.id, { center: true });
 </script>
 </body>
