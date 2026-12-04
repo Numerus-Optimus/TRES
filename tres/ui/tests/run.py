@@ -10,6 +10,8 @@ Browser checks load ``tests/pages/<name>.html`` from an in-process test server: 
 one origin. Each page gets the session token in its URL and posts its results to
 ``/_tests/report``. Chrome runs headless with a throwaway profile and every host name mapped to
 nothing, so no page can reach the internet. Without Chrome, the browser checks are skipped.
+The UNO clone is found as the helper finds it (TRES_UNO_SRC, the local settings file, or ../Uno);
+without one, the checks of reading UNO's source are replaced by the "no clone" ones.
 No check calls a real model.
 """
 from __future__ import annotations
@@ -103,6 +105,7 @@ class TestServer:
     ``local`` in it), so no check reads or writes the real tres/ui/settings.local.json."""
 
     def __init__(self, llm_base: str | None = None, llm_key: str | None = None, local: dict | None = None):
+        src = settings.uno_src()                     # read before the settings file is swapped
         self._real_local = settings.LOCAL_FILE
         self._tmp = tempfile.mkdtemp(prefix="tres-settings-")
         settings.LOCAL_FILE = Path(self._tmp) / "settings.local.json"
@@ -110,7 +113,6 @@ class TestServer:
             settings.LOCAL_FILE.write_text(json.dumps(local))
         self.port = free_port()
         self.token = secrets.token_urlsafe(16)
-        src = os.environ.get("TRES_UNO_SRC")
         self.cfg = serve.Config(token=self.token, port=self.port, quiet=True,
                                 uno=serve.UnoRepo(src, uno_commit(load_catalog())) if src else serve.UnoRepo(None, None),
                                 llm=serve.ModelApi(llm_base, llm_key), key_from_env=bool(llm_key))

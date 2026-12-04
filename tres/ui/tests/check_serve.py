@@ -3,7 +3,8 @@ forwarding (python -m tres.ui.tests.check_serve).
 
 The UNO part runs on a throwaway git repository made in a temp folder (two branches, the other
 one checked out), so it does not depend on anyone's clone. With TRES_UNO_SRC set, one more check
-reads the real clone (read-only): the FR solver state's citation at the catalogue's commit.
+reads the real clone (read-only): the FR solver state's citation at the catalogue's commit. The
+clone is found as the helper finds it (TRES_UNO_SRC, the local settings file, or ../Uno).
 The model part runs against the mock API: no real model is called.
 """
 from __future__ import annotations
@@ -255,6 +256,12 @@ def _settings_checks(c: Checks) -> None:
             c("no env, no local file: not configured", settings.llm_base_url() == "")
             settings.LOCAL_FILE.write_text(json.dumps({"llm_base_url": "https://lab.example/api/v1/"}))
             c("base URL from the local file", settings.llm_base_url() == "https://lab.example/api/v1")
+            settings.LOCAL_FILE.write_text(json.dumps({"llm_base_url": "https://lab.example/api/v1/", "uno_src": "../SomeUno"}))
+            saved_uno = os.environ.pop("TRES_UNO_SRC", None)
+            c("uno_src from the local file, relative to the checkout",
+              settings.uno_src() == str((settings.REPO_ROOT / "../SomeUno").resolve()))
+            if saved_uno is not None:
+                os.environ["TRES_UNO_SRC"] = saved_uno
             os.environ["TRES_LLM_BASE_URL"] = "https://other.example/v1"
             c("TRES_LLM_BASE_URL wins over the file", settings.llm_base_url() == "https://other.example/v1")
             del os.environ["TRES_LLM_BASE_URL"]
@@ -282,8 +289,8 @@ def _settings_checks(c: Checks) -> None:
     finally:
         open_mock.stop()
 
-    # --- the real clone, read-only (only if TRES_UNO_SRC is set) ------------------------------------
-    src = os.environ.get("TRES_UNO_SRC")
+    # --- the real clone, read-only (if there is one) --------------------------------------------------
+    src = settings.uno_src()
     if src:
         cat = load_catalog()
         commit = uno_commit(cat)

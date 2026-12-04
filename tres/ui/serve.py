@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Local helper for the option graph's agent (plans/graph_agent.md).
 
-    export TRES_UNO_SRC=/path/to/Uno          # a full clone of UNO (or pass --uno)
+    export TRES_UNO_SRC=/path/to/Uno          # a full clone of UNO (default: ../Uno next to this checkout)
     export TRES_LLM_KEY=…                     # your ID for the model API: kept here, never sent to the page
     python -m tres.ui.serve [--port 8765] [--open]
 
@@ -94,7 +94,8 @@ class UnoRepo:
         self.sha: str | None = None
         self.error: str | None = None
         if not self.path:
-            self.error = "no UNO clone given: start the helper with --uno PATH or set TRES_UNO_SRC"
+            self.error = ("no UNO clone found: put one at ../Uno next to this checkout, or start the helper "
+                          "with --uno PATH or TRES_UNO_SRC")
         elif not self.path.is_dir():
             self.error = f"UNO clone not found at {self.path}"
         elif not commit:
@@ -481,7 +482,8 @@ def make_server(cfg: Config, handler=Handler) -> ThreadingHTTPServer:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Serve the option graph with its agent's helper (127.0.0.1 only).")
-    ap.add_argument("--uno", default=os.environ.get("TRES_UNO_SRC"), help="a full clone of UNO (default: $TRES_UNO_SRC)")
+    ap.add_argument("--uno", help="a full clone of UNO (default: $TRES_UNO_SRC, uno_src in tres/ui/settings.local.json, "
+                                  "or a clone named Uno next to this checkout)")
     ap.add_argument("--commit", help="UNO commit to read (default: the one the catalogue was built from)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-llm", action="store_true", help="no model API: graph and UNO only")
@@ -490,7 +492,7 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     cat = load_catalog()
-    uno = UnoRepo(args.uno, args.commit or uno_commit(cat))
+    uno = UnoRepo(args.uno or settings.uno_src(), args.commit or uno_commit(cat))
     llm = ModelApi(None, None) if args.no_llm else ModelApi(settings.resolve_base(settings.llm_base_url()),
                                                             settings.llm_key())
     cfg = Config(token=secrets.token_urlsafe(24), port=args.port, uno=uno, llm=llm, quiet=args.quiet,

@@ -61,9 +61,10 @@ The scripts that scrape the CUTE models and translate them from AMPL `.mod` to `
 Served by a small local helper, the graph gets a **chat** docked along its bottom: an agent that explains options and drives the graph for you. Drag the chat's top edge to resize it, or fold it with ▾; the node details stay in the side panel. It can highlight nodes (as a click does, or just a chain, numbered step by step), lay a group out beside the node it explains, pin notes and captions, change filters and layouts, and undo all of it. It sees your clicks, so "why is this one here?" refers to what you are looking at. Clicking or changing the view while it animates stops it. It answers from the catalogue, and when asked about the code, from UNO's source at the commit the catalogue was built from, citing `path:line`.
 
 ```bash
-export TRES_UNO_SRC=/path/to/Uno            # a full clone of UNO (its checked-out branch does not matter)
 python -m tres.ui.serve --open              # prints and opens http://127.0.0.1:8765/?token=…
 ```
+
+The agent reads UNO's source from a full clone of UNO, at the commit the catalogue was built from; the clone's checked-out branch does not matter. By default the helper uses a clone named `Uno` next to this checkout (`../Uno`). Another location goes in `TRES_UNO_SRC`, `--uno PATH`, or `uno_src` in the local settings file below.
 
 The model API is any OpenAI-compatible API (e.g. your lab's). The first time you open the page, the chat asks for it in two steps:
 1. **The address.** Pick a saved address or enter a new one: the part before `/chat/completions`, with `/v1` added if missing. The helper checks that it answers, and saves it in `tres/ui/settings.local.json`, which git ignores, so a lab's address is never published.
@@ -76,13 +77,13 @@ The model API is any OpenAI-compatible API (e.g. your lab's). The first time you
 - **Read-only, except one local file.** It reads UNO with git at one commit. The only thing it writes is the API address you pick, to the git-ignored `tres/ui/settings.local.json`.
 - **Your key stays in the helper.** The page hands it over once. The helper adds it to the requests it forwards, and never sends it back to the page, writes it to a file or logs it.
 - **What the model API receives:** your messages, a summary of your recent clicks, a compact index of the graph's nodes (about 6k tokens per request), and the results of the agent's tool calls (catalogue entries and excerpts of UNO's source, which is MIT-licensed).
-- **Without the model API:** the graph and the UNO tools still work. `--no-llm` turns the model API off. Without `TRES_UNO_SRC` the agent cannot read the code.
+- **Without the model API:** the graph and the UNO tools still work. `--no-llm` turns the model API off. Without a UNO clone the agent cannot read the code, and says so.
 
 Each answer ends with its token count. **Export** saves a conversation as JSON. **Tour…** replays the graph actions of an exported conversation, one step at a time, as a walkthrough for someone else.
 
 To check what the API supports (model list; whether streaming and tool calls work per model family), run `python -m tres.ui.probe_lab_api`. It reads the address from `TRES_LLM_BASE_URL` or the local file and the key from `TRES_LLM_KEY`, and never prints the key.
 
-The page, helper and agent have their own checks, which call no real model: `python -m tres.ui.tests.run`. They need Google Chrome or Chromium for the browser part; set `TRES_UNO_SRC` to include one read of the real clone.
+The page, helper and agent have their own checks, which call no real model: `python -m tres.ui.tests.run`. They need Google Chrome or Chromium for the browser part. With a UNO clone found as above, they also read the real source (read-only).
 
 ## References
 * [Vanaret & Leyffer. Implementing a unified solver for nonlinearly constrained optimization. MPC (2026)](https://link.springer.com/article/10.1007/s12532-026-00310-9)

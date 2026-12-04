@@ -5,7 +5,8 @@ The base URL of an OpenAI-compatible API ({base}/models, {base}/chat/completions
 
     {"llm_base_url": "https://your-lab-host/…/v1", "llm_base_urls": ["…", "…"]}
 
-``llm_base_url`` is the one in use; ``llm_base_urls`` the ones offered when you set the API up in
+``uno_src`` (optional) is the UNO clone the agent reads; without it (and without
+``TRES_UNO_SRC``) a clone named ``Uno`` next to this checkout is used. ``llm_base_url`` is the one in use; ``llm_base_urls`` the ones offered when you set the API up in
 the page, which also saves the address you pick there. (``settings.local.example.json`` shows the
 format; .gitignore keeps the local file out of the repository, so a lab's address is never
 published.) The key, your ID for the API, comes from ``TRES_LLM_KEY`` or is typed into the page,
@@ -22,6 +23,7 @@ import urllib.request
 from pathlib import Path
 
 LOCAL_FILE = Path(__file__).with_name("settings.local.json")
+REPO_ROOT = Path(__file__).resolve().parents[2]
 CHAT_MODEL_EXCLUDE = ("embedding",)      # model ids with these words cannot chat: kept out of the menu
 MAX_SAVED = 10
 
@@ -42,6 +44,17 @@ def llm_base_url() -> str:
     """TRES_LLM_BASE_URL, else llm_base_url from the local file, else "" (not configured)."""
     base = os.environ.get("TRES_LLM_BASE_URL") or local_settings().get("llm_base_url") or ""
     return str(base).strip().rstrip("/")
+
+
+def uno_src() -> str | None:
+    """The UNO clone the agent reads: TRES_UNO_SRC, else uno_src in the local file (a relative path
+    is taken from this checkout), else a git clone named Uno next to this checkout, else None."""
+    v = os.environ.get("TRES_UNO_SRC") or local_settings().get("uno_src")
+    if v:
+        p = Path(str(v)).expanduser()
+        return str(p if p.is_absolute() else (REPO_ROOT / p).resolve())
+    sibling = REPO_ROOT.parent / "Uno"
+    return str(sibling) if (sibling / ".git").exists() else None
 
 
 def llm_key() -> str:
