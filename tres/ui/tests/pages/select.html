@@ -1,0 +1,92 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>multi-select checks</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// Highlighting several nodes by hand: Shift / Ctrl / ⌘-click (and Shift+Enter) add or remove a
+// node, the panel's toggle switches "with dependencies" / "only these", its × removes a node, and
+// the URL (#sel=…&mode=only) follows, so the view can be shared as a link.
+
+T.main(async () => {
+  await T.load();
+  let { w, d } = T;
+  const P = () => T.w.tresPage;
+  const count = sel => T.d.querySelectorAll(sel).length;
+  const mod = (id, opts) => T.nodeEl(id).dispatchEvent(new T.w.MouseEvent("click", Object.assign({ bubbles: true }, opts)));
+  const shift = id => mod(id, { shiftKey: true });
+  const ids = () => (P().state.highlight || { ids: [] }).ids.join();
+  const hash = () => decodeURIComponent(T.w.location.hash);
+  const selected = () => [...T.d.querySelectorAll("g.node.selected")].map(g => g.__data__.id).sort().join();
+  const A = "hessian_model", B = "state:FUNNEL", C = "linear_solver", D = "globalization_strategy", E = "funnel_kappa";
+
+  // ---- building a highlight -----------------------------------------------------------------------
+  shift(A);
+  T.check("Shift-click: one node highlighted", ids() === A && selected() === A && P().state.focus === null
+    && (d.querySelector("#panel .highlighted h3") || {}).textContent === "Highlighted (1)" && hash() === `#sel=${A}`, [ids(), hash()]);
+  const litA = count("g.node.lit");
+  shift(B);
+  T.check("Shift-click a second: both highlighted, their closures lit", ids() === `${A},${B}` && count("g.node.selected") === 2
+    && count("g.node.lit") > litA && hash() === `#sel=${A},${B}`, [ids(), count("g.node.lit"), hash()]);
+  T.check("lit = the union of both closures", count("g.node.lit") === new Set([...P().current.anchors, ...P().current.up, ...P().current.down]).size);
+  mod(C, { ctrlKey: true });
+  T.check("Ctrl-click adds", ids() === `${A},${B},${C}`, ids());
+  mod(C, { metaKey: true });
+  T.check("⌘-click on a highlighted node removes it", ids() === `${A},${B}`, ids());
+
+  // ---- a plain click still focuses one node -----------------------------------------------------------
+  T.click(D);
+  T.check("a plain click focuses one node and drops the highlight", P().state.focus === D && !P().state.highlight
+    && T.h2() === "globalization_strategy" && hash() === `#focus=${D}`);
+  shift(E);
+  T.check("Shift-click with a focus: the focus becomes the first of the highlight", P().state.focus === null && ids() === `${D},${E}`
+    && (d.querySelector("#panel .highlighted h3") || {}).textContent === "Highlighted (2)", ids());
+
+  // ---- the panel: toggle the mode, remove with × ---------------------------------------------------------
+  const radio = mode => d.querySelector(`#panel .hl-mode input[value="${mode}"]`);
+  T.check("panel toggle shows the mode", radio("closure").checked && !radio("only").checked);
+  radio("only").click();
+  T.check("only these: just them lit, the link between them drawn", P().state.highlight.mode === "only" && count("g.node.lit") === 2
+    && count(".links .up") + count(".links .down") === 0 && hash() === `#sel=${D},${E}&mode=only`, [count("g.node.lit"), hash()]);
+  T.check("…and the panel keeps the choice", radio("only").checked);
+  radio("closure").click();
+  T.check("with dependencies: the closure again", P().state.highlight.mode === "closure" && count("g.node.lit") > 2 && !hash().includes("mode="));
+  const rm = name => [...d.querySelectorAll("#panel .hl-list li")].find(li => li.textContent.includes(name)).querySelector("button.remove");
+  rm("globalization_strategy").click();
+  T.check("× removes one", ids() === E && count("#panel .hl-list li") === 1, ids());
+  rm("funnel_kappa").click();
+  T.check("× on the last clears the highlight and the URL", !P().state.highlight && count("g.node.selected") === 0 && hash() === "");
+
+  // ---- other ways in ------------------------------------------------------------------------------------
+  T.nodeEl(A).dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true }));
+  T.check("Shift+Enter on a node adds it", ids() === A, ids());
+  const tableLink = [...d.querySelectorAll("#panel tbody button.link")].find(b => b.textContent.includes("inertia_correction_strategy"));
+  tableLink.dispatchEvent(new w.MouseEvent("click", { bubbles: true, shiftKey: true }));
+  T.check("Shift-click on a name in the panel adds it", ids() === `${A},inertia_correction_strategy`, ids());
+  T.check("the agent sees the hand-built highlight", w.tresAgent.contextBlock().includes(`highlight ${A}, inertia_correction_strategy (closure)`)
+    , w.tresAgent.contextBlock());
+  const sel = P().eventLog.items.filter(e => e.type === "select" && e.actor === "user");
+  T.check("logged as user actions, in words", sel.length >= 8 && P().describeEvent(sel.at(-1)) === "added inertia_correction_strategy (inertia_correction_strategy) to the highlight",
+    P().describeEvent(sel.at(-1)));
+
+  // ---- the agent's numbering is dropped when the set changes --------------------------------------------
+  await w.tresGraph.highlight([A, B], { numbered: true });
+  T.check("the agent's numbered highlight", count("g.badge") === 2);
+  shift(C);
+  T.check("a Shift-click drops the step numbers", count("g.badge") === 0 && ids() === `${A},${B},${C}`);
+
+  // ---- at most 40 -----------------------------------------------------------------------------------------
+  await w.tresGraph.clear();                                  // start clean
+  const many = T.nodes().map(g => g.__data__.id).slice(0, 41);
+  for (const id of many) shift(id);
+  T.check("at most 40 nodes", P().state.highlight.ids.length === 40, P().state.highlight.ids.length);
+
+  // ---- a hand-built view survives a reload through its URL --------------------------------------------------
+  await w.tresGraph.clear();
+  shift(D); shift(E); radio("only").click();
+  const link = T.w.location.hash;
+  await T.load(link);
+  T.check("the URL restores a hand-built highlight", T.w.tresPage.state.highlight.ids.join() === `${D},${E}`
+    && T.w.tresPage.state.highlight.mode === "only" && T.d.querySelectorAll("g.node.selected").length === 2, link);
+  T.check("no script errors", T.errors.length === 0, T.errors);
+});
+</script></body></html>

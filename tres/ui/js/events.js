@@ -48,6 +48,10 @@ function describeEvent(e) {
       keyboard: "selected", hash: "opened a link to", chat: "followed a chat link to", agent: "focused" }[e.via] || "focused"} ${name(e.id)} (${e.id})`;
     case "clear": return "cleared the focus";
     case "clear-highlight": return "cleared the highlight";
+    case "select": return e.value === "removed" ? `removed ${name(e.id)} (${e.id}) from the highlight`
+      : `added ${name(e.id)} (${e.id}) to the highlight`;
+    case "highlight-mode": return e.value === "only" ? "showed only the highlighted nodes"
+      : "showed the highlighted nodes with their dependencies";
     case "filter": return `${e.value ? "turned on" : "turned off"} ${e.key}`;
     case "relation-kind": return `${e.value ? "showed" : "hid"} relations of kind ${e.kind}`;
     case "layout": return `switched the layout to ${e.value}`;

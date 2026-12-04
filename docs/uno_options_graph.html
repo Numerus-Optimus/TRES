@@ -287,6 +287,15 @@ aside.side {
   text-decoration-color: var(--ink-2); text-underline-offset: 2px; text-align: left; overflow-wrap: anywhere;
 }
 .panel .rule { color: var(--ink-2); }
+.panel .hl-mode { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 2px 0 6px; color: var(--ink-2); }
+.panel .hl-mode label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.panel .hl-list li { display: flex; align-items: center; gap: 4px; }
+.panel button.remove {
+  margin-left: auto; font: inherit; line-height: 1; color: var(--ink-2); background: none; border: 0;
+  border-radius: 4px; padding: 2px 6px; cursor: pointer;
+}
+.panel button.remove:hover, .panel button.remove:focus-visible { color: var(--ink-1); background: var(--page); }
+.panel .hint { font-size: 12px; margin: 6px 0; }
 .panel a { color: inherit; text-decoration-color: var(--ink-2); text-underline-offset: 2px; word-break: break-all; }
 .panel table { border-collapse: collapse; width: 100%; font-size: 12px; }
 .panel th { text-align: left; color: var(--ink-2); font-weight: 500; border-bottom: 1px solid var(--border); padding: 3px 4px; }
@@ -459,6 +468,10 @@ function describeEvent(e) {
       keyboard: "selected", hash: "opened a link to", chat: "followed a chat link to", agent: "focused" }[e.via] || "focused"} ${name(e.id)} (${e.id})`;
     case "clear": return "cleared the focus";
     case "clear-highlight": return "cleared the highlight";
+    case "select": return e.value === "removed" ? `removed ${name(e.id)} (${e.id}) from the highlight`
+      : `added ${name(e.id)} (${e.id}) to the highlight`;
+    case "highlight-mode": return e.value === "only" ? "showed only the highlighted nodes"
+      : "showed the highlighted nodes with their dependencies";
     case "filter": return `${e.value ? "turned on" : "turned off"} ${e.key}`;
     case "relation-kind": return `${e.value ? "showed" : "hid"} relations of kind ${e.kind}`;
     case "layout": return `switched the layout to ${e.value}`;
@@ -909,7 +922,11 @@ function update({ layout = "settle", animate = true, fitView = true } = {}) {
         .attr("aria-label", d => `${d.label} (${describeType(d)})`)
         .attr("transform", d => `translate(${d.x},${d.y})`);
       g.each(function (d) { drawShape(d3.select(this), d); });
-      g.on("click", (ev, d) => { ev.stopPropagation(); setFocus(d.id, { via: "click" }); })
+      g.on("click", (ev, d) => {
+        ev.stopPropagation();
+        if (ev.shiftKey || ev.ctrlKey || ev.metaKey) toggleSelect(d.id, "click");   // add to / remove from the highlight
+        else setFocus(d.id, { via: "click" });
+      })
         .on("dblclick", (ev, d) => {
           ev.stopPropagation();
           logEvent("restore", { id: d.id });
@@ -922,7 +939,12 @@ function update({ layout = "settle", animate = true, fitView = true } = {}) {
         .on("pointerleave", hideTooltip)
         .on("focus", (ev, d) => showTooltip(d, null, ev.currentTarget))
         .on("blur", hideTooltip)
-        .on("keydown", (ev, d) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); setFocus(d.id, { via: "keyboard" }); } })
+        .on("keydown", (ev, d) => {
+          if (ev.key !== "Enter" && ev.key !== " ") return;
+          ev.preventDefault();
+          if (ev.shiftKey) toggleSelect(d.id, "keyboard");
+          else setFocus(d.id, { via: "keyboard" });
+        })
         .call(d3.drag()
           .on("start", (ev, d) => { d.moved = false; })
           .on("drag", (ev, d) => {
@@ -1058,7 +1080,8 @@ function symbol(n) {
 
 function nodeLink(id, extra) {
   const n = byId.get(id);
-  return el("button", { class: "link", type: "button", title: describeType(n), onclick: () => setFocus(id, { center: true, via: "panel" }) },
+  return el("button", { class: "link", type: "button", title: describeType(n),
+    onclick: ev => (ev.shiftKey || ev.ctrlKey || ev.metaKey ? toggleSelect(id, "panel") : setFocus(id, { center: true, via: "panel" })) },
     symbol(n), n.label, extra ? el("span", { class: "rule" }, ` — ${extra}`) : null);
 }
 
@@ -1102,11 +1125,21 @@ function renderPanel() {
     el("h2", null, "UNO option dependencies"),
     hl ? el("section", { class: "highlighted" },
       el("h3", null, `Highlighted (${hl.ids.length})`),
-      el("ul", null, hl.ids.filter(id => byId.has(id)).map(id =>
-        el("li", null, hl.labels && hl.labels[id] !== undefined ? `${hl.labels[id]}. ` : null, nodeLink(id)))),
+      el("div", { class: "hl-mode", role: "radiogroup", "aria-label": "What to light" },
+        [["closure", "with dependencies"], ["only", "only these"]].map(([mode, text]) =>
+          el("label", { title: mode === "closure" ? "Also light what they depend on and what depends on them"
+            : "Light only these nodes and the links between them" },
+            el("input", { type: "radio", name: "hl-mode", value: mode, checked: hl.mode === mode ? "" : null,
+              onchange: () => setHighlightMode(mode) }), text))),
+      el("ul", { class: "hl-list" }, hl.ids.filter(id => byId.has(id)).map(id =>
+        el("li", null, hl.labels && hl.labels[id] !== undefined ? `${hl.labels[id]}. ` : null, nodeLink(id),
+          el("button", { class: "remove", type: "button", title: `Remove ${byId.get(id).label} from the highlight`,
+            "aria-label": `Remove ${byId.get(id).label}`, onclick: () => toggleSelect(id, "panel") }, "×")))),
+      el("p", { class: "muted hint" }, "Shift-click (or Ctrl/⌘-click) nodes to add or remove them."),
       el("button", { class: "link", type: "button", onclick: clearHighlight }, "Clear highlight")) : null,
     el("p", null, "Click a node to see what it depends on and what depends on it. ",
       "Arrows point from a dependency to the option UNO reads only when that dependency holds. ",
+      "Shift-click (or Ctrl/⌘-click) to highlight several nodes at once. ",
       "Drag a node to move it (double-click puts it back); Esc clears the focus; Reset view puts everything back. ",
       "The layout menu switches between a left-to-right tree, a top-down tree and a force layout."),
     el("p", { class: "muted" }, `${vis.length} nodes shown: `,
@@ -1236,6 +1269,35 @@ function clearHighlight() {
   state.highlight = null;
   writeHash();
   update({ layout: changedSubset ? "settle" : "none" });
+}
+
+const MAX_SELECTED = 40;                           // as many as a #sel= link carries
+
+/** Shift / Ctrl / ⌘-click: add a node to the highlight, or remove it if it is there. A focused
+ *  node becomes the first of the highlight. Editing the set drops the agent's step numbers. */
+function toggleSelect(id, via = "click") {
+  if (!byId.has(id)) return;
+  const hl = state.highlight;
+  const ids = hl ? [...hl.ids] : state.focus ? [state.focus] : [];
+  const removing = ids.includes(id);
+  if (!removing && ids.length >= MAX_SELECTED) return;
+  logEvent("select", { id, value: removing ? "removed" : "added", via });
+  const changedSubset = state.neighboursOnly || !current.vis.has(id);
+  if (!removing) revealNodes([id]);
+  const next = removing ? ids.filter(x => x !== id) : [...ids, id];
+  state.focus = null;
+  state.highlight = next.length ? { ids: next, mode: hl ? hl.mode : "closure", labels: null } : null;
+  writeHash();
+  update({ layout: changedSubset ? "settle" : "none" });
+}
+
+/** The highlight's mode: "closure" (with what they depend on and what depends on them) or "only". */
+function setHighlightMode(mode) {
+  if (!state.highlight || state.highlight.mode === mode) return;
+  logEvent("highlight-mode", { value: mode });
+  state.highlight = Object.assign({}, state.highlight, { mode });
+  writeHash();
+  update({ layout: state.neighboursOnly ? "settle" : "none" });
 }
 
 const controls = {

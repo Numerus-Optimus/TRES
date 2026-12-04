@@ -47,7 +47,7 @@ PAGE_FILE = serve.PAGE
 # same with no model API yet, set up from the page
 GROUPS = [("probe", "py"), ("serve", "py"), ("static", "file"), ("layout", "page"), ("panel", "page"),
           ("commands", "page"), ("chat_fake", "page"), ("chat_live", "live"), ("finish", "page"),
-          ("setup", "setup")]
+          ("setup", "setup"), ("select", "page")]
 LIVE_KEY = "live-test-key-4b1d"
 
 
