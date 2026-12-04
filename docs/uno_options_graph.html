@@ -423,36 +423,35 @@ function ticked() {
   nodeSel.attr("transform", d => `translate(${d.x},${d.y})`);
 }
 
-/** Layered tree layout of the visible subgraph. Problem features form the first layer on their own
- *  and the other sources (nothing points at them) the second, each packed together; every other
- *  node sits one layer past its deepest dependency. Layers are ordered by barycentre sweeps (fewer
- *  crossings) and each node is placed near its parents. */
+/** Layered tree layout of the visible subgraph. Problem features form the first layer on their own;
+ *  every other node sits one layer past its deepest dependency, and no earlier than the second layer,
+ *  so the other sources (nothing points at them) are packed together there. Layers are ordered by
+ *  barycentre sweeps (fewer crossings) and each node is placed near its parents. */
 function layoutTree(visNodes, E) {
   const lr = state.layout === "tree-lr";
   const preds = new Map(visNodes.map(n => [n.id, []]));
   const succs = new Map(visNodes.map(n => [n.id, []]));
   for (const e of E) {
     if (e.type === "rel-out") continue;          // a relation hangs after its inputs, not before its targets
+    if (e.s === e.t) continue;                   // "matters when x≠0" on x itself: no ordering
     preds.get(e.t).push(e.s);
     succs.get(e.s).push(e.t);
   }
+  // problem features get the first layer to themselves: every other node starts at the second
+  const hasFeatures = visNodes.some(n => n.type === "feature");
+  const first = new Map(visNodes.map(n => [n.id, hasFeatures && n.type !== "feature" ? 1 : 0]));
   const layer = new Map(), onStack = new Set();
   const depth = id => {                          // longest path from a source; cycle-guarded
     if (layer.has(id)) return layer.get(id);
     onStack.add(id);
-    let d = 0;
+    let d = first.get(id);
     for (const p of preds.get(id)) if (!onStack.has(p)) d = Math.max(d, depth(p) + 1);
     onStack.delete(id);
     layer.set(id, d);
     return d;
   };
   visNodes.forEach(n => depth(n.id));
-  // problem features get the first layer to themselves: when other sources are visible too, every
-  // other node moves one layer on, so those sources form the second layer
-  const split = visNodes.some(n => n.type === "feature") &&
-    visNodes.some(n => n.type !== "feature" && !preds.get(n.id).length);
-  if (split) for (const n of visNodes) if (n.type !== "feature") layer.set(n.id, layer.get(n.id) + 1);
-  const nSrc = split ? 2 : 1;                    // source layers: packed blocks, not placed by parents
+  const nSrc = hasFeatures ? 2 : 1;              // layers packed as blocks, not placed by parents
   const nLayers = 1 + Math.max(0, ...layer.values());
   const layers = Array.from({ length: nLayers }, () => []);
   const rank = n => (ROOT_RANK.has(n.id) ? ROOT_RANK.get(n.id) : 100 + TYPE_RANK[n.type]);
