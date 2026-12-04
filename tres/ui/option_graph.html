@@ -159,7 +159,7 @@ svg.has-focus .link.between { stroke: var(--ink-1); stroke-opacity: 0.85; stroke
 .note { pointer-events: none; }
 .note rect { fill: var(--surface-1); stroke: var(--ink-2); stroke-width: 1px; }
 .note text { font-size: 11px; fill: var(--ink-1); }
-.node, .link { transition: opacity 300ms ease-in-out, stroke-opacity 300ms ease-in-out; }
+.node, .link { transition: opacity 250ms ease-in-out, stroke-opacity 250ms ease-in-out; }
 @media (prefers-reduced-motion: reduce) { .node, .link { transition: none; } }
 
 .tooltip {
@@ -875,11 +875,13 @@ function applyFocusClasses() {
   if (on) nodeSel.filter(d => anchors.has(d.id)).raise();
 }
 
-/** Pan and zoom to the visible nodes (or those in `only`). Resolves when the move is over. */
-function fit(animate, only) {
+/** Pan and zoom to the visible nodes (or those in `only`), at their positions in `at` when given
+ *  (Map id -> {x, y}: where a motion running alongside takes them). Resolves when it is over. */
+function fit(animate, only, at) {
   const vis = nodes.filter(n => current.vis.has(n.id) && (!only || only.has(n.id)));
   if (!vis.length) return Promise.resolve();
-  const [x0, x1] = d3.extent(vis, n => n.x), [y0, y1] = d3.extent(vis, n => n.y);
+  const pos = n => (at && at.get(n.id)) || n;
+  const [x0, x1] = d3.extent(vis, n => pos(n).x), [y0, y1] = d3.extent(vis, n => pos(n).y);
   const { width, height } = svg.node().getBoundingClientRect();
   const pad = 60;
   const k = Math.min(only ? 1.8 : 2.2, (width - 2 * pad) / Math.max(x1 - x0, 1), (height - 2 * pad) / Math.max(y1 - y0, 1));

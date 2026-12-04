@@ -154,6 +154,39 @@ T.main(async () => {
   T.check("the agent is told once", P.agentQueue.takeInterrupted() === true && P.agentQueue.takeInterrupted() === false);
   await G.reset();
 
+  // ---- one motion: every node at once, the camera alongside, 0.3 s -----------------------------------
+  await G.reset();
+  T.check("motion lasts 0.3 s", P.MOTION.ms === 300, P.MOTION.ms);
+  let t0 = performance.now(), m0 = P.MOTION.tweens;
+  await G.arrange(["state:FR", "state:FUNNEL", "funnel_kappa"], { as: "column", near: "hessian_model" });
+  let took = performance.now() - t0;
+  T.check("arrange: one motion, the camera moving with the nodes", P.MOTION.tweens - m0 === 1 && took < P.MOTION.ms * 1.6,
+    { motions: P.MOTION.tweens - m0, ms: Math.round(took) });
+  await G.reset();
+  const trio = ["funnel_kappa", "linear_solver", "inertia_correction_strategy"];
+  const at = () => trio.map(id => ({ x: T.datum(id).x, y: T.datum(id).y }));
+  const start = at(), z0 = w.d3.zoomTransform(d.getElementById("graph"));
+  m0 = P.MOTION.tweens; t0 = performance.now();
+  const pb = G.batch([() => G.prepare.move("funnel_kappa", { dx: 300 }), () => G.prepare.move("linear_solver", { dy: -200 }),
+    () => G.prepare.move("inertia_correction_strategy", { dx: -250, dy: 120 }), () => G.prepare.highlight(trio, { mode: "only" })]);
+  await T.sleep(P.MOTION.ms / 2);
+  const mid = at(), zMid = w.d3.zoomTransform(d.getElementById("graph"));
+  const outs = await pb;
+  took = performance.now() - t0;
+  const end = at(), z1 = w.d3.zoomTransform(d.getElementById("graph"));
+  const between = (a, m, b) => Math.min(a, b) - 0.5 < m && m < Math.max(a, b) + 0.5 && Math.abs(m - a) > 2 && Math.abs(m - b) > 2;
+  const moving = trio.map((id, i) => (start[i].x !== end[i].x && between(start[i].x, mid[i].x, end[i].x))
+    || (start[i].y !== end[i].y && between(start[i].y, mid[i].y, end[i].y)));
+  T.check("batch: all results ok, one motion", outs.every(o => o.ok) && P.MOTION.tweens - m0 === 1, { outs, motions: P.MOTION.tweens - m0 });
+  T.check("batch: every node moving at the same time", moving.every(Boolean), { start, mid, end });
+  T.check("batch: the camera moves alongside", Math.abs(zMid.k - z0.k) + Math.abs(zMid.x - z0.x) > 1
+    && Math.abs(zMid.k - z1.k) + Math.abs(zMid.x - z1.x) > 1 && took < P.MOTION.ms * 1.6, { z0: z0.k, zMid: zMid.k, z1: z1.k, ms: Math.round(took) });
+  const mixed = await G.batch([() => G.prepare.move("hessian_model", { dx: 40 }), () => G.prepare.move("nope_node", { dx: 1 }),
+    () => G.prepare.narrate("still played")]);
+  T.check("batch: a failing step does not stop the others", mixed[0].ok && !mixed[1].ok && /unknown node id/.test(mixed[1].error.message)
+    && mixed[2].ok && d.getElementById("narration").textContent === "still played", mixed.map(o => o.ok));
+  await G.reset();
+
   // ---- Reset view: back to the starting view, whatever the user and the agent changed -------------------
   T.toggle("show-states"); T.toggle("all-labels"); T.toggle("show-relations");
   T.setLayout("tree-td");

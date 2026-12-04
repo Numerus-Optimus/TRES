@@ -260,109 +260,124 @@ const tresGraph = (() => {
   }
 
   // ------------------------------------------------------------------------------------------ //
-  // act
+  // act. Each command is checked at once, then queued. When it plays, a synchronous step changes
+  // the state and lays the graph out where it ends up (nothing is painted in between); then one
+  // motion takes every node from where it was drawn to where it ends up, the camera moving with
+  // them. batch() plays several steps as one motion: the agent's actions in one reply.
   // ------------------------------------------------------------------------------------------ //
   const snapshot = () => new Map(nodes.filter(n => current.vis.has(n.id)).map(n => [n.id, { x: n.x, y: n.y }]));
   const sameSet = (a, b) => a.size === b.size && [...a].every(x => b.has(x));
-
-  /** After a re-layout (positions already final), slide the nodes that were on screen from
-   *  where they were. */
-  function tweenFrom(old) {
-    const targets = new Map();
-    for (const n of nodes) {
-      if (!current.vis.has(n.id) || !old.has(n.id)) continue;
-      const o = old.get(n.id);
-      targets.set(n.id, { x: n.x, y: n.y });
-      n.x = o.x; n.y = o.y;
-    }
-    ticked();
-    return tween(targets);
-  }
-
-  /** Redraw after a state change: restyle only, or re-lay out (animated) if the visible set
-   *  changed. Synchronous up to the returned animation promise. */
-  function refresh() {
-    const before = new Set(current.vis), old = snapshot();
-    update({ layout: "none", fitView: false });
-    if (sameSet(before, current.vis)) return Promise.resolve(true);
-    update({ layout: "settle", fitView: false });
-    return tweenFrom(old);
-  }
-
-  /** Queue an act command. sync() runs as the agent (state changes, log) and may return an
-   *  animation promise; then() runs after it, given alive(). */
-  function act(sync, then) {
-    return agentQueue.run(async alive => {
-      const anim = asAgent(sync);
-      await anim;
-      const res = then ? await then(alive) : {};
-      return Object.assign({ ok: true }, res, alive() ? {} : { interrupted: true });
-    });
-  }
-
   const litIds = () => [...new Set([...current.anchors, ...current.up, ...current.down])];
   const visibleOf = ids => ids.filter(id => current.vis.has(id));
 
-  function placeNodes(targets) {
-    for (const [id, p] of targets) agentPos[state.layout].set(id, p);
-    return tween(targets).then(ok => {
-      if (state.layout === "force") for (const [id, p] of targets) { const n = byId.get(id); n.fx = p.x; n.fy = p.y; }
-      return ok;
+  /** Redraw after a state change, laying the graph out again if the visible set changed. */
+  function relayout() {
+    const before = new Set(current.vis);
+    update({ layout: "none", fitView: false });
+    if (!sameSet(before, current.vis)) update({ layout: "settle", fitView: false });
+  }
+
+  /** Put nodes where the agent places them (kept across re-layouts until reset). */
+  function place(targets) {
+    for (const [id, p] of targets) {
+      agentPos[state.layout].set(id, p);
+      const n = byId.get(id);
+      n.x = p.x; n.y = p.y;
+      if (state.layout === "force") { n.fx = p.x; n.fy = p.y; }
+    }
+  }
+
+  /** One motion from the positions drawn before the steps (from) to where they put the nodes.
+   *  cameras: what each step asks to show (undefined: stay; null: everything; ids: these). */
+  function animate(from, cameras) {
+    const finals = snapshot(), targets = new Map();
+    for (const [id, p] of finals) {
+      const o = from.get(id);
+      if (!o) continue;                            // newly shown: appears where it ends up
+      targets.set(id, p);
+      const n = byId.get(id);
+      n.x = o.x; n.y = o.y;
+    }
+    ticked();
+    const asked = cameras.filter(c => c !== undefined);
+    const cam = !asked.length ? undefined : asked.some(c => c === null) ? null : [...new Set(asked.flat())];
+    return Promise.all([tween(targets), cam === undefined ? null : camera(cam, finals)]);
+  }
+
+  /** Queue one command: its step, then one motion. */
+  function act(step) {
+    return agentQueue.run(async alive => {
+      const from = snapshot();
+      const out = asAgent(step);
+      await animate(from, [out.camera]);
+      return Object.assign({ ok: true }, out.result, alive() ? {} : { interrupted: true });
     });
   }
 
-  function highlight(ids, { mode = "closure", numbered = false, fit = true } = {}) {
+  /** Queue several commands as one motion. makeSteps: functions that check their arguments and
+   *  return a step (prepare.*), run in order; one failing does not stop the others.
+   *  -> [{ok: true, result} | {ok: false, error}] in the same order. */
+  function batch(makeSteps) {
+    return agentQueue.run(async alive => {
+      const from = snapshot();
+      const outs = asAgent(() => makeSteps.map(make => {
+        try { return Object.assign({ ok: true }, make()()); } catch (error) { return { ok: false, error }; }
+      }));
+      await animate(from, outs.filter(o => o.ok).map(o => o.camera));
+      const cut = alive() ? {} : { interrupted: true };
+      return outs.map(o => (o.ok ? { ok: true, result: Object.assign({ ok: true }, o.result, cut) } : o));
+    });
+  }
+
+  // prepare.X(args): check the arguments (throws GraphError) and return the step, which changes
+  // the state and returns { result, camera }.
+  const prepare = {};
+
+  prepare.highlight = (ids, { mode = "closure", numbered = false, fit = true } = {}) => {
     const list = resolveMany(ids);
     if (!["closure", "only"].includes(mode)) throw new GraphError('mode must be "closure" or "only"');
-    return act(() => {
+    return () => {
       logEvent("highlight", { ids: list, mode });
       revealNodes(list);
       state.focus = null;
       state.highlight = { ids: list, mode, labels: numbered ? Object.fromEntries(list.map((id, i) => [id, String(i + 1)])) : null };
       writeHash();
-      return refresh();
-    }, async alive => {
-      if (fit && alive()) await camera(litIds());
-      return { highlighted: list, mode, lit: litIds().length };
-    });
-  }
+      relayout();
+      return { result: { highlighted: list, mode, lit: litIds().length }, camera: fit ? litIds() : undefined };
+    };
+  };
 
-  function focus(id) {
+  prepare.focus = id => {
     const nid = resolve(id);
-    return act(() => {
+    return () => {
       logEvent("focus", { id: nid, via: "agent" });
       revealNodes([nid]);
       state.focus = nid;
       state.highlight = null;
       writeHash();
-      return refresh();
-    }, async alive => {
-      if (alive()) await fitFocus();
-      return { focus: nid, upstream: current.up.size, downstream: current.down.size };
-    });
-  }
+      relayout();
+      return { result: { focus: nid, upstream: current.up.size, downstream: current.down.size }, camera: litIds() };
+    };
+  };
 
-  function clear() {
-    return act(() => {
-      logEvent("clear", { via: "agent" });
-      state.focus = null;
-      state.highlight = null;
-      writeHash();
-      return refresh();
-    }, async () => ({ cleared: true }));
-  }
+  prepare.clear = () => () => {
+    logEvent("clear", { via: "agent" });
+    state.focus = null;
+    state.highlight = null;
+    writeHash();
+    relayout();
+    return { result: { cleared: true } };
+  };
 
-  function fitTo(ids) {
+  prepare.fit = ids => {
     const list = ids && ids.length ? resolveMany(ids) : null;
-    return act(() => {
+    return () => {
       logEvent("fit", { ids: list });
       if (list) revealNodes(list);
-      return refresh();
-    }, async alive => {
-      if (alive()) await camera(list ? visibleOf(list) : null);
-      return { fitted: list || "all visible nodes" };
-    });
-  }
+      relayout();
+      return { result: { fitted: list || "all visible nodes" }, camera: list ? visibleOf(list) : null };
+    };
+  };
 
   /** Positions for ids as a row, a column or a small tree, beside `near` or around their centre. */
   function arrangeTargets(list, as, nearId, gap) {
@@ -413,26 +428,23 @@ const tresGraph = (() => {
     return t;
   }
 
-  function arrange(ids, { as = "column", near = null, gap = null } = {}) {
+  prepare.arrange = (ids, { as = "column", near = null, gap = null } = {}) => {
     const list = resolveMany(ids);
     if (!["row", "column", "tree"].includes(as)) throw new GraphError('as must be "row", "column" or "tree"');
     const nearId = near ? resolve(near) : null;
     if (nearId && list.includes(nearId)) throw new GraphError("near must not be one of the ids being arranged");
     if (gap !== null && gap !== undefined && !(gap >= 8 && gap <= 300)) throw new GraphError("gap must be between 8 and 300");
-    return act(() => {
+    return () => {
       logEvent("arrange", { ids: list, as, near: nearId });
       revealNodes(nearId ? [...list, nearId] : list);
       for (const id of list) agentPos[state.layout].set(id, { x: byId.get(id).x, y: byId.get(id).y });  // keep them shown
-      return refresh();
-    }, async alive => {
-      if (!alive()) return {};
-      await placeNodes(arrangeTargets(list, as, nearId, gap));
-      if (alive()) await camera(nearId ? [...list, nearId] : list);
-      return { arranged: list, as, near: nearId };
-    });
-  }
+      relayout();
+      place(arrangeTargets(list, as, nearId, gap));
+      return { result: { arranged: list, as, near: nearId }, camera: nearId ? [...list, nearId] : list };
+    };
+  };
 
-  function move(id, { next_to = null, side = "right", gap = 40, dx, dy } = {}) {
+  prepare.move = (id, { next_to = null, side = "right", gap = 40, dx, dy } = {}) => {
     const nid = resolve(id);
     const other = next_to ? resolve(next_to) : null;
     if (other === nid) throw new GraphError("a node cannot move next to itself");
@@ -440,13 +452,11 @@ const tresGraph = (() => {
     if (!["left", "right", "above", "below"].includes(side)) throw new GraphError('side must be "left", "right", "above" or "below"');
     for (const [k, v] of [["dx", dx], ["dy", dy], ["gap", gap]])
       if (v !== undefined && (typeof v !== "number" || !isFinite(v) || Math.abs(v) > 2000)) throw new GraphError(`${k} must be a number within ±2000`);
-    return act(() => {
+    return () => {
       logEvent("move", { id: nid, next_to: other });
       revealNodes(other ? [nid, other] : [nid]);
       agentPos[state.layout].set(nid, { x: byId.get(nid).x, y: byId.get(nid).y });
-      return refresh();
-    }, async alive => {
-      if (!alive()) return {};
+      relayout();
       const n = byId.get(nid);
       let x = n.x + (dx || 0), y = n.y + (dy || 0);
       if (other) {
@@ -456,52 +466,53 @@ const tresGraph = (() => {
         if (side === "above") { x = o.x; y = o.y - gap; }
         if (side === "below") { x = o.x; y = o.y + gap; }
       }
-      await placeNodes(new Map([[nid, { x, y }]]));
-      return { moved: nid, next_to: other, side: other ? side : null };
-    });
-  }
+      place(new Map([[nid, { x, y }]]));
+      return { result: { moved: nid, next_to: other, side: other ? side : null } };
+    };
+  };
 
-  function annotate(id, text) {
+  prepare.annotate = (id, text) => {
     const nid = resolve(id);
     if (typeof text !== "string" || !text.trim()) throw new GraphError("text must be a non-empty string");
     if (!notes.has(nid) && notes.size >= MAX_NOTES) throw new GraphError(`at most ${MAX_NOTES} notes; remove one with unannotate`);
     const t = text.trim(), truncated = t.length > NOTE_LEN;
-    return act(() => {
+    return () => {
       logEvent("annotate", { id: nid });
       revealNodes([nid]);
       notes.set(nid, truncated ? t.slice(0, NOTE_LEN - 1) + "…" : t);
-      const anim = refresh();
-      drawNotes(); ticked();
-      return anim;
-    }, async () => Object.assign({ annotated: nid }, truncated ? { truncated_to: NOTE_LEN } : {}));
-  }
+      relayout();
+      drawNotes();
+      return { result: Object.assign({ annotated: nid }, truncated ? { truncated_to: NOTE_LEN } : {}) };
+    };
+  };
 
-  function unannotate(id) {
+  prepare.unannotate = id => {
     const nid = id ? resolve(id) : null;
-    return act(() => {
+    return () => {
       logEvent("unannotate", { id: nid });
       if (nid) notes.delete(nid); else notes.clear();
-      const anim = refresh();
-      drawNotes(); ticked();
-      return anim;
-    }, async () => ({ removed: nid || "all notes" }));
-  }
+      relayout();
+      drawNotes();
+      return { result: { removed: nid || "all notes" } };
+    };
+  };
 
-  function narrate(text) {
+  prepare.narrate = text => {
     if (typeof text !== "string") throw new GraphError("text must be a string (empty to remove the caption)");
     const t = text.trim(), truncated = t.length > NARRATION_LEN;
-    return act(() => {
+    return () => {
       logEvent("narrate");
       narrationEl.textContent = truncated ? t.slice(0, NARRATION_LEN - 1) + "…" : t;
       narrationEl.hidden = !t;
-    }, async () => Object.assign({ narration: t ? "shown" : "removed" }, truncated ? { truncated_to: NARRATION_LEN } : {}));
-  }
+      return { result: Object.assign({ narration: t ? "shown" : "removed" }, truncated ? { truncated_to: NARRATION_LEN } : {}) };
+    };
+  };
 
   const FILTER_KEYS = {
     states: "showStates", features: "showFeatures", matters: "showMatters", primary_only: "primaryOnly",
     hide_unconnected: "hideUnconnected", neighbours_only: "neighboursOnly", all_labels: "allLabels",
   };
-  function filter(opts = {}) {
+  prepare.filter = (opts = {}) => {
     if (typeof opts !== "object" || opts === null || Array.isArray(opts)) throw new GraphError("filter takes an object");
     const bad = Object.keys(opts).filter(k => !(k in FILTER_KEYS) && k !== "relations");
     if (bad.length) throw new GraphError(`unknown filter${bad.length > 1 ? "s" : ""}: ${bad.join(", ")}`,
@@ -512,7 +523,7 @@ const tresGraph = (() => {
           throw new GraphError(`relations must be true, false or a list of kinds: ${relKinds.join(", ")}`);
       } else if (typeof v !== "boolean") throw new GraphError(`${k} must be true or false`);
     }
-    return act(() => {
+    return () => {
       logEvent("filter", { key: "agent", value: opts });
       for (const [k, v] of Object.entries(opts)) {
         if (k === "relations") {
@@ -522,55 +533,51 @@ const tresGraph = (() => {
       }
       syncControls();
       svg.classed("all-labels", state.allLabels);
-      return refresh();
-    }, async alive => {
-      if (alive()) await camera(current.anchors.size ? litIds() : null);
-      return { filters: filters() };
-    });
-  }
+      relayout();
+      return { result: { filters: filters() }, camera: current.anchors.size ? litIds() : null };
+    };
+  };
 
-  function setLayout(name) {
+  prepare.setLayout = name => {
     if (!LAYOUTS.includes(name)) throw new GraphError(`layout must be one of ${LAYOUTS.join(", ")}`);
-    return act(() => {
+    return () => {
       logEvent("layout", { value: name });
-      const old = snapshot();
       state.layout = name;
       for (const n of nodes) n.fx = n.fy = null;
       layoutSelect.value = name;
       writeHash();
       update({ layout: "settle", fitView: false });
-      return tweenFrom(old);
-    }, async alive => {
-      if (alive()) await camera(current.anchors.size ? litIds() : null);
-      return { layout: name };
-    });
-  }
+      return { result: { layout: name }, camera: current.anchors.size ? litIds() : null };
+    };
+  };
 
-  function reset() {
-    return act(() => {
-      logEvent("reset");
-      for (const m of Object.values(agentPos)) m.clear();
-      notes.clear();
-      narrationEl.textContent = "";
-      narrationEl.hidden = true;
-      state.focus = null;
-      state.highlight = null;
-      for (const n of nodes) n.fx = n.fy = null;
-      writeHash();
-      const old = snapshot();
-      update({ layout: "settle", fitView: false });
-      return tweenFrom(old);
-    }, async alive => {
-      if (alive()) await camera(null);
-      return { reset: true };
-    });
-  }
+  prepare.reset = () => () => {
+    logEvent("reset");
+    for (const m of Object.values(agentPos)) m.clear();
+    notes.clear();
+    narrationEl.textContent = "";
+    narrationEl.hidden = true;
+    state.focus = null;
+    state.highlight = null;
+    for (const n of nodes) n.fx = n.fy = null;
+    writeHash();
+    update({ layout: "settle", fitView: false });
+    return { result: { reset: true }, camera: null };
+  };
+
+  // the commands: check now (GraphError at once), play later
+  const command = name => (...args) => act(prepare[name](...args));
+  const [highlight, focus, clear, fitTo, arrange, move, annotate, unannotate, narrate, filter, setLayout, reset] =
+    ["highlight", "focus", "clear", "fit", "arrange", "move", "annotate", "unannotate", "narrate", "filter", "setLayout", "reset"]
+      .map(command);
 
   return {
     // read
     find, node, neighbours, path, view, selection, suggest,
     // act
     highlight, focus, clear, fit: fitTo, arrange, move, annotate, unannotate, narrate, filter, setLayout, reset,
+    // several commands as one motion: batch([() => prepare.move(...), ...])
+    prepare, batch,
     GraphError, limits: { MAX_IDS, MAX_NOTES, NOTE_LEN, NARRATION_LEN },
   };
 })();

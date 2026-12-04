@@ -20,7 +20,12 @@ const tresAgent = (() => {
   const bool = description => ({ type: "boolean", description });
   const obj = (properties, required = []) => ({ type: "object", properties, required });
 
-  const T = (name, description, parameters, run, kind = "act") => ({ name, description, parameters, run, kind });
+  // read and UNO tools: fn runs the tool. Graph actions ("act"): fn checks the arguments and returns
+  // a step (tresGraph.prepare.*); consecutive actions in one reply then play as one motion (runActs).
+  const T = (name, description, parameters, fn, kind = "act") => (kind === "act"
+    ? { name, description, parameters, kind, prep: fn,
+        run: async a => { const [o] = await tresGraph.batch([() => fn(a)]); if (!o.ok) throw o.error; return o.result; } }
+    : { name, description, parameters, kind, run: fn });
   const TOOLS = [
     T("find_nodes", "Search nodes by id, name or words in their description; returns ids and one-line summaries.",
       obj({ query: str("Text to search for."), types: { type: "array", items: { type: "string", enum: ["option", "state", "feature", "relation"] },
@@ -44,26 +49,26 @@ const tresAgent = (() => {
       obj({ ids, mode: str("closure (default) or only.", { enum: ["closure", "only"] }),
         numbered: bool("Number the nodes 1, 2, … in the given order (for step-by-step explanations)."),
         fit: bool("Zoom to them (default true).") }, ["ids"]),
-      a => tresGraph.highlight(a.ids, a)),
+      a => tresGraph.prepare.highlight(a.ids, a)),
     T("focus", "Focus one node exactly as a user click does: lights its closure and shows its details in the side panel.",
-      obj({ id }, ["id"]), a => tresGraph.focus(a.id)),
-    T("clear", "Remove the focus and the highlight.", obj({}), () => tresGraph.clear()),
+      obj({ id }, ["id"]), a => tresGraph.prepare.focus(a.id)),
+    T("clear", "Remove the focus and the highlight.", obj({}), () => tresGraph.prepare.clear()),
     T("fit", "Pan and zoom to these nodes (all visible nodes if none).", obj({ ids: Object.assign({}, ids, { minItems: 0 }) }),
-      a => tresGraph.fit(a.ids)),
+      a => tresGraph.prepare.fit(a.ids)),
     T("arrange", "Place nodes as a row, a column, or a small tree of their own dependencies, beside another node (near) or where they are. Positions are kept until reset_view.",
       obj({ ids, as: str("row, column (default) or tree.", { enum: ["row", "column", "tree"] }),
         near: str("Place them beside this node."), gap: { type: "number", minimum: 8, maximum: 300, description: "Spacing in pixels." } }, ["ids"]),
-      a => tresGraph.arrange(a.ids, a)),
+      a => tresGraph.prepare.arrange(a.ids, a)),
     T("move", "Move one node next to another (side: right, left, above, below) or by dx/dy pixels.",
       obj({ id, next_to: str("The node to move it next to."), side: str("right (default), left, above or below.", { enum: ["right", "left", "above", "below"] }),
         gap: { type: "number", minimum: 8, maximum: 300 }, dx: { type: "number", minimum: -2000, maximum: 2000 },
         dy: { type: "number", minimum: -2000, maximum: 2000 } }, ["id"]),
-      a => tresGraph.move(a.id, a)),
+      a => tresGraph.prepare.move(a.id, a)),
     T("annotate", "Pin a short note (at most 200 characters) beside a node.", obj({ id, text: str("The note.") }, ["id", "text"]),
-      a => tresGraph.annotate(a.id, a.text)),
-    T("unannotate", "Remove the note on a node (all notes if no id).", obj({ id }), a => tresGraph.unannotate(a.id)),
+      a => tresGraph.prepare.annotate(a.id, a.text)),
+    T("unannotate", "Remove the note on a node (all notes if no id).", obj({ id }), a => tresGraph.prepare.unannotate(a.id)),
     T("narrate", "Show a short caption (at most 600 characters) above the side panel; an empty text removes it.",
-      obj({ text: str("The caption.") }, ["text"]), a => tresGraph.narrate(a.text)),
+      obj({ text: str("The caption.") }, ["text"]), a => tresGraph.prepare.narrate(a.text)),
     T("set_filters", "Change what the graph shows. Only the given filters change.",
       obj({ states: bool("Show solver states as nodes."), features: bool("Show problem features."),
         matters: bool("Show 'matters' edges."), relations: bool("Show relation nodes."),
@@ -73,12 +78,12 @@ const tresAgent = (() => {
       a => {
         const f = Object.assign({}, a);
         if (f.relation_kinds) { f.relations = f.relation_kinds; delete f.relation_kinds; }
-        return tresGraph.filter(f);
+        return tresGraph.prepare.filter(f);
       }),
     T("set_layout", "Switch the layout: tree-lr (left to right, the default), tree-td (top down) or force.",
-      obj({ layout: str("The layout.", { enum: ["tree-lr", "tree-td", "force"] }) }, ["layout"]), a => tresGraph.setLayout(a.layout)),
+      obj({ layout: str("The layout.", { enum: ["tree-lr", "tree-td", "force"] }) }, ["layout"]), a => tresGraph.prepare.setLayout(a.layout)),
     T("reset_view", "Undo the agent's changes to the view: moved nodes, notes, caption, focus and highlight.",
-      obj({}), () => tresGraph.reset()),
+      obj({}), () => tresGraph.prepare.reset()),
 
     T("uno_ls", "List a directory of UNO's source at the catalogue's commit.", obj({ path: str("A directory, e.g. uno/ingredients (default: the top).") }),
       a => uno("ls", { path: a.path || "" }), "uno"),
@@ -159,25 +164,60 @@ const tresAgent = (() => {
     return apiJson(`/api/uno/${what}?${q}`, { signal: agent.controller ? agent.controller.signal : undefined });
   }
 
+  /** A tool call's arguments, parsed and checked. -> { args } or { error: {error} } */
+  function parseArgs(tool, argsText) {
+    let args;
+    try { args = argsText && argsText.trim() ? JSON.parse(argsText) : {}; }
+    catch (e) { return { error: { error: `the arguments are not valid JSON: ${e.message}` } }; }
+    const bad = validate(tool.parameters, args);
+    return bad ? { error: { error: bad } } : { args };
+  }
+
+  /** A thrown error as a tool result the model can act on. */
+  function toolError(e) {
+    if (e && e.name === "Interrupted")
+      return { error: "not run: the user interrupted your animations (they clicked or changed the view); follow their lead" };
+    const out = { error: String((e && e.message) || e) };
+    if (e && e.suggestions && e.suggestions.length) out.suggestions = e.suggestions;
+    return out;
+  }
+
+  const isAct = tc => ((tc && tc.function && BY_NAME.get(tc.function.name)) || {}).kind === "act";
+
   /** Run one tool call. -> { ok, result } or { ok: false, error: {error, suggestions?} } */
   async function runTool(name, argsText) {
     const tool = BY_NAME.get(name);
     if (!tool) return { ok: false, error: { error: `unknown tool "${name}"`, tools: TOOLS.map(t => t.name) } };
-    let args;
-    try { args = argsText && argsText.trim() ? JSON.parse(argsText) : {}; }
-    catch (e) { return { ok: false, error: { error: `the arguments are not valid JSON: ${e.message}` } }; }
-    const bad = validate(tool.parameters, args);
-    if (bad) return { ok: false, error: { error: bad } };
+    const p = parseArgs(tool, argsText);
+    if (p.error) return { ok: false, error: p.error };
     try {
-      return { ok: true, result: await tool.run(args) };
+      return { ok: true, result: await tool.run(p.args) };
     } catch (e) {
       if (e && e.name === "AbortError") throw e;
-      if (e && e.name === "Interrupted")
-        return { ok: false, error: { error: "not run: the user interrupted your animations (they clicked or changed the view); follow their lead" } };
-      const out = { error: String((e && e.message) || e) };
-      if (e && e.suggestions && e.suggestions.length) out.suggestions = e.suggestions;
-      return { ok: false, error: out };
+      return { ok: false, error: toolError(e) };
     }
+  }
+
+  /** Graph actions called together: each checked, then all played as one motion (tresGraph.batch).
+   *  -> one { ok, result } / { ok: false, error } per call, in order. */
+  async function runActs(calls) {
+    const prepared = calls.map(tc => {
+      const tool = BY_NAME.get(tc.function.name), p = parseArgs(tool, tc.function.arguments);
+      return p.error ? { error: p.error } : { make: () => tool.prep(p.args) };
+    });
+    const makes = prepared.filter(p => p.make).map(p => p.make);
+    let outs;
+    try { outs = makes.length ? await tresGraph.batch(makes) : []; }
+    catch (e) {
+      if (!(e && e.name === "Interrupted")) throw e;
+      outs = makes.map(() => ({ ok: false, error: e }));   // dropped before it played
+    }
+    let k = 0;
+    return prepared.map(p => {
+      if (!p.make) return { ok: false, error: p.error };
+      const o = outs[k++];
+      return o.ok ? { ok: true, result: o.result } : { ok: false, error: toolError(o.error) };
+    });
   }
 
   // ------------------------------------------------------------------------------------------ //
@@ -299,19 +339,29 @@ const tresAgent = (() => {
         emit("onAssistant", msg);
         if (!calls.length) break;
         rounds++;
-        for (let i = 0; i < msg.tool_calls.length; i++) {
-          const tc = msg.tool_calls[i];
-          if (signal.aborted) { cancelRest(msg.tool_calls.slice(i)); throw abortError(); }
-          emit("onToolStart", tc);
-          let res;
-          try { res = await runTool(tc.function.name, tc.function.arguments); }
-          catch (e) { if (e && e.name === "AbortError") { cancelRest(msg.tool_calls.slice(i)); throw e; } throw e; }
-          let content = JSON.stringify(res.ok ? res.result : res.error);
-          if (content.length > RESULT_MAX) content = content.slice(0, RESULT_MAX) + "… (cut: ask for less, e.g. a narrower line range)";
-          const tm = { role: "tool", tool_call_id: tc.id, name: tc.function.name, content, is_error: !res.ok };
-          agent.history.push(tm);
-          save();
-          emit("onToolDone", tc, tm);
+        const tcs = msg.tool_calls;
+        for (let i = 0; i < tcs.length;) {
+          if (signal.aborted) { cancelRest(tcs.slice(i)); throw abortError(); }
+          const group = [tcs[i]];                // graph actions in a row play as one motion
+          if (isAct(tcs[i])) while (i + group.length < tcs.length && isAct(tcs[i + group.length])) group.push(tcs[i + group.length]);
+          for (const tc of group) emit("onToolStart", tc);
+          let results;
+          try {
+            results = isAct(tcs[i]) ? await runActs(group) : [await runTool(tcs[i].function.name, tcs[i].function.arguments)];
+          } catch (e) {
+            if (e && e.name === "AbortError") { cancelRest(tcs.slice(i)); throw e; }
+            throw e;
+          }
+          group.forEach((tc, k) => {
+            const res = results[k];
+            let content = JSON.stringify(res.ok ? res.result : res.error);
+            if (content.length > RESULT_MAX) content = content.slice(0, RESULT_MAX) + "… (cut: ask for less, e.g. a narrower line range)";
+            const tm = { role: "tool", tool_call_id: tc.id, name: tc.function.name, content, is_error: !res.ok };
+            agent.history.push(tm);
+            save();
+            emit("onToolDone", tc, tm);
+          });
+          i += group.length;
         }
       }
     } catch (e) {
@@ -501,7 +551,7 @@ const tresAgent = (() => {
   const agent = {
     enabled: false, adapter: null, model: null, models: [], history: [], busy: false, controller: null,
     token: null, health: null, uno: { ok: false }, llmConfigured: false, lastSeq: 0, system: null, ui: null,
-    send, stop, newChat, useAdapter, boot, setModel, api, apiJson, runTool, validate, toolDefs,
+    send, stop, newChat, useAdapter, boot, setModel, api, apiJson, runTool, runActs, validate, toolDefs,
     systemPrompt, contextBlock, buildMessages, nodeIndex, limits: { MAX_ROUNDS, RESULT_MAX, KEEP_FULL_TURNS },
     transcript, tourSteps, startTour, tourNext, endTour, tour,
     getApiConfig, openSetup, configureApi, finishSetup,

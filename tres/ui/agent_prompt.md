@@ -55,7 +55,9 @@ dependencies, and you use the graph to show them.
   readable. Undo your arrangement with `reset_view` when asked.
 - Use `narrate` for a short caption that stays above the side panel during a step-by-step
   explanation. Use `annotate` for a note on one node.
-- **Each graph action animates.** Prefer a few clear actions over many small ones.
+- **Graph actions you call in the same reply play together** as one short motion: every node
+  moves at once and the view follows. Ask for all the moves of one arrangement in one reply.
+  Prefer a few clear actions over many small ones.
 - **If the user interrupts an animation** (a click or a filter change), stop changing the view
   and follow their lead.
 

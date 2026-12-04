@@ -1,11 +1,12 @@
 "use strict";
-// Animation for agent commands: node moves (tweens), camera moves, and a queue that plays the
-// agent's commands one at a time. The user wins: any user action stops the running animation
+// Animation for agent commands: node moves (tweens) and camera moves, played together as one
+// motion (0.3 s), and a queue that plays the agent's commands one after another. The user wins: any user action stops the running animation
 // (nodes jump to where they were going) and drops the agent's queued commands.
 // Inlined before the graph script; byId, ticked, svg, fit and sim are the graph script's.
 
 const MOTION = {
-  ms: window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 450,
+  ms: window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 300,
+  tweens: 0,                                       // node motions played (the checks count them)
 };
 
 class Interrupted extends Error {
@@ -24,6 +25,7 @@ function tween(targets, ms = MOTION.ms) {
   if (activeTween) activeTween.finish();
   if (!items.length) return Promise.resolve(true);
   if (!ms) { land(); return Promise.resolve(true); }
+  MOTION.tweens++;
   sim.stop();                                      // the force simulation must not fight the tween
   return new Promise(resolve => {
     const ease = d3.easeCubicInOut;
@@ -42,9 +44,10 @@ function tween(targets, ms = MOTION.ms) {
   });
 }
 
-/** Pan and zoom to ids (all visible nodes if none); resolves when the move ends or is stopped. */
-function camera(ids) {
-  return fit(MOTION.ms > 0, ids && ids.length ? new Set(ids) : null);
+/** Pan and zoom to ids (all visible nodes if none), framing them where they will be (at: Map id ->
+ *  {x, y}, e.g. the end of a node motion that runs at the same time); resolves when it ends. */
+function camera(ids, at) {
+  return fit(MOTION.ms > 0, ids && ids.length ? new Set(ids) : null, at);
 }
 
 /** Plays agent commands one at a time. fn receives alive(): false once the user has interrupted. */

@@ -99,6 +99,21 @@ T.main(async () => {
       !fake.calls[0].tools.includes("uno_read") && unoRes.every(r => /UNO source not available/.test(r.error || "")), unoRes);
   }
 
+  // ---- the actions of one reply play as one motion ---------------------------------------------------
+  fake = w.fakeAdapter([
+    { tool_calls: [{ name: "move", arguments: { id: "funnel_kappa", dx: 200 } }, { name: "move", arguments: { id: "linear_solver", dy: 150 } },
+      { name: "move", arguments: { id: "hessian_model", dx: -120 } }, { name: "highlight", arguments: { ids: ["funnel_kappa", "linear_solver"] } },
+      { name: "get_view", arguments: {} }, { name: "narrate", arguments: { text: "after a read: a second motion" } }] },
+    { content: "Moved." },
+  ]);
+  A().useAdapter(fake);
+  const motions0 = w.tresPage.MOTION.tweens;
+  await A().send("move them");
+  const res3 = toolMsgs(fake.calls[1].messages).slice(-6).map(m => JSON.parse(m.content));
+  T.check("one reply's moves play as one motion", res3.every(r => r.ok !== false && !r.error) && w.tresPage.MOTION.tweens - motions0 === 1
+    && w.tresGraph.view().moved.length === 3, { results: res3.map(r => r.error || "ok"), motions: w.tresPage.MOTION.tweens - motions0 });
+  await w.tresGraph.reset();
+
   // ---- errors go back to the model --------------------------------------------------------------
   fake = w.fakeAdapter([
     { tool_calls: [{ name: "highlight", arguments: { ids: ["hesian_model"] } }, { name: "highlight", arguments: { ids: "state:FR" } },
