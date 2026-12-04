@@ -15,6 +15,8 @@ The six ingredients and their values (`tres/core/uno_search_space.json`) give 1 
 
 Requires Python ≥ 3.9 (standard library only) and a UNO `uno_ampl` binary (default: UNO 2.9.3; override with `--uno-bin` or `$UNO_AMPL_BIN`).
 
+Run the commands from the repository root, or install TRES in editable mode (`pip install -e .`) to import `tres` from anywhere. It finds its data (`docs/`, `problems/`, the catalogue) from this checkout, so install it editable, not as a copy. Relative paths such as `--problems problems/sets/…` are still taken from the current directory.
+
 ```bash
 # Brute force: every combination over a problem set, then rank
 python -m tres.core.run --problems problems/sets/hs_model_all.json --all

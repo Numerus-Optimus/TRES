@@ -65,3 +65,7 @@ scripts/ignore/
 
 # Design plans for upcoming work (plans/*.md): kept locally only
 plans/
+
+# Packaging: what pip install -e . leaves behind
+*.egg-info/
+/build/
