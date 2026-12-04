@@ -142,6 +142,19 @@ svg.has-focus .link.down { stroke: var(--focus-down); stroke-opacity: 0.9; strok
 .node.focus .shape { stroke: var(--ink-1); stroke-width: 3px; }
 .node.focus .label { font-weight: 700; display: block; }
 
+/* highlight (set by the agent, or a shared #sel= link): a ring on the chosen nodes */
+.node.selected .shape { stroke: var(--ink-1); stroke-width: 3px; }
+.node.selected .label { font-weight: 700; display: block; }
+svg.has-focus .link.between { stroke: var(--ink-1); stroke-opacity: 0.85; stroke-width: 1.8px; }
+.arrow-between { fill: var(--ink-1); }
+.badge circle { fill: var(--ink-1); stroke: var(--surface-1); stroke-width: 1.5px; }
+.badge text { fill: var(--surface-1); font-size: 9.5px; font-weight: 700; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+.note { pointer-events: none; }
+.note rect { fill: var(--surface-1); stroke: var(--ink-2); stroke-width: 1px; }
+.note text { font-size: 11px; fill: var(--ink-1); }
+.node, .link { transition: opacity 300ms ease-in-out, stroke-opacity 300ms ease-in-out; }
+@media (prefers-reduced-motion: reduce) { .node, .link { transition: none; } }
+
 .tooltip {
   position: absolute; z-index: 5; pointer-events: none; max-width: 340px; padding: 7px 9px;
   background: var(--surface-1); color: var(--ink-1); border: 1px solid var(--border); border-radius: 8px;
@@ -158,7 +171,15 @@ svg.has-focus .link.down { stroke: var(--focus-down); stroke-opacity: 0.9; strok
 .legend svg { width: 26px; height: 14px; flex: none; }
 
 /* side panel */
-aside.panel { overflow: auto; border-left: 1px solid var(--border); background: var(--surface-1); padding: 12px 14px 24px; }
+aside.side {
+  display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+  border-left: 1px solid var(--border); background: var(--surface-1);
+}
+.panel { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px 24px; }
+.narration {
+  margin: 10px 14px 0; padding: 8px 10px; border-left: 3px solid var(--ink-1);
+  background: var(--page); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 35%; overflow: auto;
+}
 .panel h2 { font-size: 16px; margin: 4px 0 6px; word-break: break-all; }
 .panel h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-2); margin: 14px 0 4px; }
 .panel p { margin: 4px 0; }
@@ -245,11 +266,16 @@ aside.panel { overflow: auto; border-left: 1px solid var(--border); background: 
         <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" style="stroke:var(--focus-down);stroke-width:2"/></svg>focus: needed by</div>
       </div>
     </div>
-    <aside class="panel" id="panel" aria-live="polite"></aside>
+    <aside class="side" id="side">
+      <div class="narration" id="narration" role="status" hidden></div>
+      <div class="panel" id="panel" aria-live="polite"></div>
+    </aside>
   </main>
 </div>
 
 <script src="vendor/d3.min.js"></script>
+<script src="js/events.js"></script>
+<script src="js/animate.js"></script>
 <script>
 "use strict";
 const GRAPH = /*__GRAPH_DATA__*/null;
@@ -291,6 +317,7 @@ const relKinds = [...new Set(nodes.filter(n => n.type === "relation").map(n => n
 
 const state = {
   focus: null, layout: DEFAULT_LAYOUT,
+  highlight: null,                                 // { ids, mode: "closure" | "only", labels: {id: "1"} }
   showStates: true, showFeatures: true, showMatters: true,
   showRelations: false, relKinds: new Set(relKinds.filter(k => !REL_DEFAULT_OFF.has(k))),
   primaryOnly: true, hideUnconnected: true, neighboursOnly: false, allLabels: false,
@@ -322,33 +349,42 @@ function closure(start, adj) {
   return seen;
 }
 
-/** The visible subgraph for the current state, plus the focus closure. */
+/** The visible subgraph for the current state, plus the closure of the anchors: the focused node,
+ *  or else the highlighted ones ("closure" mode lights what they depend on and what depends on
+ *  them, as a click does; "only" mode lights just them). */
 function compute() {
+  const hl = state.highlight;
+  // never hidden as "unconnected": the anchors and the nodes the agent placed or annotated
+  const keep = new Set([...(state.focus ? [state.focus] : hl ? hl.ids : []),
+    ...agentPos[state.layout].keys(), ...notes.keys()]);
   let vis = new Set(nodes.filter(nodeAllowed).map(n => n.id));
   let E = edges.filter(e => edgeAllowed(e) && vis.has(e.s) && vis.has(e.t));
   if (state.hideUnconnected) {
     const deg = new Set(E.flatMap(e => [e.s, e.t]));
     vis = new Set([...vis].filter(id => {
       const t = byId.get(id).type;
-      return deg.has(id) || (t !== "option" && t !== "relation") || id === state.focus;
+      return deg.has(id) || (t !== "option" && t !== "relation") || keep.has(id);
     }));
   }
   if (state.focus && !vis.has(state.focus)) state.focus = null;
+  const anchors = new Set(state.focus ? [state.focus] : hl ? hl.ids.filter(id => vis.has(id)) : []);
   let up = new Set(), down = new Set();
-  if (state.focus) {
+  if (anchors.size && (state.focus || hl.mode !== "only")) {
     const fwd = new Map(), back = new Map();
     for (const e of E) {
       (fwd.get(e.s) || fwd.set(e.s, []).get(e.s)).push(e.t);
       (back.get(e.t) || back.set(e.t, []).get(e.t)).push(e.s);
     }
-    up = closure(state.focus, back);
-    down = closure(state.focus, fwd);
-    if (state.neighboursOnly) {
-      vis = new Set([state.focus, ...up, ...down]);
-      E = E.filter(e => vis.has(e.s) && vis.has(e.t));
+    for (const a of anchors) {
+      for (const id of closure(a, back)) up.add(id);
+      for (const id of closure(a, fwd)) down.add(id);
     }
   }
-  return { vis, E, up, down };
+  if (anchors.size && state.neighboursOnly) {
+    vis = new Set([...anchors, ...up, ...down]);
+    E = E.filter(e => vis.has(e.s) && vis.has(e.t));
+  }
+  return { vis, E, up, down, anchors };
 }
 
 // --------------------------------------------------------------------------- //
@@ -356,7 +392,8 @@ function compute() {
 // --------------------------------------------------------------------------- //
 const svg = d3.select("#graph");
 const defs = svg.append("defs");
-for (const [id, cls] of [["arrow", "arrow-base"], ["arrow-up", "arrow-up"], ["arrow-down", "arrow-down"]]) {
+for (const [id, cls] of [["arrow", "arrow-base"], ["arrow-up", "arrow-up"], ["arrow-down", "arrow-down"],
+                         ["arrow-between", "arrow-between"]]) {
   defs.append("marker").attr("id", id).attr("viewBox", "0 -4 8 8").attr("refX", 8).attr("refY", 0)
     .attr("markerWidth", 7).attr("markerHeight", 7).attr("orient", "auto")
     .append("path").attr("d", "M0,-4L8,0L0,4Z").attr("class", cls);
@@ -364,7 +401,12 @@ for (const [id, cls] of [["arrow", "arrow-base"], ["arrow-up", "arrow-up"], ["ar
 const root = svg.append("g");
 const linkLayer = root.append("g").attr("class", "links");
 const nodeLayer = root.append("g").attr("class", "nodes");
+const noteLayer = root.append("g").attr("class", "notes");
 const tooltip = document.getElementById("tooltip");
+// where the agent placed nodes, per layout (kept across re-layouts; a double-click or reset
+// returns a node to its own place), and the notes it pinned beside nodes
+const agentPos = Object.fromEntries(LAYOUTS.map(l => [l, new Map()]));
+const notes = new Map();
 const canvas = document.querySelector(".canvas");
 
 const zoom = d3.zoom().scaleExtent([0.1, 6]).on("zoom", ev => {
@@ -372,7 +414,7 @@ const zoom = d3.zoom().scaleExtent([0.1, 6]).on("zoom", ev => {
   svg.classed("zoomed", ev.transform.k >= 1.4);
 });
 svg.call(zoom).on("dblclick.zoom", null);
-svg.on("click", ev => { if (ev.target === svg.node()) setFocus(null); });
+svg.on("click", ev => { if (ev.target === svg.node() && (state.focus || state.highlight)) setFocus(null, { via: "background" }); });
 
 const lcg = d3.randomLcg(42);
 for (const n of nodes) { n.x = (lcg() - 0.5) * 900; n.y = n.layer * LAYER_GAP + (lcg() - 0.5) * 40; }
@@ -390,7 +432,8 @@ const sim = d3.forceSimulation()
 
 let linkSel = linkLayer.selectAll("path");
 let nodeSel = nodeLayer.selectAll("g.node");
-let current = { vis: new Set(), E: [], up: new Set(), down: new Set() };
+let noteSel = noteLayer.selectAll("g.note");
+let current = { vis: new Set(), E: [], up: new Set(), down: new Set(), anchors: new Set() };
 
 /** Distance from a node's centre to its outline along (ux, uy). */
 function boundary(n, ux, uy) {
@@ -425,6 +468,50 @@ function linkPath(l) {
 function ticked() {
   linkSel.attr("d", linkPath);
   nodeSel.attr("transform", d => `translate(${d.x},${d.y})`);
+  noteSel.attr("transform", d => { const n = byId.get(d.id); return `translate(${n.x + 8},${n.y - 14})`; });
+}
+
+/** The agent's notes: a small box above and to the right of the node, following it. */
+function drawNotes() {
+  const data = [...notes].filter(([id]) => current.vis.has(id)).map(([id, text]) => ({ id, text }));
+  noteSel = noteLayer.selectAll("g.note").data(data, d => d.id)
+    .join(enter => enter.append("g").attr("class", "note"))
+    .each(function (d) {
+      const g = d3.select(this);
+      g.selectAll("*").remove();
+      const lines = wrapText(d.text, 38, 5);
+      const rect = g.append("rect").attr("rx", 4);
+      const text = g.append("text");
+      lines.forEach((line, i) => text.append("tspan").attr("x", 6).attr("y", -6 - (lines.length - 1 - i) * 13).text(line));
+      measure.font = `11px system-ui, -apple-system, "Segoe UI", sans-serif`;
+      const w = Math.max(...lines.map(l => measure.measureText(l).width)) + 12;
+      rect.attr("x", 0).attr("y", -lines.length * 13 - 6).attr("width", w).attr("height", lines.length * 13 + 6);
+    });
+  noteSel.raise();
+}
+
+/** Greedy word wrap into at most maxLines lines of about width characters. */
+function wrapText(text, width, maxLines) {
+  const lines = [];
+  let line = "";
+  for (const word of String(text).split(/\s+/).filter(Boolean)) {
+    if (line && (line + " " + word).length > width) { lines.push(line); line = word; }
+    else line = line ? `${line} ${word}` : word;
+  }
+  if (line) lines.push(line);
+  if (lines.length > maxLines) { lines.length = maxLines; lines[maxLines - 1] += " …"; }
+  return lines.length ? lines : [""];
+}
+
+/** Put the nodes the agent placed back where it placed them (after a re-layout). */
+function applyAgentPositions(visNodes) {
+  const placed = agentPos[state.layout];
+  for (const n of visNodes) {
+    const p = placed.get(n.id);
+    if (!p) continue;
+    n.x = p.x; n.y = p.y;
+    if (state.layout === "force") { n.fx = p.x; n.fy = p.y; }
+  }
 }
 
 /** Layered tree layout of the visible subgraph. Problem features form the first layer on their own;
@@ -518,9 +605,9 @@ function drawShape(g, n) {
   else label.attr("x", n.r + 4).attr("dy", "0.35em");
 }
 
-/** Re-join the visible subgraph. layout: "settle" (new subset: settle, then fit),
- *  "nudge" (same subset: brief reheat) or "none" (same subset: just restyle). */
-function update({ layout = "settle", animate = true } = {}) {
+/** Re-join the visible subgraph. layout: "settle" (new subset: settle, then fit unless fitView is
+ *  false), "nudge" (same subset: brief reheat) or "none" (same subset: just restyle). */
+function update({ layout = "settle", animate = true, fitView = true } = {}) {
   current = compute();
   const visNodes = nodes.filter(n => current.vis.has(n.id));
   const links = current.E.map(e => ({ e, key: e.key, type: e.type, source: byId.get(e.s), target: byId.get(e.t) }));
@@ -542,9 +629,11 @@ function update({ layout = "settle", animate = true } = {}) {
         .attr("aria-label", d => `${d.label} (${describeType(d)})`)
         .attr("transform", d => `translate(${d.x},${d.y})`);
       g.each(function (d) { drawShape(d3.select(this), d); });
-      g.on("click", (ev, d) => { ev.stopPropagation(); setFocus(d.id); })
+      g.on("click", (ev, d) => { ev.stopPropagation(); setFocus(d.id, { via: "click" }); })
         .on("dblclick", (ev, d) => {
           ev.stopPropagation();
+          logEvent("restore", { id: d.id });
+          agentPos[state.layout].delete(d.id);
           if (state.layout !== "force") { d.x = d.tx; d.y = d.ty; ticked(); return; }   // back to its tree slot
           d.fx = d.fy = null; d3.select(ev.currentTarget).classed("pinned", false); sim.alpha(0.3).restart();
         })
@@ -553,10 +642,11 @@ function update({ layout = "settle", animate = true } = {}) {
         .on("pointerleave", hideTooltip)
         .on("focus", (ev, d) => showTooltip(d, null, ev.currentTarget))
         .on("blur", hideTooltip)
-        .on("keydown", (ev, d) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); setFocus(d.id); } })
+        .on("keydown", (ev, d) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); setFocus(d.id, { via: "keyboard" }); } })
         .call(d3.drag()
           .on("start", (ev, d) => { d.moved = false; })
           .on("drag", (ev, d) => {
+            if (!d.moved) logEvent("drag", { id: d.id });
             if (state.layout !== "force") { d.moved = true; d.x = ev.x; d.y = ev.y; ticked(); return; }
             if (!d.moved) { d.moved = true; sim.alphaTarget(0.2).restart(); }
             d.fx = ev.x; d.fy = ev.y;
@@ -576,16 +666,18 @@ function update({ layout = "settle", animate = true } = {}) {
   renderPanel();
   svg.classed("tree-lr", state.layout === "tree-lr");
   svg.classed("tree-td", state.layout === "tree-td");
+  drawNotes();
   if (state.layout !== "force") {
     sim.stop();
-    if (layout !== "none") layoutTree(visNodes, current.E);
+    if (layout !== "none") { layoutTree(visNodes, current.E); applyAgentPositions(visNodes); }
     ticked();
-    if (layout === "settle") state.focus ? fitFocus(animate) : fit(animate);
+    if (layout === "settle" && fitView) state.focus ? fitFocus(animate) : fit(animate);
   } else if (layout === "settle") {
+    applyAgentPositions(visNodes);
     sim.alpha(0.9);
     for (let i = 0; i < 250; i++) sim.tick();
     ticked();
-    state.focus ? fitFocus(animate) : fit(animate);
+    if (fitView) state.focus ? fitFocus(animate) : fit(animate);
     sim.alpha(0.05).restart();
   } else if (layout === "nudge") {
     sim.alpha(0.3).restart();
@@ -594,42 +686,59 @@ function update({ layout = "settle", animate = true } = {}) {
   }
 }
 
+/** Light the anchors (the focus, or the highlighted nodes) and their closure; fade the rest. */
 function applyFocusClasses() {
-  const { up, down } = current;
-  const f = state.focus;
-  svg.classed("has-focus", !!f);
-  nodeSel.classed("focus", d => d.id === f)
-    .classed("lit", d => !!f && (d.id === f || up.has(d.id) || down.has(d.id)))
-    .classed("faded", d => !!f && d.id !== f && !up.has(d.id) && !down.has(d.id));
+  const { up, down, anchors } = current;
+  const on = anchors.size > 0;
+  const only = on && !state.focus && state.highlight && state.highlight.mode === "only";
+  svg.classed("has-focus", on);
+  nodeSel.classed("focus", d => d.id === state.focus)
+    .classed("selected", d => !state.focus && anchors.has(d.id))
+    .classed("lit", d => on && (anchors.has(d.id) || up.has(d.id) || down.has(d.id)))
+    .classed("faded", d => on && !anchors.has(d.id) && !up.has(d.id) && !down.has(d.id));
   linkSel.each(function (l) {
     const s = l.e.s, t = l.e.t;
-    const isUp = !!f && (t === f || up.has(t)) && up.has(s);
-    const isDown = !!f && (s === f || down.has(s)) && down.has(t);
+    const isUp = on && !only && (anchors.has(t) || up.has(t)) && up.has(s);
+    const isDown = on && !only && (anchors.has(s) || down.has(s)) && down.has(t);
+    const between = only && anchors.has(s) && anchors.has(t);
+    const faded = on && !isUp && !isDown && !between;
     this.classList.toggle("up", isUp);
     this.classList.toggle("down", isDown && !isUp);
-    this.classList.toggle("faded", !!f && !isUp && !isDown);
-    const faded = !!f && !isUp && !isDown;
+    this.classList.toggle("between", between);
+    this.classList.toggle("faded", faded);
     if (faded) this.removeAttribute("marker-end");
-    else this.setAttribute("marker-end", isUp ? "url(#arrow-up)" : isDown ? "url(#arrow-down)" : "url(#arrow)");
+    else this.setAttribute("marker-end", isUp ? "url(#arrow-up)" : isDown ? "url(#arrow-down)"
+      : between ? "url(#arrow-between)" : "url(#arrow)");
   });
-  if (f) nodeSel.filter(d => d.id === f).raise();
+  // numbered badges, for a step-by-step explanation
+  const labels = (!state.focus && state.highlight && state.highlight.labels) || {};
+  nodeSel.selectAll("g.badge").remove();
+  nodeSel.filter(d => labels[d.id] !== undefined).each(function (d) {
+    const b = d3.select(this).append("g").attr("class", "badge")
+      .attr("transform", `translate(${-(d.type === "state" ? d.w / 2 : d.r) - 4},${-(d.type === "state" ? d.h / 2 : d.r) - 4})`);
+    b.append("circle").attr("r", 7);
+    b.append("text").text(labels[d.id]);
+  });
+  if (on) nodeSel.filter(d => anchors.has(d.id)).raise();
 }
 
+/** Pan and zoom to the visible nodes (or those in `only`). Resolves when the move is over. */
 function fit(animate, only) {
   const vis = nodes.filter(n => current.vis.has(n.id) && (!only || only.has(n.id)));
-  if (!vis.length) return;
+  if (!vis.length) return Promise.resolve();
   const [x0, x1] = d3.extent(vis, n => n.x), [y0, y1] = d3.extent(vis, n => n.y);
   const { width, height } = svg.node().getBoundingClientRect();
   const pad = 60;
   const k = Math.min(only ? 1.8 : 2.2, (width - 2 * pad) / Math.max(x1 - x0, 1), (height - 2 * pad) / Math.max(y1 - y0, 1));
   const t = d3.zoomIdentity.translate(width / 2, height / 2).scale(k).translate(-(x0 + x1) / 2, -(y0 + y1) / 2);
-  (animate ? svg.transition().duration(450) : svg).call(zoom.transform, t);
+  if (!animate || !MOTION.ms) { svg.interrupt(); svg.call(zoom.transform, t); return Promise.resolve(); }
+  return svg.transition().duration(MOTION.ms).call(zoom.transform, t).end().catch(() => {});
 }
 
 /** Zoom to the focused node and everything lit with it (upstream + downstream). */
 function fitFocus(animate = true) {
-  if (!state.focus) return;
-  fit(animate, new Set([state.focus, ...current.up, ...current.down]));
+  if (!state.focus) return Promise.resolve();
+  return fit(animate, new Set([state.focus, ...current.up, ...current.down]));
 }
 
 // --------------------------------------------------------------------------- //
@@ -669,7 +778,7 @@ function symbol(n) {
 
 function nodeLink(id, extra) {
   const n = byId.get(id);
-  return el("button", { class: "link", type: "button", title: describeType(n), onclick: () => setFocus(id, { center: true }) },
+  return el("button", { class: "link", type: "button", title: describeType(n), onclick: () => setFocus(id, { center: true, via: "panel" }) },
     symbol(n), n.label, extra ? el("span", { class: "rule" }, ` — ${extra}`) : null);
 }
 
@@ -708,8 +817,14 @@ function renderPanel() {
   const vis = nodes.filter(n => current.vis.has(n.id))
     .sort((a, b) => a.layer - b.layer || a.type.localeCompare(b.type) || a.label.localeCompare(b.label));
   const counts = d3.rollup(vis, v => v.length, n => n.type);
+  const hl = state.highlight;
   setChildren(panel,
     el("h2", null, "UNO option dependencies"),
+    hl ? el("section", { class: "highlighted" },
+      el("h3", null, `Highlighted (${hl.ids.length})`),
+      el("ul", null, hl.ids.filter(id => byId.has(id)).map(id =>
+        el("li", null, hl.labels && hl.labels[id] !== undefined ? `${hl.labels[id]}. ` : null, nodeLink(id)))),
+      el("button", { class: "link", type: "button", onclick: clearHighlight }, "Clear highlight")) : null,
     el("p", null, "Click a node to see what it depends on and what depends on it. ",
       "Arrows point from a dependency to the option UNO reads only when that dependency holds. ",
       "Drag a node to move it (double-click puts it back); Esc clears the focus. ",
@@ -764,7 +879,7 @@ function renderDetail(n) {
     ? [...new Set(edges.filter(e => (e.s === n.id && e.type === "rel-in") || (e.t === n.id && e.type === "rel-out")).map(e => e.type === "rel-in" ? e.t : e.s))]
     : [];
   setChildren(panel,
-    el("button", { class: "link", type: "button", onclick: () => setFocus(null) }, "← all nodes"),
+    el("button", { class: "link", type: "button", onclick: () => setFocus(null, { via: "panel" }) }, "← all nodes"),
     el("h2", null, symbol(n), n.label),
     el("div", { class: "chips" }, el("span", { class: "chip" }, describeType(n)),
       n.type === "option" ? el("span", { class: "chip" }, symbol(n), KIND_LABEL[n.cls]) : null),
@@ -779,7 +894,8 @@ function renderDetail(n) {
     rels.length ? [el("h3", null, "Relations involving it"), el("ul", null, rels.map(r => el("li", null, nodeLink(r, byId.get(r).rkind))))] : null,
     n.evidence && n.evidence.length ? [el("h3", null, "Evidence"),
       el("ul", null, n.evidence.map(ev => el("li", null,
-        ev.href ? el("a", { href: ev.href, target: "_blank", rel: "noopener" }, ev.text) : el("code", null, ev.text))))] : null,
+        ev.href ? el("a", { href: ev.href, target: "_blank", rel: "noopener",
+          onclick: () => logEvent("open-evidence", { id: n.id, href: ev.href }) }, ev.text) : el("code", null, ev.text))))] : null,
   );
   panel.scrollTop = 0;
 }
@@ -787,10 +903,15 @@ function renderDetail(n) {
 // --------------------------------------------------------------------------- //
 // Focus, controls, hash
 // --------------------------------------------------------------------------- //
-/** Keep the URL hash in step: #focus=<id>&layout=<mode> (both optional). */
+/** Keep the URL hash in step: #focus=<id> or #sel=<id>,<id>[&mode=only], then &layout=<mode>
+ *  (all optional), so a view can be shared as a link. */
 function writeHash() {
   const p = new URLSearchParams();
   if (state.focus) p.set("focus", state.focus);
+  else if (state.highlight) {
+    p.set("sel", state.highlight.ids.join(","));
+    if (state.highlight.mode === "only") p.set("mode", "only");
+  }
   if (state.layout !== DEFAULT_LAYOUT) p.set("layout", state.layout);
   const h = p.toString();
   try {
@@ -798,22 +919,41 @@ function writeHash() {
   } catch (err) { /* some browsers refuse history changes on file:// pages */ }
 }
 
-/** Focus a node, first switching on whatever filter would hide it. */
-function setFocus(id, { center = false } = {}) {
-  if (id) {
+/** Switch on whatever filter would hide these nodes. */
+function revealNodes(ids) {
+  for (const id of ids) {
     const n = byId.get(id);
-    if (!n) return;
+    if (!n) continue;
     if (n.type === "state") state.showStates = true;
     if (n.type === "feature") state.showFeatures = true;
     if (n.type === "relation") { state.showRelations = true; state.relKinds.add(n.rkind); }
     if (n.type === "option" && !n.primary) state.primaryOnly = false;
-    syncControls();
   }
-  const changedSubset = state.neighboursOnly || (id && !current.vis.has(id));
+  syncControls();
+}
+
+/** Focus a node (null: clear the focus), first switching on whatever filter would hide it.
+ *  Replaces any highlight. via says how the focus came about (click, panel, search, …). */
+function setFocus(id, { center = false, via = "click" } = {}) {
+  if (id && !byId.get(id)) return;
+  logEvent(id ? "focus" : "clear", { id, via });
+  if (id) revealNodes([id]);
+  const changedSubset = ((state.neighboursOnly && (id || state.focus || state.highlight))
+    || (id && !current.vis.has(id)));
   state.focus = id;
+  state.highlight = null;
   writeHash();
   update({ layout: changedSubset ? "settle" : "none" });
   if (id && center) fitFocus();
+}
+
+function clearHighlight() {
+  if (!state.highlight) return;
+  logEvent("clear-highlight");
+  const changedSubset = state.neighboursOnly;
+  state.highlight = null;
+  writeHash();
+  update({ layout: changedSubset ? "settle" : "none" });
 }
 
 const controls = {
@@ -821,9 +961,15 @@ const controls = {
   "primary-only": "primaryOnly", "hide-unconnected": "hideUnconnected",
   "neighbours-only": "neighboursOnly", "all-labels": "allLabels",
 };
+const CONTROL_NAMES = {
+  showStates: "Solver states", showFeatures: "Features", showMatters: "“Matters” edges",
+  primaryOnly: "primary version only", hideUnconnected: "Hide unconnected", neighboursOnly: "Neighbours only",
+  allLabels: "All labels", showRelations: "relation nodes",
+};
 for (const [elId, key] of Object.entries(controls)) {
   document.getElementById(elId).addEventListener("change", ev => {
     state[key] = ev.target.checked;
+    logEvent("filter", { key: CONTROL_NAMES[key], value: state[key] });
     if (key === "allLabels") svg.classed("all-labels", state.allLabels);
     else update();
   });
@@ -833,11 +979,16 @@ const kindsBox = document.getElementById("relation-kinds");
 const relCount = d3.rollup(nodes.filter(n => n.type === "relation"), v => v.length, n => n.rkind);
 const relMaster = el("input", { type: "checkbox", id: "show-relations" });
 kindsBox.append(el("label", null, relMaster, el("strong", null, "Show relation nodes")), el("hr"));
-relMaster.addEventListener("change", ev => { state.showRelations = ev.target.checked; update(); });
+relMaster.addEventListener("change", ev => {
+  state.showRelations = ev.target.checked;
+  logEvent("filter", { key: CONTROL_NAMES.showRelations, value: state.showRelations });
+  update();
+});
 for (const k of relKinds) {
   const box = el("input", { type: "checkbox", "data-kind": k });
   box.addEventListener("change", ev => {
     ev.target.checked ? state.relKinds.add(k) : state.relKinds.delete(k);
+    logEvent("relation-kind", { kind: k, value: ev.target.checked });
     if (state.showRelations) update();
   });
   kindsBox.append(el("label", null, box, `${k} `, el("span", { class: "muted" }, `(${relCount.get(k)})`)));
@@ -852,13 +1003,16 @@ function syncControls() {
 const layoutSelect = document.getElementById("layout-mode");
 layoutSelect.addEventListener("change", ev => {
   state.layout = ev.target.value;
+  logEvent("layout", { value: state.layout });
   for (const n of nodes) n.fx = n.fy = null;
   writeHash();
   update();
 });
-document.getElementById("fit").addEventListener("click", () => fit(true));
+document.getElementById("fit").addEventListener("click", () => { logEvent("fit"); fit(true); });
 document.addEventListener("keydown", ev => {
-  if (ev.key === "Escape" && state.focus && document.activeElement !== search) setFocus(null);
+  if (ev.key !== "Escape" || document.activeElement === search) return;
+  if (state.focus) setFocus(null, { via: "escape" });
+  else if (state.highlight) clearHighlight();
 });
 
 const search = document.getElementById("search");
@@ -875,12 +1029,15 @@ function findNode(q) {
 search.addEventListener("input", ev => {          // a pick from the datalist arrives as one replacement
   if (ev.inputType && ev.inputType !== "insertReplacementText") return;
   const n = nodes.find(m => m.label === search.value);
-  if (n) setFocus(n.id, { center: true });
+  if (n) setFocus(n.id, { center: true, via: "search" });
 });
 search.addEventListener("keydown", ev => {
-  if (ev.key === "Enter") { const n = findNode(search.value); if (n) setFocus(n.id, { center: true }); }
+  if (ev.key === "Enter") { const n = findNode(search.value); if (n) setFocus(n.id, { center: true, via: "search" }); }
 });
-
+</script>
+<script src="js/graph_api.js"></script>
+<script>
+"use strict";
 // --------------------------------------------------------------------------- //
 // Start
 // --------------------------------------------------------------------------- //
@@ -893,12 +1050,13 @@ syncControls();
 
 const hash = new URLSearchParams(location.hash.slice(1));
 const initial = hash.get("focus") ? (byId.get(hash.get("focus")) || findNode(hash.get("focus"))) : null;
+const initialSel = (hash.get("sel") || "").split(",").filter(id => byId.has(id)).slice(0, 40);
 if (LAYOUTS.includes(hash.get("layout"))) state.layout = hash.get("layout");
 layoutSelect.value = state.layout;
-if (initial) {
-  if (initial.type === "relation") { state.showRelations = true; state.relKinds.add(initial.rkind); }
-  if (initial.type === "option" && !initial.primary) state.primaryOnly = false;
-  syncControls();
+if (initial) revealNodes([initial.id]);
+else if (initialSel.length) {
+  revealNodes(initialSel);
+  state.highlight = { ids: initialSel, mode: hash.get("mode") === "only" ? "only" : "closure", labels: null };
 }
 if (state.layout === "force") {
   update({ layout: "none" });                        // join nodes + links into the simulation
@@ -909,7 +1067,8 @@ if (state.layout === "force") {
 } else {
   update({ layout: "settle", animate: false });
 }
-if (initial) setFocus(initial.id, { center: true });
+if (initial) setFocus(initial.id, { center: true, via: "hash" });
+else if (state.highlight) fit(false, new Set([...current.anchors, ...current.up, ...current.down]));
 </script>
 </body>
 </html>

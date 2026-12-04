@@ -36,7 +36,7 @@ DOCS = REPO_ROOT / "docs"
 PAGE_FILE = DOCS / "uno_options_graph.html"
 
 # (name, kind): "py" = tres.ui.tests.check_<name>.run(ctx); "page" = pages/<name>.html; "file" = file:// open
-GROUPS = [("probe", "py"), ("static", "file"), ("layout", "page"), ("panel", "page")]
+GROUPS = [("probe", "py"), ("static", "file"), ("layout", "page"), ("panel", "page"), ("commands", "page")]
 
 
 # --------------------------------------------------------------------------- #
