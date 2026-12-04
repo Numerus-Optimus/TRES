@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Generate docs/uno_options_graph.html: a clickable D3 graph of the UNO option catalogue.
+
+Reads only ``tres/core/uno_config_options.json`` (built by tres/core/build_option_catalog.py),
+so the catalogue stays the single source of truth, and fills the template
+``tres/ui/option_graph.html`` with the graph data. The page loads D3 from
+``docs/vendor/d3.min.js`` and needs no server. Run from the repo root:
+
+    python -m tres.ui.build_option_graph
+
+The graph:
+
+* **Nodes** -- options (140), named conditions (16), problem features (4) and relations (64,
+  one node per relation so a rule over several options is not drawn as pairwise edges).
+* **Edges** point from a dependency to what depends on it:
+  ``reads``   a leaf of an option's ``active_when`` (UNO reads the option only then);
+  ``matters`` a leaf of its ``effective_when`` (its value changes behaviour only then);
+  ``defines`` a leaf of a named condition's expression;
+  ``rel-in`` / ``rel-out`` a relation's ``when`` leaves / the options it targets.
+  Each edge is tagged ``via``: ``direct`` (an option or feature leaf), ``cond`` (a condition
+  leaf; shown when conditions are drawn as nodes) or ``expanded`` (what a condition leaf stands
+  for, expanded down to options and features; shown when they are not).
+* **Layer** -- longest dependency path from the roots, for the vertical layout.
+
+Stdlib only.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+from tres.core.build_option_docs import render
+from tres.core.search_space import CATALOG_PATH, load_catalog
+from tres.core.utils import REPO_ROOT
+
+TEMPLATE = Path(__file__).with_name("option_graph.html")
+OUT = REPO_ROOT / "docs" / "uno_options_graph.html"
+PLACEHOLDER = "/*__GRAPH_DATA__*/null"
+UNO_GITHUB = "https://github.com/cvanaret/Uno"
+
+# Option kind -> colour class. A node-link graph puts any two nodes side by side, so node colour
+# is held to three classes (the validated all-pairs cap); the exact kind is in tooltip + panel.
+KIND_CLASS = {"ingredient": "ingredient", "solver": "discrete", "categorical": "discrete",
+              "boolean": "discrete", "string": "discrete", "double": "numeric", "integer": "numeric"}
+
+SRC_RE = re.compile(r"^((?:uno|unotest|bindings|interfaces|docs)/[^:\s]+)(?::(\d+)[\d,\-]*)?$")
+GIT_RE = re.compile(r"^git ([0-9a-f]{7,40})\b")
+
+
+# --------------------------------------------------------------------------- #
+# Expressions
+# --------------------------------------------------------------------------- #
+def node_id(kind: str, name: str) -> str:
+    return {"option": name, "condition": f"cond:{name}", "feature": f"feat:{name}",
+            "relation": f"rel:{name}"}[kind]
+
+
+def leaves(expr, negated: bool = False) -> list[tuple[str, str, str]]:
+    """Every leaf of an expression as (kind, name, text); kind is option / condition / feature."""
+    if not expr:
+        return []
+    if "all" in expr or "any" in expr:
+        return [lf for e in expr.get("all", expr.get("any", [])) for lf in leaves(e, negated)]
+    if "not" in expr:
+        return leaves(expr["not"], not negated)
+    text = ("¬" if negated else "") + render(expr, top=False)
+    for kind in ("condition", "feature", "option"):
+        if kind in expr:
+            return [(kind, expr[kind], text)]
+    raise ValueError(f"bad expression {expr!r}")
+
+
+def expand(cond: str, conditions: dict, seen=frozenset()) -> set[tuple[str, str]]:
+    """The option / feature leaves a named condition stands for, through nested conditions."""
+    if cond in seen:
+        return set()
+    out = set()
+    for kind, name, _ in leaves(conditions[cond]["expr"]):
+        if kind == "condition":
+            out |= expand(name, conditions, seen | {cond})
+        else:
+            out.add((kind, name))
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Evidence links
+# --------------------------------------------------------------------------- #
+def evidence(refs, uno_commit: str | None) -> list[dict]:
+    """Source references -> {text, href?}: UNO source at the probed commit, UNO commits, TRES files."""
+    out = []
+    for ref in refs or []:
+        item = {"text": ref}
+        path = ref.split(":")[0]
+        if (REPO_ROOT / path).is_file():
+            item["href"] = os.path.relpath(REPO_ROOT / path, OUT.parent)
+        elif (m := GIT_RE.match(ref)):
+            item["href"] = f"{UNO_GITHUB}/commit/{m.group(1)}"
+        elif uno_commit and (m := SRC_RE.match(ref)):
+            item["href"] = f"{UNO_GITHUB}/blob/{uno_commit}/{m.group(1)}" + (
+                f"#L{m.group(2)}" if m.group(2) else "")
+        out.append(item)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Graph
+# --------------------------------------------------------------------------- #
+def build_graph(cat: dict) -> dict:
+    opts, conds, feats = cat["options"], cat["conditions"], cat["problem_features"]
+    primary = cat["uno_version"]
+    describe = (cat.get("source", {}).get("uno_source", {}) or {}).get("describe") or ""
+    commit = (m.group(1) if (m := re.search(r"g([0-9a-f]{7,40})$", describe)) else None)
+
+    nodes: dict[str, dict] = {}
+    for name, o in opts.items():
+        special = o.get("special_values") or {}
+        nodes[name] = {
+            "id": name, "label": name, "type": "option", "kind": o["kind"],
+            "cls": KIND_CLASS.get(o["kind"], "numeric"), "group": o.get("group"),
+            "role": o.get("role"), "default": None if o.get("default") is None else str(o["default"]),
+            "default_source": o.get("default_source"),
+            "defaults_by_version": o.get("defaults_by_version") or {},
+            "values": [str(v) for v in (o.get("values") or [])],
+            "availability": o.get("availability", []), "primary": primary in o.get("availability", []),
+            "desc": o.get("description") or "", "note": o.get("note") or "",
+            "special": [f"{k} = {v}" for k, v in special.items()],
+            "active": render(o.get("active_when")),
+            "effective": render(o["effective_when"]) if o.get("effective_when") is not None else None,
+            "evidence": evidence(o.get("evidence"), commit),
+        }
+    for name, c in conds.items():
+        nodes[node_id("condition", name)] = {
+            "id": node_id("condition", name), "label": name, "type": "condition",
+            "def": render(c["expr"]), "desc": c.get("doc") or "",
+            "evidence": evidence(c.get("ref"), commit)}
+    for name, desc in feats.items():
+        nodes[node_id("feature", name)] = {
+            "id": node_id("feature", name), "label": name, "type": "feature", "desc": desc}
+
+    edges: dict[tuple, dict] = {}
+
+    def add_edge(src: str, dst: str, etype: str, via: str, text: str, rel_kind=None):
+        if src not in nodes or dst not in nodes:
+            raise KeyError(f"edge {src} -> {dst} ({etype}): unknown endpoint")
+        key = (src, dst, etype, via)
+        e = edges.setdefault(key, {"source": src, "target": dst, "type": etype, "via": via,
+                                   "text": [], **({"rkind": rel_kind} if rel_kind else {})})
+        if text and text not in e["text"]:
+            e["text"].append(text)
+
+    def add_expr_edges(expr, dst: str, etype: str, rel_kind=None):
+        """Edges from an expression's leaves to dst, plus the condition-expanded alternatives."""
+        direct, expanded = set(), {}
+        for kind, name, text in leaves(expr):
+            if kind == "condition":
+                add_edge(node_id(kind, name), dst, etype, "cond", text, rel_kind)
+                for k2, n2 in sorted(expand(name, conds)):   # sorted: stable output
+                    expanded.setdefault((k2, n2), []).append(f"via {name}")
+            else:
+                direct.add((kind, name))
+                add_edge(node_id(kind, name), dst, etype, "direct", text, rel_kind)
+        for (kind, name), texts in expanded.items():
+            if (kind, name) not in direct:
+                add_edge(node_id(kind, name), dst, etype, "expanded", ", ".join(sorted(set(texts))),
+                         rel_kind)
+
+    for name, o in opts.items():
+        add_expr_edges(o.get("active_when"), name, "reads")
+        add_expr_edges(o.get("effective_when"), name, "matters")
+    for name, c in conds.items():
+        for kind, leaf, text in leaves(c["expr"]):
+            add_edge(node_id(kind, leaf), node_id("condition", name), "defines", "direct", text)
+
+    for r in cat["relations"]:
+        rid = node_id("relation", r["id"])
+        details = []
+        if isinstance(r.get("sets"), dict):
+            details += [f"{k} = {v}" for k, v in r["sets"].items()]
+        for key in ("expr", "needs", "message", "reason", "docs_quote"):
+            if r.get(key):
+                details.append(f"{key}: {r[key]}")
+        if r["kind"] == "renamed":
+            details.append(f"{', '.join(r['old'])} → {', '.join(r['new'])} "
+                           f"({r.get('from_version')} → {r.get('to_version')})")
+        nodes[rid] = {
+            "id": rid, "label": r["id"], "type": "relation", "rkind": r["kind"],
+            "when": render(r["when"]) if r.get("when") else None,
+            "status": r.get("status"), "observed_on": r.get("observed_on"),
+            "note": r.get("note") or "", "details": details,
+            "evidence": evidence(r.get("ref"), commit)}
+        if r.get("when"):
+            add_expr_edges(r["when"], rid, "rel-in", r["kind"])
+        sources = ([r["source"]] if r.get("source") else []) + list(r.get("old") or [])
+        targets = (list(r["sets"]) if isinstance(r.get("sets"), dict) else []) + \
+            list(r.get("options") or []) + list(r.get("targets") or []) + list(r.get("new") or [])
+        for s in sources:
+            if s in opts:
+                add_edge(s, rid, "rel-in", "direct", "", r["kind"])
+        for t in targets:
+            if t in opts:      # some rewrites target internal choices ("subproblem solver")
+                add_edge(rid, t, "rel-out", "direct", "", r["kind"])
+
+    # layer = longest path over dependency edges drawn with conditions as nodes; cycle-guarded
+    preds = defaultdict(set)
+    for e in edges.values():
+        if e["type"] in ("reads", "matters", "defines") and e["via"] != "expanded":
+            preds[e["target"]].add(e["source"])
+    layer: dict[str, int] = {}
+
+    def depth(n: str, stack=frozenset()) -> int:
+        if n in layer:
+            return layer[n]
+        ps = [p for p in preds[n] if p not in stack]
+        d = 1 + max((depth(p, stack | {n}) for p in ps), default=-1)
+        layer[n] = d
+        return d
+
+    for n in nodes:
+        if nodes[n]["type"] != "relation":
+            nodes[n]["layer"] = depth(n)
+    for n, node in nodes.items():       # a relation sits one layer below its deepest input
+        if node["type"] == "relation":
+            ins = [nodes[e["source"]].get("layer", 0) for e in edges.values()
+                   if e["target"] == n and e["via"] != "expanded"]
+            node["layer"] = 1 + max(ins, default=0)
+
+    for e in edges.values():
+        e["text"] = "; ".join(e["text"])
+    return {
+        "meta": {"uno_version": primary, "uno_commit": commit, "uno_github": UNO_GITHUB,
+                 "versions": sorted(cat.get("versions", {})),
+                 "catalogue": os.path.relpath(CATALOG_PATH, REPO_ROOT)},
+        "nodes": list(nodes.values()), "edges": list(edges.values()),
+    }
+
+
+def main() -> int:
+    graph = build_graph(load_catalog())
+    data = json.dumps(graph, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    template = TEMPLATE.read_text()
+    if template.count(PLACEHOLDER) != 1:
+        print(f"error: {TEMPLATE.name} must contain {PLACEHOLDER!r} exactly once", file=sys.stderr)
+        return 1
+    OUT.write_text(template.replace(PLACEHOLDER, data))
+
+    count = defaultdict(int)
+    for n in graph["nodes"]:
+        count[n["type"]] += 1
+    ecount = defaultdict(int)
+    for e in graph["edges"]:
+        ecount[f"{e['type']}/{e['via']}"] += 1
+    print(f"wrote {OUT.relative_to(REPO_ROOT)}: "
+          + ", ".join(f"{v} {k}s" for k, v in count.items()) + f"; {len(graph['edges'])} edges ("
+          + ", ".join(f"{k} {v}" for k, v in sorted(ecount.items())) + ")")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
