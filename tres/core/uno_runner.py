@@ -1,0 +1,530 @@
+#!/usr/bin/env python3
+"""Drive the UNO solver (`uno_ampl`) from Python via subprocess.
+
+One call solves one AMPL `.nl` file with a chosen configuration and returns a
+structured `UnoResult`. A configuration is any mix of:
+  * a preset          -> preset=<name>        (ipopt / filtersqp / funnelsqp / filterslp)
+  * custom options    -> key=value ...        (the run-time-options / strategy blocks)
+Custom options are placed after `preset=` on the command line, so they override
+the preset -- matching UNO's own parse order.
+
+UNO is treated as a read-only external dependency: it is invoked only through
+its command-line options, never modified.
+
+Locating the binary (via tres.core.utils.select_uno_bin): pass uno_bin=..., else
+set the environment variable UNO_AMPL_BIN, else the project's UNO 2.9.3 install
+(tres.core.utils.PREFERRED_UNO_BIN), else `uno_ampl` on PATH. When the resolved binary
+lives in a self-contained UNO release layout (a sibling `deps/` directory next to
+`lib/`, as in UNO's Julia-built release tarballs), the matching `lib/` and `deps/`
+are prepended to `LD_LIBRARY_PATH` automatically. The 2.9.3 install needs none of
+this (it finds `../lib/` via its rpath).
+
+Timing -- three numbers per solve, because UNO changed what it reports:
+  * `cpu_time`      UNO-printed `CPU time:` (2.8.0 and earlier; std::clock, i.e.
+                    process CPU summed over threads). None on 2.9+.
+  * `solve_time`    UNO-printed `Solve time:` (2.9+; wall clock of the solve only).
+  * `proc_cpu_time` user+sys CPU of the uno_ampl process measured by the OS
+                    (os.wait4), on every version; includes model read + start-up.
+  `UnoResult.cpu_seconds` = `cpu_time` if printed, else `proc_cpu_time`.
+
+Important behavior this module accounts for (verified against the UNO source):
+  * `uno_ampl` returns exit code 0 even when a solve fails (iteration limit,
+    evaluation error, ...). It returns 1 only on a setup/parse error, printing
+    `uno_ampl failed with the following error: <msg>` to stdout. So the outcome
+    is classified from the printed `Optimization status:`, not the return code.
+  * UNO echoes the *actually composed* method as a banner, e.g.
+    `Uno 2.8.0 (TR Fletcher-filter ... SQP method ...)`, or
+    `Uno 2.8.0 (strategy combination not initialized)` for an invalid combo.
+    That banner is captured in `UnoResult.banner` so callers can detect the
+    silently-rewritten / invalid-combination cases.
+
+CLI:
+    python -m tres.core.uno_runner <problem.nl> --preset ipopt
+    python -m tres.core.uno_runner <problem.nl> --option globalization_mechanism=LS \\
+        --option hessian_model=exact --json
+
+Library:
+    from tres.core.uno_runner import run_uno            # or: from tres.core import run_uno
+    res = run_uno("problems/CUTE/hs071/hs071.nl", preset="ipopt")
+    print(res.outcome, res.objective, res.iterations)
+
+Stdlib only -- installs nothing.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from functools import lru_cache
+from pathlib import Path
+
+from .utils import select_uno_bin
+
+# --------------------------------------------------------------------------- #
+# Constants
+# --------------------------------------------------------------------------- #
+ENV_BIN = "UNO_AMPL_BIN"          # env var pointing at the uno_ampl binary
+
+# Default per-problem UNO time budget (seconds). Passed to UNO as time_limit=
+# and used to derive the subprocess watchdog when no explicit timeout is given.
+DEFAULT_TIME_LIMIT = 20.0
+
+# Closed sets of `Optimization status:` values (from UNO's OptimizationStatus).
+_SOLVED_STATES = {"Success"}
+# ("User interruption" is new in UNO 2.9.)
+_BUDGET_STATES = {"Iteration limit", "Time limit", "User termination", "User interruption"}
+_ERROR_STATES = {"Evaluation error", "Algorithmic error", "Unknown"}
+
+# Outcome categories returned in UnoResult.outcome.
+OUTCOME_SOLVED = "solved"     # converged (Optimization status: Success)
+OUTCOME_BUDGET = "budget"     # ran out of iteration/time budget (valid config)
+OUTCOME_ERROR = "error"       # solver-level failure on this instance
+OUTCOME_FAILED = "failed"     # could not run: setup/parse error or no output
+OUTCOME_TIMEOUT = "timeout"   # exceeded the wall-clock timeout
+
+_NUM = r"([-+0-9.eEnaN]+)"    # tolerant numeric token (also matches nan/inf-ish)
+
+# The composed-method banner, e.g. "Uno 2.8.0 (TR Fletcher-filter ... method)".
+_RE_BANNER = re.compile(r"^Uno [\d.]+ \((?P<desc>.+)\)\s*$", re.MULTILINE)
+
+# stdout label -> (regex, cast). Labels are matched as substrings so the
+# box-drawing prefixes (┌ │ └) on the residual lines don't matter.
+_FIELDS = {
+    "optimization_status":      (r"Optimization status:\s*(.+)", str),
+    "solution_status":          (r"Solution status:\s*(.+)", str),
+    "objective":                (rf"Objective value:\s*{_NUM}", float),
+    "primal_feasibility":       (rf"Primal feasibility:\s*{_NUM}", float),
+    "stationarity_residual":    (rf"Stationarity residual:\s*{_NUM}", float),
+    "complementarity_residual": (rf"Complementarity residual:\s*{_NUM}", float),
+    "cpu_time":                 (rf"CPU time:\s*{_NUM}s", float),     # UNO <= 2.8
+    "solve_time":               (rf"Solve time:\s*{_NUM}s", float),   # UNO >= 2.9 (wall)
+    "iterations":               (r"Iterations:\s*(\d+)", int),
+    "objective_evals":          (r"Objective evaluations:\s*(\d+)", int),
+    "constraint_evals":         (r"Constraints evaluations:\s*(\d+)", int),
+    "objective_gradient_evals": (r"Objective gradient evaluations:\s*(\d+)", int),
+    "jacobian_evals":           (r"Jacobian evaluations:\s*(\d+)", int),
+    "hessian_evals":            (r"Hessian evaluations:\s*(\d+)", int),
+    "subproblems":              (r"Number of subproblems solved:\s*(\d+)", int),
+}
+# UNO's stdout line on a setup/parse failure (exit code 1).
+_SETUP_ERROR_RE = r"uno_ampl failed with the following error:\s*(.+)"
+# UNO's message when it refuses an option combination at initialization (it then
+# prints the banner "strategy combination not initialized" and exits 0).
+_INIT_ERROR_RE = r"An error occurred during the initialization:\s*(.+)"
+
+
+# --------------------------------------------------------------------------- #
+# Result type
+# --------------------------------------------------------------------------- #
+@dataclass
+class UnoResult:
+    """Parsed outcome of a single `uno_ampl` run."""
+    outcome: str
+    optimization_status: str | None = None
+    solution_status: str | None = None
+    objective: float | None = None
+    primal_feasibility: float | None = None
+    stationarity_residual: float | None = None
+    complementarity_residual: float | None = None
+    cpu_time: float | None = None         # UNO-printed "CPU time:" (UNO <= 2.8)
+    solve_time: float | None = None       # UNO-printed "Solve time:" (UNO >= 2.9, wall)
+    proc_cpu_time: float | None = None    # OS-measured user+sys CPU of uno_ampl
+    iterations: int | None = None
+    objective_evals: int | None = None
+    constraint_evals: int | None = None
+    objective_gradient_evals: int | None = None
+    jacobian_evals: int | None = None
+    hessian_evals: int | None = None
+    subproblems: int | None = None
+    returncode: int | None = None
+    timed_out: bool = False
+    error: str | None = None
+    solution_file: str | None = None
+    problem: str | None = None            # .nl stem, for convenience in sweeps
+    wall_time: float | None = None        # wall-clock seconds around the subprocess
+    banner: str | None = None             # composed-method description UNO printed
+    options: dict = field(default_factory=dict)
+    cmd: list = field(default_factory=list)
+    stdout: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        """True if UNO ran and produced a result (solved or hit a budget)."""
+        return self.outcome in (OUTCOME_SOLVED, OUTCOME_BUDGET)
+
+    @property
+    def cpu_seconds(self) -> float | None:
+        """CPU seconds for this solve on any UNO version: UNO's own `CPU time:` when
+        it prints one (<= 2.8), else the OS-measured process CPU time (2.9+)."""
+        return self.cpu_time if self.cpu_time is not None else self.proc_cpu_time
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+# --------------------------------------------------------------------------- #
+# Binary resolution
+# --------------------------------------------------------------------------- #
+def resolve_uno_bin(explicit: str | None = None) -> str:
+    """Locate the uno_ampl binary: explicit arg -> $UNO_AMPL_BIN -> UNO 2.9.3 install
+    -> PATH.
+
+    Thin wrapper over :func:`tres.core.utils.select_uno_bin` (the single UNO-location
+    authority). Raises FileNotFoundError with guidance if none is usable.
+    """
+    return select_uno_bin(explicit)
+
+
+def _bundled_env(binary: str) -> dict | None:
+    """Env with LD_LIBRARY_PATH wired up for a self-contained UNO release.
+
+    Detected by a `deps/` sibling of `lib/` two levels up from the binary
+    (`<root>/bin/uno_ampl` -> `<root>/{lib,deps}`), which system installs lack.
+    Returns None to inherit the current environment when not such a layout.
+    """
+    base = Path(binary).resolve().parent.parent
+    lib, deps = base / "lib", base / "deps"
+    if not deps.is_dir():
+        return None
+    existing = os.environ.get("LD_LIBRARY_PATH", "")
+    ld = f"{lib}:{deps}" + (f":{existing}" if existing else "")
+    return {**os.environ, "LD_LIBRARY_PATH": ld}
+
+
+_RE_VERSION = re.compile(r"^Uno (\d+(?:\.\d+)+)", re.MULTILINE)
+
+
+@lru_cache(maxsize=None)
+def uno_version(binary: str) -> str | None:
+    """UNO version (e.g. "2.9.3") of a ``uno_ampl`` binary, or None if unknown.
+
+    Running ``uno_ampl`` with no arguments prints just ``Uno <version>``. Cached
+    per path, so callers can ask once per sweep for free.
+    """
+    try:
+        proc = subprocess.run([str(binary)], capture_output=True, text=True,
+                              timeout=10, env=_bundled_env(str(binary)))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = _RE_VERSION.search((proc.stdout or "") + (proc.stderr or ""))
+    return m.group(1) if m else None
+
+
+@lru_cache(maxsize=None)
+def uno_build_id(binary: str) -> str:
+    """Identify one UNO build as ``"<version>-<first 8 hex of sha1(binary)>"``.
+
+    Changes whenever the binary changes -- even a rebuild of the same version from a
+    newer commit -- so it is safe to put in result-cache keys.
+    """
+    path = Path(binary).resolve()
+    digest = hashlib.sha1(path.read_bytes()).hexdigest()[:8]
+    return f"{uno_version(str(path)) or 'unknown'}-{digest}"
+
+
+def _run_measured(argv: list, env: dict | None, watchdog: float | None):
+    """Run one ``uno_ampl`` subprocess; return (stdout, stderr, returncode, timed_out,
+    proc_cpu_time).
+
+    ``proc_cpu_time`` is the child's user+sys CPU seconds summed over all its threads,
+    read from the OS with ``os.wait4`` -- a true CPU time on every UNO version (2.9+
+    only prints a wall-clock ``Solve time:``). It includes model reading and process
+    start-up. On watchdog expiry the child is killed, ``timed_out`` is True,
+    ``returncode`` is None and the partial stdout is kept.
+    """
+    with tempfile.TemporaryFile(mode="w+t", errors="replace") as err_fh:
+        # stderr goes to a temp file so only one pipe is read (no deadlock).
+        # Own process group, so a kill also reaches any helper processes it spawned
+        # (otherwise they keep the stdout pipe open and the read below blocks).
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=err_fh,
+                                text=True, errors="replace", env=env,
+                                start_new_session=True)
+        fired = threading.Event()
+
+        def _kill_group():
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+        def _kill():
+            fired.set()
+            _kill_group()
+
+        timer = threading.Timer(watchdog, _kill) if watchdog is not None else None
+        try:
+            if timer is not None:
+                timer.daemon = True
+                timer.start()
+            assert proc.stdout is not None    # stdout=PIPE above
+            out = proc.stdout.read()          # returns at EOF: child exited or killed
+            proc.stdout.close()
+            _, status, rusage = os.wait4(proc.pid, 0)
+        except BaseException:                 # e.g. KeyboardInterrupt: don't orphan UNO
+            _kill_group()
+            proc.wait()
+            raise
+        finally:
+            if timer is not None:
+                timer.cancel()
+        # Record the exit status ourselves so Popen never tries to reap the pid again.
+        proc.returncode = os.waitstatus_to_exitcode(status)
+        err_fh.seek(0)
+        err = err_fh.read()
+
+    # Timed out only if our watchdog actually killed it (not a natural exit that
+    # raced the timer).
+    timed_out = (fired.is_set() and os.WIFSIGNALED(status)
+                 and os.WTERMSIG(status) == signal.SIGKILL)
+    cpu = rusage.ru_utime + rusage.ru_stime
+    return out or "", err or "", (None if timed_out else proc.returncode), timed_out, cpu
+
+
+# --------------------------------------------------------------------------- #
+# Parsing / classification
+# --------------------------------------------------------------------------- #
+def _safe_cast(text: str, cast):
+    try:
+        return cast(text.strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_stdout(text: str) -> dict:
+    """Extract every known summary field from uno_ampl's stdout (missing->None)."""
+    fields = {}
+    for key, (pattern, cast) in _FIELDS.items():
+        m = re.search(pattern, text)          # first match (Primal feasibility x2)
+        fields[key] = _safe_cast(m.group(1), cast) if m else None
+    return fields
+
+
+def classify(returncode: int | None, optimization_status: str | None) -> str:
+    """Map (returncode, printed status) onto an outcome category."""
+    if returncode != 0 or optimization_status is None:
+        return OUTCOME_FAILED
+    if optimization_status in _SOLVED_STATES:
+        return OUTCOME_SOLVED
+    if optimization_status in _BUDGET_STATES:
+        return OUTCOME_BUDGET
+    if optimization_status in _ERROR_STATES:
+        return OUTCOME_ERROR
+    return OUTCOME_ERROR                        # any unmapped status -> error
+
+
+# --------------------------------------------------------------------------- #
+# Option formatting
+# --------------------------------------------------------------------------- #
+def _fmt_value(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"    # UNO uses true/false for bools
+    return str(value)
+
+
+def _build_argv(uno_bin, nl_path, preset, options, write_solution, extra_args):
+    """Assemble the uno_ampl command line in UNO's expected order.
+
+    [bin, nl, (-AMPL), option_file=, preset=, <custom options>, <extra_args>].
+    -AMPL must be argv[2]; custom options come after preset= so they override it.
+    """
+    argv = [uno_bin, str(nl_path)]
+    if write_solution:
+        argv.append("-AMPL")                    # must be argv[2]
+    opts = dict(options or {})
+    for special in ("option_file", "preset"):   # honor UNO's parse precedence
+        if special == "preset" and preset is not None:
+            argv.append(f"preset={preset}")
+        if special in opts:
+            argv.append(f"{special}={_fmt_value(opts.pop(special))}")
+    for key, value in opts.items():
+        argv.append(f"{key}={_fmt_value(value)}")
+    argv.extend(extra_args or [])
+    return argv
+
+
+# --------------------------------------------------------------------------- #
+# Core API
+# --------------------------------------------------------------------------- #
+def run_uno(nl_path, options=None, *, preset=None, uno_bin=None, time_limit=None,
+            timeout=None, write_solution=False, capture_stdout=False,
+            log_path=None, extra_args=None) -> UnoResult:
+    """Solve one .nl with UNO and return a structured UnoResult.
+
+    nl_path        : path to the AMPL .nl model.
+    options        : dict of custom run-time-options (override the preset).
+    preset         : preset name (e.g. "ipopt"), or None.
+    uno_bin        : path to uno_ampl (else $UNO_AMPL_BIN, else the UNO 2.9.3 install,
+                     else PATH).
+    time_limit     : UNO's own time budget (added as time_limit=<v> unless already
+                     in options); also sets the default watchdog to time_limit+10.
+    timeout        : explicit wall-clock watchdog (s); overrides the time_limit
+                     default. On expiry outcome="timeout".
+    write_solution : add -AMPL so UNO writes <stub>.sol (path in .solution_file).
+    capture_stdout : keep UNO's raw stdout in .stdout.
+    log_path       : if given, write the command + full output to this file.
+    extra_args     : extra raw CLI tokens appended verbatim.
+    """
+    opts_record = {**({"preset": preset} if preset else {}), **(options or {})}
+    nl = Path(nl_path)
+
+    try:
+        binary = resolve_uno_bin(uno_bin)
+    except FileNotFoundError as exc:
+        return UnoResult(outcome=OUTCOME_FAILED, error=str(exc),
+                         options=opts_record, problem=nl.stem)
+
+    if not nl.is_file():
+        return UnoResult(outcome=OUTCOME_FAILED, options=opts_record, problem=nl.stem,
+                         error=f"model file not found: {nl}")
+
+    build_opts = dict(options or {})
+    if time_limit is not None and "time_limit" not in build_opts:
+        build_opts["time_limit"] = time_limit
+    argv = _build_argv(binary, nl, preset, build_opts, write_solution, extra_args)
+
+    env = _bundled_env(binary)
+    watchdog = timeout if timeout is not None else (
+        time_limit + 10.0 if time_limit is not None else None)
+
+    t0 = time.perf_counter()
+    out, stderr, returncode, timed_out, proc_cpu = _run_measured(argv, env, watchdog)
+    wall = time.perf_counter() - t0
+
+    fields = parse_stdout(out)
+    m = _RE_BANNER.search(out)
+    banner = m.group("desc") if m else None
+
+    outcome = OUTCOME_TIMEOUT if timed_out else classify(
+        returncode, fields["optimization_status"])
+
+    error = None
+    if outcome == OUTCOME_FAILED:
+        m2 = re.search(_SETUP_ERROR_RE, out)
+        error = m2.group(1).strip() if m2 else (stderr or "").strip()[:300] or None
+    elif banner == "strategy combination not initialized":
+        m3 = re.search(_INIT_ERROR_RE, out)
+        error = m3.group(1).strip() if m3 else None
+
+    sol_file = None
+    if write_solution and not timed_out:
+        candidate = nl.with_suffix(".sol")
+        if candidate.is_file():
+            sol_file = str(candidate)
+
+    if log_path is not None:
+        log_path = Path(log_path)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text("$ " + " ".join(argv) + "\n\n" + out)
+
+    return UnoResult(
+        outcome=outcome,
+        returncode=returncode,
+        timed_out=timed_out,
+        error=error,
+        solution_file=sol_file,
+        options=opts_record,
+        cmd=argv,
+        stdout=out if capture_stdout else None,
+        problem=nl.stem,
+        wall_time=wall,
+        proc_cpu_time=proc_cpu,
+        banner=banner,
+        **fields,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# CLI
+# --------------------------------------------------------------------------- #
+def _parse_options(option_list, options_csv) -> dict:
+    """Merge --option k=v (repeatable) and --options "k1=v1,k2=v2" into a dict."""
+    opts = {}
+    items = list(option_list or [])
+    if options_csv:
+        items += [tok for tok in options_csv.split(",") if tok.strip()]
+    for item in items:
+        if "=" not in item:
+            raise ValueError(f"option must be key=value, got: {item!r}")
+        key, value = item.split("=", 1)
+        opts[key.strip()] = value.strip()
+    return opts
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        description="Solve an AMPL .nl with UNO (uno_ampl) using a preset and/or "
+                    "custom run-time-options.")
+    ap.add_argument("nl", help="path to the AMPL .nl model")
+    ap.add_argument("--preset", default=None,
+                    help="UNO preset (e.g. ipopt, filtersqp, funnelsqp, filterslp)")
+    ap.add_argument("--option", action="append", metavar="KEY=VALUE", default=[],
+                    help="custom run-time-option (repeatable); overrides the preset")
+    ap.add_argument("--options", default=None, metavar="K1=V1,K2=V2",
+                    help="comma-separated custom options (merged with --option)")
+    ap.add_argument("--uno-bin", default=None,
+                    help=f"path to uno_ampl (else ${ENV_BIN}, else the UNO 2.9.3 install, "
+                         "else PATH)")
+    ap.add_argument("--time-limit", type=float, default=None,
+                    help="UNO time budget in seconds (added as time_limit=)")
+    ap.add_argument("--timeout", type=float, default=None,
+                    help="wall-clock seconds before giving up (outcome=timeout)")
+    ap.add_argument("--write-solution", action="store_true",
+                    help="pass -AMPL so UNO writes <stub>.sol")
+    ap.add_argument("--print-stdout", action="store_true",
+                    help="echo UNO's raw stdout")
+    ap.add_argument("--json", action="store_true",
+                    help="print the result as JSON")
+    args = ap.parse_args(argv)
+
+    try:
+        options = _parse_options(args.option, args.options)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    res = run_uno(
+        args.nl, options=options, preset=args.preset, uno_bin=args.uno_bin,
+        time_limit=args.time_limit, timeout=args.timeout,
+        write_solution=args.write_solution, capture_stdout=args.print_stdout,
+    )
+
+    if args.print_stdout and res.stdout:
+        print(res.stdout)
+
+    if args.json:
+        d = res.to_dict()
+        if not args.print_stdout:
+            d.pop("stdout", None)
+        print(json.dumps(d, indent=2))
+    else:
+        print(f"problem : {args.nl}")
+        cfg = res.options or {}
+        print(f"config  : {cfg if cfg else '(defaults)'}")
+        print(f"outcome : {res.outcome}")
+        print(f"banner  : {res.banner}")
+        print(f"opt status : {res.optimization_status}")
+        print(f"sol status : {res.solution_status}")
+        print(f"objective  : {res.objective}")
+        print(f"iterations : {res.iterations}")
+        print(f"cpu_time   : {res.cpu_time}  (UNO-printed, <= 2.8)")
+        print(f"solve_time : {res.solve_time}  (UNO-printed wall, >= 2.9)")
+        print(f"proc_cpu   : {res.proc_cpu_time}  (OS-measured user+sys)")
+        if res.solution_file:
+            print(f"solution   : {res.solution_file}")
+        if res.error:
+            print(f"error      : {res.error}")
+
+    return 0 if res.ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
