@@ -89,7 +89,7 @@ T.main(async () => {
 
   slackChecks("default", "x");
   T.check("default: layer order", order("x", "y").length === 0, order("x", "y").slice(0, 10));
-  T.toggle("show-matters"); slackChecks("no matters edges", "x"); T.toggle("show-matters");
+  T.toggle("show-effective"); slackChecks("no effective edges", "x"); T.toggle("show-effective");
   T.toggle("show-states"); slackChecks("no solver states", "x"); T.toggle("show-states");
   T.toggle("show-relations"); slackChecks("relations", "x");
   T.check("relations: layer order", order("x", "y").length === 0, order("x", "y").slice(0, 10)); T.toggle("show-relations");

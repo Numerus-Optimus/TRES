@@ -45,7 +45,7 @@ const graphAgent = (() => {
       obj({ query: str("Text to search for."), types: { type: "array", items: { type: "string", enum: ["option", "state", "feature", "relation"] },
         description: "Only these node types." }, limit: { type: "integer", minimum: 1, maximum: 50, description: "Default 10." } }, ["query"]),
       a => tresGraph.find(a.query, a)),
-    read("get_node", "Everything the catalogue says about one node: description, default, values, when UNO reads it, when its value matters, solver-state definition, evidence, direct dependencies and dependents, relations.",
+    read("get_node", "Everything the catalogue says about one node: description, default, values, when UNO reads it, when its value takes effect, solver-state definition, evidence, direct dependencies and dependents, relations.",
       obj({ id }, ["id"]), a => tresGraph.node(a.id)),
     read("get_neighbours", "Nodes a node depends on (up) and that depend on it (down), to a depth.",
       obj({ id, direction: str("up, down or both (default).", { enum: ["up", "down", "both"] }),
@@ -85,7 +85,7 @@ const graphAgent = (() => {
       obj({ text: str("The caption.") }, ["text"]), a => tresGraph.prepare.narrate(a.text)),
     act("set_filters", "Change what the graph shows. Only the given filters change.",
       obj({ states: bool("Show solver states as nodes."), features: bool("Show problem features."),
-        matters: bool("Show 'matters' edges."), relations: bool("Show relation nodes."),
+        effective: bool("Show 'effective' edges (when an option's value takes effect)."), relations: bool("Show relation nodes."),
         relation_kinds: { type: "array", items: { type: "string", enum: relKinds }, description: "Show relation nodes of these kinds only." },
         primary_only: bool(`Hide options that only older UNO versions have.`), hide_unconnected: bool("Hide options with no edges."),
         neighbours_only: bool("Show only the focus or highlight and its closure."), all_labels: bool("Show every node name.") }),
@@ -170,7 +170,7 @@ const graphAgent = (() => {
   function contextBlock({ commit = false } = {}) {
     const acts = eventsSince(seen.seq, { actor: "user", limit: 20 });
     const v = tresGraph.view(), f = v.filters;
-    const on = Object.entries({ "solver states": f.states, features: f.features, "matters edges": f.matters,
+    const on = Object.entries({ "solver states": f.states, features: f.features, "effective edges": f.effective,
       "primary version only": f.primary_only, "hide unconnected": f.hide_unconnected, "neighbours only": f.neighbours_only })
       .filter(([, x]) => x).map(([k]) => k);
     const lines = ["[Graph context, written by the page, not typed by the user]"];

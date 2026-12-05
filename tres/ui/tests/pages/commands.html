@@ -89,9 +89,9 @@ T.main(async () => {
   const fk = T.datum("funnel_kappa"), hmN = T.datum("hessian_model");
   T.check("move next_to below", r.ok && near(fk.x, hmN.x) && near(fk.y, hmN.y + 40), [fk.x, fk.y, hmN.x, hmN.y]);
   const placed = { x: fk.x, y: fk.y };
-  T.toggle("show-matters");                                  // a user filter change re-runs the layout
+  T.toggle("show-effective");                                // a user filter change re-runs the layout
   T.check("a move survives a re-layout", near(T.datum("funnel_kappa").x, placed.x) && near(T.datum("funnel_kappa").y, placed.y));
-  T.toggle("show-matters");
+  T.toggle("show-effective");
   T.check("move: bad arguments", throws(() => G.move("funnel_kappa", {})) && throws(() => G.move("funnel_kappa", { dx: 5000 }))
     && throws(() => G.move("funnel_kappa", { next_to: "funnel_kappa" })));
   const hidden = P.nodes.find(n => n.type === "option" && n.primary && !P.current.vis.has(n.id));

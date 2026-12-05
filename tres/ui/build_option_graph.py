@@ -17,7 +17,7 @@ The graph:
   one node per relation so a rule over several options is not drawn as pairwise edges).
 * **Edges** point from a dependency to what depends on it:
   ``reads``   a leaf of an option's ``active_when`` (UNO reads the option only then);
-  ``matters`` a leaf of its ``effective_when`` (its value changes behaviour only then);
+  ``effective`` a leaf of its ``effective_when`` (its value takes effect only then);
   ``defines`` a leaf of a solver state's expression;
   ``rel-in`` / ``rel-out`` a relation's ``when`` leaves / the options it targets.
   Each edge is tagged ``via``: ``direct`` (an option or feature leaf), ``state`` (a solver-state
@@ -188,7 +188,7 @@ def build_graph(cat: dict) -> dict:
 
     for name, o in opts.items():
         add_expr_edges(o.get("active_when"), name, "reads")
-        add_expr_edges(o.get("effective_when"), name, "matters")
+        add_expr_edges(o.get("effective_when"), name, "effective")
     for name, s in states.items():
         for kind, leaf, text in leaves(s["expr"]):
             add_edge(node_id(kind, leaf), node_id("state", name), "defines", "direct", text)
@@ -225,7 +225,7 @@ def build_graph(cat: dict) -> dict:
     # layer = longest path over dependency edges drawn with solver states as nodes; cycle-guarded
     preds = defaultdict(set)
     for e in edges.values():
-        if e["type"] in ("reads", "matters", "defines") and e["via"] != "expanded":
+        if e["type"] in ("reads", "effective", "defines") and e["via"] != "expanded":
             preds[e["target"]].add(e["source"])
     layer: dict[str, int] = {}
 

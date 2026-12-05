@@ -21,7 +21,7 @@ const tresGraph = (() => {
     for (const e of list) { push(out, e.s, e); push(inn, e.t, e); }
     return { out, inn };
   };
-  const DEP = indexOf(edges.filter(e => e.via !== "expanded" && ["reads", "matters", "defines"].includes(e.type)));
+  const DEP = indexOf(edges.filter(e => e.via !== "expanded" && ["reads", "effective", "defines"].includes(e.type)));
   const REL = indexOf(edges.filter(e => e.via !== "expanded" && (e.type === "rel-in" || e.type === "rel-out")));
 
   // ------------------------------------------------------------------------------------------ //
@@ -132,7 +132,7 @@ const tresGraph = (() => {
       put("group", n.group);
       put("role", n.role);
       put("read_when", n.active);
-      put("matters_when", n.effective);
+      put("effective_when", n.effective);
       put("special_values", n.special);
     } else if (n.type === "state") {
       put("definition", n.def);
@@ -229,7 +229,7 @@ const tresGraph = (() => {
 
   function filters() {
     return {
-      states: state.showStates, features: state.showFeatures, matters: state.showMatters,
+      states: state.showStates, features: state.showFeatures, effective: state.showEffective,
       relations: state.showRelations ? [...state.relKinds].sort() : false,
       primary_only: state.primaryOnly, hide_unconnected: state.hideUnconnected,
       neighbours_only: state.neighboursOnly, all_labels: state.allLabels,
@@ -512,7 +512,7 @@ const tresGraph = (() => {
   };
 
   const FILTER_KEYS = {
-    states: "showStates", features: "showFeatures", matters: "showMatters", primary_only: "primaryOnly",
+    states: "showStates", features: "showFeatures", effective: "showEffective", primary_only: "primaryOnly",
     hide_unconnected: "hideUnconnected", neighbours_only: "neighboursOnly", all_labels: "allLabels",
   };
   prepare.filter = (opts = {}) => {

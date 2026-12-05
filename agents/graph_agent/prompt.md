@@ -18,7 +18,8 @@ dependencies, and you use the graph to show them.
     invalid or deferred combinations, numeric limits, renames.
 - **Edges point from a dependency to what depends on it.**
   - "reads": UNO reads the option only when the dependency holds.
-  - "matters": the option's value changes behaviour only then.
+  - "effective": the option's value takes effect only then. UNO may read it anyway, but any
+    value gives the same behaviour.
   - "defines": an input of a solver state's definition.
 - **The node index** at the end lists every node: `id | type/kind | summary`. Use it to pick ids.
   Call `get_node` for the full record before you explain a node.
@@ -26,7 +27,7 @@ dependencies, and you use the graph to show them.
 # What counts as fact
 
 - **The catalogue**, through the node tools: descriptions, defaults, values, read-when and
-  matters-when rules, solver-state definitions, relations and evidence. It was built from UNO's
+  effective-when rules, solver-state definitions, relations and evidence. It was built from UNO's
   source and from probing the UNO binaries.
 - **UNO's source at commit {{UNO_COMMIT}}**, through `uno_ls`, `uno_read` and `uno_grep`. Cite it
   as `path:line`. {{UNO_STATUS}}

@@ -105,7 +105,7 @@ svg#graph:active { cursor: grabbing; }
 
 /* edges */
 .link { fill: none; stroke: var(--ink-2); stroke-opacity: 0.45; stroke-width: 1.2px; }
-.link.matters { stroke-dasharray: 5 3; }
+.link.effective { stroke-dasharray: 5 3; }
 .link.defines { stroke-width: 1px; stroke-opacity: 0.3; }
 .link.rel { stroke-dasharray: 1 3; stroke-linecap: round; stroke-width: 1.4px; }
 .link.expanded { stroke-opacity: 0.3; }
@@ -341,7 +341,7 @@ aside.side {
       <datalist id="names"></datalist>
       <label><input type="checkbox" id="show-states" checked> Solver states</label>
       <label><input type="checkbox" id="show-features" checked> Features</label>
-      <label><input type="checkbox" id="show-matters" checked> “Matters” edges</label>
+      <label title="Edges A → B where B's value takes effect only when A holds"><input type="checkbox" id="show-effective" checked> “Effective” edges</label>
       <details class="menu" id="relations-menu">
         <summary>Relations</summary>
         <div class="menu-body" id="relation-kinds"></div>
@@ -380,7 +380,7 @@ aside.side {
           <div class="item"><svg><path d="M13 1 L19 7 L13 13 L7 7 Z" style="fill:var(--surface-1);stroke:var(--ink-2)"/></svg>relation</div>
           <div class="head">Edges (dependency → dependent)</div>
           <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" class="link"/></svg>UNO reads it when…</div>
-          <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" class="link matters"/></svg>its value matters when…</div>
+          <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" class="link effective"/></svg>takes effect when…</div>
           <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" class="link rel"/></svg>relation</div>
           <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" class="link defines"/></svg>defines a solver state</div>
           <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" style="stroke:var(--focus-up);stroke-width:2"/></svg>focus: depends on</div>
@@ -490,7 +490,7 @@ const relKinds = [...new Set(nodes.filter(n => n.type === "relation").map(n => n
 const defaultView = () => ({
   focus: null, layout: DEFAULT_LAYOUT,
   highlight: null,                                 // { ids, mode: "closure" | "only", labels: {id: "1"} }
-  showStates: true, showFeatures: true, showMatters: true,
+  showStates: true, showFeatures: true, showEffective: true,
   showRelations: false, relKinds: new Set(relKinds.filter(k => !REL_DEFAULT_OFF.has(k))),
   primaryOnly: true, hideUnconnected: true, neighboursOnly: false, allLabels: false,
   order: { groups: null, first: [], last: [] },    // the order inside tree layers (see byGroupThenName)
@@ -499,7 +499,7 @@ const defaultView = () => ({
 const state = defaultView();
 
 function edgeAllowed(e) {
-  if (e.type === "matters" && !state.showMatters) return false;
+  if (e.type === "effective" && !state.showEffective) return false;
   if (e.type === "rel-in" || e.type === "rel-out") {
     if (!state.showRelations || !state.relKinds.has(e.rkind)) return false;
   }
@@ -700,7 +700,7 @@ function layoutTree(visNodes, E) {
   const preds = new Map(visNodes.map(n => [n.id, []]));
   for (const e of E) {
     if (e.type === "rel-out") continue;          // a relation hangs after its inputs, not before its targets
-    if (e.s === e.t) continue;                   // "matters when x≠0" on x itself: no ordering
+    if (e.s === e.t) continue;                   // "effective when x≠0" on x itself: no ordering
     preds.get(e.t).push(e.s);
   }
   // problem features get the first layer to themselves: every other node starts at the second
@@ -980,7 +980,7 @@ function showTooltip(n, ev, target) {
     el("strong", null, symbol(n), n.label),
     el("div", { class: "muted" }, describeType(n)),
     n.type === "option" ? el("div", null, "read when: ", el("code", null, n.active)) : null,
-    n.type === "option" && n.effective ? el("div", null, "matters when: ", el("code", null, n.effective)) : null,
+    n.type === "option" && n.effective ? el("div", null, "effective when: ", el("code", null, n.effective)) : null,
     n.type === "state" ? el("div", null, "= ", el("code", null, n.def)) : null,
     n.type === "relation" && n.when ? el("div", null, "when: ", el("code", null, n.when)) : null,
     n.type === "feature" ? el("div", null, n.desc) : null,
@@ -1055,7 +1055,7 @@ function neighbourList(id, dir) {
     .map(e => {
       const id = dir === "in" ? e.s : e.t;
       const text = e.text === byId.get(e.s).label || e.text === byId.get(e.t).label ? "" : e.text;
-      return { id, text: [e.type === "matters" ? "matters" : null, text].filter(Boolean).join(": ") };
+      return { id, text: [e.type === "effective" ? "effective" : null, text].filter(Boolean).join(": ") };
     })
     .sort((a, b) => byId.get(a.id).label.localeCompare(byId.get(b.id).label));
   return items.length ? el("ul", null, items.map(i => el("li", null, nodeLink(i.id, i.text)))) : el("p", { class: "muted" }, "none shown");
@@ -1073,7 +1073,7 @@ function renderDetail(n) {
     add("Group", n.group);
     add("Role", n.role);
     add("Read when", el("code", null, n.active));
-    add("Matters when", n.effective ? el("code", null, n.effective) : null);
+    add("Effective when", n.effective ? el("code", null, n.effective) : null);
     add("Special values", n.special.length ? n.special.join("; ") : null);
   } else if (n.type === "state") {
     add("Definition", el("code", null, n.def));
@@ -1216,12 +1216,12 @@ function setHighlightMode(mode) {
 }
 
 const controls = {
-  "show-states": "showStates", "show-features": "showFeatures", "show-matters": "showMatters",
+  "show-states": "showStates", "show-features": "showFeatures", "show-effective": "showEffective",
   "primary-only": "primaryOnly", "hide-unconnected": "hideUnconnected",
   "neighbours-only": "neighboursOnly", "all-labels": "allLabels",
 };
 const CONTROL_NAMES = {
-  showStates: "Solver states", showFeatures: "Features", showMatters: "“Matters” edges",
+  showStates: "Solver states", showFeatures: "Features", showEffective: "“Effective” edges",
   primaryOnly: "primary version only", hideUnconnected: "Hide unconnected", neighboursOnly: "Neighbours only",
   allLabels: "All labels", showRelations: "relation nodes",
 };
