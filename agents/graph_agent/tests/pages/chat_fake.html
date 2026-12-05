@@ -33,6 +33,22 @@ T.main(async () => {
   const sys = A().systemPrompt();
   T.check("system prompt: filled, with the node index", !sys.includes("{{") && sys.includes("state:FUNNEL | state")
     && sys.includes("hessian_model | option/ingredient") && sys.length > 15000, sys.length);
+  const sk = sys.indexOf("## Skill: visual_style (always on)"), ni = sys.indexOf("# Node index");
+  T.check("skills: visual_style is in the instructions, before the node index", sk > 0 && sk < ni
+    && sys.includes("Keep the structure; change only the arrangement") && !sys.includes("{{SKILLS}}"), [sk, ni]);
+  T.check("skills: no use_skill tool when every skill is always on", !A().toolDefs().some(t => t.function.name === "use_skill"));
+  // a second agent, with skills to load on demand, from the same core
+  const other = w.createAgent({ name: "test_agent", tools: [], systemPrompt: () => "You test.",
+    skills: [{ name: "tidy", description: "Rules for tidy moves; load before moving.", load: "on_demand", body: "Move tidily." },
+             { name: "base", description: "Always.", load: "always", body: "Always this." }] });
+  const op = other.systemPrompt(), ud = other.toolDefs().find(t => t.function.name === "use_skill");
+  T.check("skills: always-on joins the instructions, on-demand is listed", op.startsWith("You test.") && op.includes("## Skill: base (always on)")
+    && op.includes("Always this.") && op.includes("- tidy: Rules for tidy moves; load before moving.") && !op.includes("Move tidily."), op);
+  T.check("skills: use_skill offered, limited to on-demand skills", ud && JSON.stringify(ud.function.parameters.properties.name.enum) === '["tidy"]');
+  const got = await other.runTool("use_skill", JSON.stringify({ name: "tidy" }));
+  const bad = await other.runTool("use_skill", JSON.stringify({ name: "base" }));
+  T.check("skills: use_skill returns the instructions", got.ok && got.result.instructions === "Move tidily.", got);
+  T.check("skills: only listed skills can be loaded", !bad.ok && /must be one of tidy/.test(bad.error.error), bad);
   const defs = A().toolDefs().map(t => t.function.name);
   T.check("tools offered (UNO tools only with a UNO clone)", defs.includes("highlight") && defs.includes("get_path")
     && defs.includes("uno_read") === !!A().uno.ok, defs);

@@ -80,6 +80,8 @@ Use it to resolve "this", "here" or "why is this one…": it says what the user 
 - **Use plain Markdown:** short paragraphs, lists, inline code and fenced code. No HTML, no
   tables, no images.
 
+{{SKILLS}}
+
 # Node index
 
 {{NODE_INDEX}}

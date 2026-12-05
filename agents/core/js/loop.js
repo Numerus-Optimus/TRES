@@ -14,7 +14,12 @@
 //                              prep(args, ctx)         an action: checks its arguments and returns
 //                                                      a step; consecutive actions run via batch()
 //                              available?(ctx) }]      offered to the model only when true
-//   systemPrompt(ctx)       its instructions (built once per chat)
+//   systemPrompt(ctx)       its instructions (built once per chat); ctx.skills is the skills
+//                           section, to place where {{SKILLS}} is (else it is added at the end)
+//   skills?                 [{ name, description, load: "always" | "on_demand", body }]
+//                           (agents/core/skills.py builds them from skills/<name>/SKILL.md):
+//                           "always" ones join the instructions; "on_demand" ones are listed and
+//                           loaded with the use_skill tool the loop adds
 //   contextBlock(opts)      text put before each user message; opts.commit: it goes with one
 //   batch?(makers)          run action steps together (e.g. as one animation)
 //   describeCall?(name, a)  one line for the chat panel's tool chips
@@ -24,7 +29,42 @@
 function createAgent(def) {
   const MAX_ROUNDS = 25, RESULT_MAX = 24000, KEEP_FULL_TURNS = 3, SHORTENED = 300;
   const STORE = `tres-chat-${def.name}-v1`, TOKEN_STORE = "tres-token";
-  const TOOLS = def.tools;
+
+  // ------------------------------------------------------------------------------------------ //
+  // skills: "always" ones join the instructions; "on_demand" ones are listed by name and
+  // description, and the agent loads one with use_skill when it applies
+  // ------------------------------------------------------------------------------------------ //
+  const SKILLS = (def.skills || []).filter(sk => sk && sk.name && sk.body);
+  const ON_DEMAND = SKILLS.filter(sk => sk.load !== "always");
+  const useSkill = {
+    name: "use_skill", kind: "read",
+    description: "Load one of your skills (listed in your instructions under Skills): its instructions come back. Load a skill when its description says it applies, before you act.",
+    parameters: { type: "object", properties: { name: { type: "string", enum: ON_DEMAND.map(sk => sk.name),
+      description: "The skill's name." } }, required: ["name"] },
+    run: a => { const sk = ON_DEMAND.find(x => x.name === a.name); return { skill: sk.name, instructions: sk.body }; },
+  };
+
+  /** The skills part of the instructions ("" without skills). */
+  function skillsSection() {
+    if (!SKILLS.length) return "";
+    const out = ["# Skills", "", "Skills add to these instructions. Follow them as part of your instructions."];
+    for (const sk of SKILLS.filter(x => x.load === "always")) out.push("", `## Skill: ${sk.name} (always on)`, "", sk.body.trim());
+    if (ON_DEMAND.length) {
+      out.push("", "## Skills to load when they apply", "", "Load one with use_skill when its description fits what you are about to do:");
+      for (const sk of ON_DEMAND) out.push(`- ${sk.name}: ${sk.description}`);
+    }
+    return out.join("\n");
+  }
+
+  /** The agent's instructions with its skills: where its prompt says {{SKILLS}}, else at the end. */
+  function instructions() {
+    const section = skillsSection();
+    const text = String(def.systemPrompt(Object.assign(ctx(), { skills: section })));
+    if (!section || text.includes(section)) return text.replaceAll("{{SKILLS}}", "");
+    return text.includes("{{SKILLS}}") ? text.replaceAll("{{SKILLS}}", section) : `${text}\n\n${section}`;
+  }
+
+  const TOOLS = [...def.tools, ...(ON_DEMAND.length ? [useSkill] : [])];
   const BY_NAME = new Map(TOOLS.map(t => [t.name, t]));
   const ctx = () => ({ uno: agent.uno, health: agent.health, api, apiJson,
     signal: agent.controller ? agent.controller.signal : undefined });
@@ -210,7 +250,7 @@ function createAgent(def) {
     if (!text) return;
     if (agent.busy) throw new Error("the agent is still answering");
     if (!agent.adapter) throw new Error("no model is connected");
-    if (!agent.system) agent.system = def.systemPrompt(ctx());
+    if (!agent.system) agent.system = instructions();
     const context = def.contextBlock ? def.contextBlock({ commit: true }) : "";
     agent.history.push({ role: "user", content: context ? `${context}\n\n${text}` : text, display: text, t: Date.now() });
     save();
@@ -452,7 +492,7 @@ function createAgent(def) {
     enabled: false, adapter: null, model: null, models: [], history: [], busy: false, controller: null,
     token: null, health: null, uno: { ok: false }, llmConfigured: false, system: null, ui: null,
     send, stop, newChat, useAdapter, boot, setModel, api, apiJson, runTool, runActs, validate, toolDefs, buildMessages,
-    systemPrompt: () => def.systemPrompt(ctx()),
+    systemPrompt: instructions, skills: SKILLS,
     contextBlock: () => (def.contextBlock ? def.contextBlock() : ""),
     describeCall: (name, args) => (def.describeCall ? def.describeCall(name, args) : name),
     limits: { MAX_ROUNDS, RESULT_MAX, KEEP_FULL_TURNS },

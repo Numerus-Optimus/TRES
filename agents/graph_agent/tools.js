@@ -9,6 +9,7 @@
 // It runs in the option graph page, which loads it after the loop and before the chat panel.
 
 const GRAPH_AGENT_PROMPT = /*__PROMPT:agents/graph_agent/prompt.md__*/null;
+const GRAPH_AGENT_SKILLS = /*__SKILLS:agents/graph_agent/skills__*/null;    // skills/<name>/SKILL.md
 
 const graphAgent = (() => {
   // ------------------------------------------------------------------------------------------ //
@@ -87,6 +88,11 @@ const graphAgent = (() => {
         if (f.relation_kinds) { f.relations = f.relation_kinds; delete f.relation_kinds; }
         return tresGraph.prepare.filter(f);
       }),
+    act("reorder", "Change the order of the nodes inside every column of the tree (top to bottom in the left-to-right tree; left to right in the top-down tree), then let the layout place them again with its own spacing and centring: the columns stay where they are. groups: node groups to put first, in this order; the others follow in the default order (state, feature, ingredient, discrete, numeric, relation). first / last: nodes to put at the top / bottom of their own column. groups: [] alone restores the default order. Kept until reset_view.",
+      obj({ groups: { type: "array", items: { type: "string", enum: GROUPS }, description: "Groups to put first, in this order: state (solver states), feature, ingredient, discrete, numeric, relation." },
+        first: Object.assign({}, ids, { minItems: 0, description: "Nodes to put at the top of their own column (at most 40)." }),
+        last: Object.assign({}, ids, { minItems: 0, description: "Nodes to put at the bottom of their own column (at most 40)." }) }),
+      a => tresGraph.prepare.reorder(a)),
     act("set_layout", "Switch the layout: tree-lr (left to right, the default), tree-td (top down) or force.",
       obj({ layout: str("The layout.", { enum: ["tree-lr", "tree-td", "force"] }) }, ["layout"]), a => tresGraph.prepare.setLayout(a.layout)),
     act("reset_view", "Undo the agent's changes to the view: moved nodes, notes, caption, focus and highlight.",
@@ -124,7 +130,8 @@ const graphAgent = (() => {
       : `The UNO tools are not available in this session (${ctx.uno.error || "no UNO clone"}): say so if the user asks about the code.`;
     return String(GRAPH_AGENT_PROMPT || "You explain UNO's option graph.\n\n{{NODE_INDEX}}")
       .replaceAll("{{UNO_VERSION}}", meta.uno_version).replaceAll("{{UNO_COMMIT}}", meta.uno_commit || "unknown")
-      .replaceAll("{{UNO_STATUS}}", unoStatus).replaceAll("{{NODE_INDEX}}", nodeIndex());
+      .replaceAll("{{UNO_STATUS}}", unoStatus).replaceAll("{{SKILLS}}", ctx.skills || "")
+      .replaceAll("{{NODE_INDEX}}", nodeIndex());
   }
 
   const seen = { seq: 0 };                         // the user's actions up to here were reported
@@ -180,6 +187,11 @@ const graphAgent = (() => {
       case "set_filters": return `changed filters: ${Object.keys(a).join(", ")}`;
       case "set_layout": return `switched the layout to ${a.layout}`;
       case "reset_view": return "reset the view";
+      case "reorder": return Array.isArray(a.groups) && !a.groups.length && !(a.first || []).length && !(a.last || []).length
+        ? "restored the order in the columns"
+        : `reordered the columns${Array.isArray(a.groups) && a.groups.length ? `: ${a.groups.join(", ")} first` : ""}`
+          + ((a.first || []).length ? `; ${names(a.first, 3)} at the top` : "") + ((a.last || []).length ? `; ${names(a.last, 3)} at the bottom` : "");
+      case "use_skill": return `read the skill ${a.name}`;
       case "uno_ls": return `listed UNO ${a.path || "/"}`;
       case "uno_read": return `read UNO ${a.path}${a.from ? `:${a.from}${a.to ? `-${a.to}` : ""}` : ""}`;
       case "uno_grep": return `searched UNO for /${a.pattern}/${a.path ? ` in ${a.path}` : ""}`;
@@ -188,7 +200,7 @@ const graphAgent = (() => {
   }
 
   return {
-    name: "graph_agent", tools, systemPrompt, contextBlock, describeCall, nodeIndex,
+    name: "graph_agent", tools, skills: GRAPH_AGENT_SKILLS || [], systemPrompt, contextBlock, describeCall, nodeIndex,
     batch: makers => tresGraph.batch(makers),       // the actions of one reply: one motion
     onStop: () => agentQueue.interrupt(),           // stop the running animation too
     onNewChat: () => { seen.seq = eventLog.seq; },

@@ -446,12 +446,26 @@ for (const n of nodes) {
   measure.font = `${n.cls === "ingredient" ? "600 " : ""}11px system-ui, -apple-system, "Segoe UI", sans-serif`;
   n.lw = n.type === "state" ? 0 : measure.measureText(n.label).width;
 }
-// order of the nodes within a tree layer, from the top (left, top → down): solver states, problem
-// features (which have their layer to themselves), ingredients, discrete options, numeric options,
-// relations; alphabetical within each group
+// order of the nodes within a tree layer, from the top (left, top → down): by default solver states,
+// problem features (which have their layer to themselves), ingredients, discrete options, numeric
+// options, relations; alphabetical within each group. state.order changes it (the agent's reorder):
+// the groups it lists come first, in that order, the others after in the default order; nodes in
+// order.first go to the top of their layer, those in order.last to the bottom.
 const GROUP_RANK = { state: 0, feature: 1, ingredient: 2, discrete: 3, numeric: 4, relation: 5 };
-const groupRank = n => GROUP_RANK[n.type === "option" ? n.cls : n.type];
-const byGroupThenName = (a, b) => groupRank(a) - groupRank(b) || a.label.localeCompare(b.label, "en");
+const GROUPS = Object.keys(GROUP_RANK);
+const groupOf = n => (n.type === "option" ? n.cls : n.type);
+const groupRank = n => {
+  const order = state.order, g = groupOf(n);
+  const i = order && order.groups ? order.groups.indexOf(g) : -1;
+  return i >= 0 ? i - GROUPS.length : GROUP_RANK[g];
+};
+const pinRank = n => {
+  const order = state.order;
+  if (!order) return 0;
+  const f = order.first.indexOf(n.id), l = order.last.indexOf(n.id);
+  return f >= 0 ? f - 1000 : l >= 0 ? 1000 + l : 0;
+};
+const byGroupThenName = (a, b) => pinRank(a) - pinRank(b) || groupRank(a) - groupRank(b) || a.label.localeCompare(b.label, "en");
 const LAYOUTS = ["tree-lr", "tree-td", "force"];
 const DEFAULT_LAYOUT = "tree-lr";
 
@@ -464,6 +478,7 @@ const defaultView = () => ({
   showStates: true, showFeatures: true, showMatters: true,
   showRelations: false, relKinds: new Set(relKinds.filter(k => !REL_DEFAULT_OFF.has(k))),
   primaryOnly: true, hideUnconnected: true, neighboursOnly: false, allLabels: false,
+  order: { groups: null, first: [], last: [] },    // the order inside tree layers (see byGroupThenName)
 });
 const state = defaultView();
 

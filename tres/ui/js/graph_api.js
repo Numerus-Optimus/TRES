@@ -245,6 +245,7 @@ const tresGraph = (() => {
       layout: state.layout, filters: filters(),
       visible: { nodes: counts, edges: current.E.length },
       moved: [...agentPos[state.layout].keys()],
+      order: state.order.groups || state.order.first.length || state.order.last.length ? state.order : "default",
       notes: Object.fromEntries(notes),
       narration: narrationEl.hidden ? null : narrationEl.textContent,
     };
@@ -551,8 +552,29 @@ const tresGraph = (() => {
     };
   };
 
+  /** The order inside every tree layer (columns left → right, rows top → down), re-laid out with
+   *  the layout's own spacing and centring. groups: listed first, in order; first / last: nodes
+   *  to the top / bottom of their own layer. groups: [] alone restores the default order. */
+  prepare.reorder = ({ groups = null, first = [], last = [] } = {}) => {
+    if (groups !== null && (!Array.isArray(groups) || groups.some(g => !GROUPS.includes(g)) || new Set(groups).size !== groups.length))
+      throw new GraphError(`groups must be distinct group names from: ${GROUPS.join(", ")}`);
+    const f = first && first.length ? resolveMany(first) : [];
+    const l = last && last.length ? resolveMany(last) : [];
+    if (groups === null && !f.length && !l.length) throw new GraphError("give groups, first and/or last (groups: [] restores the default order)");
+    if (f.some(id => l.includes(id))) throw new GraphError("a node cannot be both first and last");
+    return () => {
+      logEvent("reorder", { groups, first: f, last: l });
+      state.order = { groups: groups && groups.length ? [...groups] : null, first: f, last: l };
+      if (state.layout === "force") relayout();         // no layers to reorder
+      else update({ layout: "settle", fitView: false });
+      return { result: { order: view().order, applies_to: state.layout === "force"
+        ? "the tree layouts (the force layout has no columns)" : state.layout === "tree-td" ? "every row" : "every column" } };
+    };
+  };
+
   prepare.reset = () => () => {
     logEvent("reset");
+    state.order = defaultView().order;
     for (const m of Object.values(agentPos)) m.clear();
     notes.clear();
     narrationEl.textContent = "";
@@ -567,15 +589,15 @@ const tresGraph = (() => {
 
   // the commands: check now (GraphError at once), play later
   const command = name => (...args) => act(prepare[name](...args));
-  const [highlight, focus, clear, fitTo, arrange, move, annotate, unannotate, narrate, filter, setLayout, reset] =
-    ["highlight", "focus", "clear", "fit", "arrange", "move", "annotate", "unannotate", "narrate", "filter", "setLayout", "reset"]
+  const [highlight, focus, clear, fitTo, arrange, move, annotate, unannotate, narrate, filter, setLayout, reset, reorder] =
+    ["highlight", "focus", "clear", "fit", "arrange", "move", "annotate", "unannotate", "narrate", "filter", "setLayout", "reset", "reorder"]
       .map(command);
 
   return {
     // read
     find, node, neighbours, path, view, selection, suggest,
     // act
-    highlight, focus, clear, fit: fitTo, arrange, move, annotate, unannotate, narrate, filter, setLayout, reset,
+    highlight, focus, clear, fit: fitTo, arrange, move, annotate, unannotate, narrate, filter, setLayout, reset, reorder,
     // several commands as one motion: batch([() => prepare.move(...), ...])
     prepare, batch,
     GraphError, limits: { MAX_IDS, MAX_NOTES, NOTE_LEN, NARRATION_LEN },

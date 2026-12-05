@@ -187,6 +187,42 @@ T.main(async () => {
     && mixed[2].ok && d.getElementById("narration").textContent === "still played", mixed.map(o => o.ok));
   await G.reset();
 
+  // ---- reorder: a different order inside every column, same columns, spacing and centring ----------
+  await G.reset();
+  const cols = () => {                                     // column x -> nodes sorted top to bottom
+    const m = new Map();
+    for (const g of T.nodes()) { const n = g.__data__, k = Math.round(n.x); (m.get(k) || m.set(k, []).get(k)).push(n); }
+    for (const ns of m.values()) ns.sort((a, b) => a.y - b.y);
+    return m;
+  };
+  const groupOfN = n => (n.type === "option" ? n.cls : n.type);
+  const before = cols(), xs0 = new Map(T.nodes().map(g => [g.__data__.id, Math.round(g.__data__.x)]));
+  m0 = P.MOTION.tweens;
+  r = await G.reorder({ groups: ["numeric"] });
+  const after = cols();
+  const numericFirst = [...after.values()].every(ns => {
+    const firstOther = ns.findIndex(n => groupOfN(n) !== "numeric");
+    return firstOther < 0 || ns.slice(firstOther).every(n => groupOfN(n) !== "numeric");
+  });
+  T.check("reorder: numeric nodes at the top of every column", r.ok && numericFirst && P.MOTION.tweens - m0 === 1, r);
+  T.check("reorder: every node stays in its column", T.nodes().every(g => Math.round(g.__data__.x) === xs0.get(g.__data__.id)));
+  const centred = [...after.values()].every(ns => near((ns[0].y + ns.at(-1).y) / 2, 0, 1.5));
+  const gaps = m => [...m.values()].flatMap(ns => ns.slice(1).map((n, i) => Math.round(n.y - ns[i].y)));
+  const g0 = new Set(gaps(before)), g1 = gaps(after);
+  T.check("reorder: columns still centred, the layout's spacing kept", centred && g1.every(g => g0.has(g) || (g >= 20 && g <= 30)),
+    { centred, newGaps: [...new Set(g1)].filter(g => !g0.has(g)) });
+  T.check("reorder: view reports it", JSON.stringify(G.view().order.groups) === '["numeric"]');
+  await G.reorder({ first: ["hessian_model"] });
+  const colH = [...cols().values()].find(ns => ns.some(n => n.id === "hessian_model"));
+  T.check("reorder first: a node to the top of its own column", colH[0].id === "hessian_model", colH.slice(0, 3).map(n => n.id));
+  T.check("reorder: bad arguments refused", throws(() => G.reorder({ groups: ["options"] })) && throws(() => G.reorder({}))
+    && throws(() => G.reorder({ first: ["hessian_model"], last: ["hessian_model"] })) && throws(() => G.reorder({ groups: ["numeric", "numeric"] })));
+  await G.reorder({ groups: [] });
+  T.check("reorder groups: [] restores the default order", G.view().order === "default");
+  await G.reorder({ groups: ["discrete"] });
+  await G.reset();
+  T.check("reset restores the default order", G.view().order === "default");
+
   // ---- Reset view: back to the starting view, whatever the user and the agent changed -------------------
   T.toggle("show-states"); T.toggle("all-labels"); T.toggle("show-relations");
   T.setLayout("tree-td");

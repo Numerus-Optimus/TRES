@@ -94,6 +94,12 @@ The agent lives in `agents/` (see below). The page, helper and agent have their 
 
 What you use directly stays in `tres/ui/`: the pages, the local server (`python -m tres.ui.serve`), the chat panel and its settings. A new agent is a new folder with its own instructions and tools, built on `agents/core/`.
 
+An agent can have **skills**: `agents/<agent>/skills/<name>/SKILL.md`, a short front matter (`name`, `description`, `load`) followed by instructions in Markdown, in the format of Anthropic's Agent Skills.
+- **`load: always`:** the skill is part of the agent's instructions from the start.
+- **`load: on_demand`** (the default): the agent sees only the name and description, and loads the skill with its `use_skill` tool when it applies.
+
+Skills are built into the page like the agent's `prompt.md`, so rebuild the page (`python -m tres.ui.build_option_graph`) after editing one. The graph agent's first skill is `visual_style` (always on). Its first rule: when it rearranges the graph, the result keeps the same columns, spacing and centring. For example, "move the numeric nodes of each column to the top" becomes one `reorder`, which changes the order inside every column and lets the layout place the nodes again.
+
 ## References
 * [Vanaret & Leyffer. Implementing a unified solver for nonlinearly constrained optimization. MPC (2026)](https://link.springer.com/article/10.1007/s12532-026-00310-9)
 * [Uno, a unified solver for nonlinearly constrained optimization](https://unosolver.readthedocs.io/en/latest/)

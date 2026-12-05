@@ -47,10 +47,11 @@ PAGE_FILE = serve.PAGE
 # (name, kind): "py" = CHECK_MODULES[name].run(ctx); "page" = <name>.html in PAGE_DIRS; "file" = the page
 # opened from disk; "live" = a page through a helper connected to the mock model API; "setup" = the
 # same with no model API yet, set up from the page
-GROUPS = [("probe", "py"), ("serve", "py"), ("static", "file"), ("layout", "page"), ("panel", "page"),
+GROUPS = [("probe", "py"), ("skills", "py"), ("serve", "py"), ("static", "file"), ("layout", "page"), ("panel", "page"),
           ("commands", "page"), ("select", "page"), ("setup", "setup"),
           ("chat_fake", "page"), ("chat_live", "live"), ("finish", "page")]
-CHECK_MODULES = {"probe": "agents.core.tests.check_probe", "serve": "tres.ui.tests.check_serve"}
+CHECK_MODULES = {"probe": "agents.core.tests.check_probe", "skills": "agents.core.tests.check_skills",
+                 "serve": "tres.ui.tests.check_serve"}
 LIVE_KEY = "live-test-key-4b1d"
 
 

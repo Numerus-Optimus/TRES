@@ -5,7 +5,8 @@ Reads only ``tres/core/uno_config_options.json`` (built by tres/core/build_optio
 so the catalogue stays the single source of truth, and fills the template
 ``tres/ui/option_graph.html`` with the graph data. Each ``<script src="…"></script>`` naming a
 file in ``tres/ui/js/`` or ``agents/`` is replaced by that file's text, and each
-``/*__PROMPT:<path>__*/null`` by that file (an agent's instructions) as a string, so the page stays
+``/*__PROMPT:<path>__*/null`` by that file (an agent's instructions) as a string, and each
+``/*__SKILLS:<folder>__*/null`` by the agent's skills (agents/core/skills.py), so the page stays
 one file. It loads D3 from ``docs/vendor/d3.min.js`` and needs no server. Run from the repo root:
 
     python -m tres.ui.build_option_graph
@@ -35,6 +36,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+from agents.core.skills import load_skills
 from tres.core.build_option_docs import render
 from tres.core.search_space import CATALOG_PATH, load_catalog
 from tres.core.utils import REPO_ROOT
@@ -47,6 +49,7 @@ PLACEHOLDER = "/*__GRAPH_DATA__*/null"
 # scripts inlined into the page: the page's own (js/…) and the agents' (../../agents/…)
 SCRIPT_TAG = re.compile(r'<script src="((?:js/|\.\./\.\./agents/)[\w./-]+\.js)"></script>')
 PROMPT_TAG = re.compile(r"/\*__PROMPT:([\w./-]+)__\*/null")      # an agent's instructions, by repo path
+SKILLS_TAG = re.compile(r"/\*__SKILLS:([\w./-]+)__\*/null")      # an agent's skills folder, by repo path
 UNO_GITHUB = "https://github.com/cvanaret/Uno"
 
 # Option kind -> colour class. A node-link graph puts any two nodes side by side, so node colour
@@ -273,11 +276,18 @@ def inline_scripts(template: str) -> str:
 
 
 def inline_prompts(page: str) -> str:
-    """Replace each /*__PROMPT:<repo path>__*/null with that file's text as a JS string."""
-    def sub(m: re.Match) -> str:
+    """Replace each /*__PROMPT:<repo path>__*/null with that file's text as a JS string, and each
+    /*__SKILLS:<repo folder>__*/null with the skills found there, as a JS array."""
+    def prompt(m: re.Match) -> str:
         text = _repo_file(REPO_ROOT / m.group(1)).read_text()
         return json.dumps(text, ensure_ascii=False).replace("</", "<\\/")
-    return PROMPT_TAG.sub(sub, page)
+
+    def skills(m: re.Match) -> str:
+        folder = (REPO_ROOT / m.group(1)).resolve()
+        if REPO_ROOT not in folder.parents:
+            raise ValueError(f"{m.group(1)} is not a folder in the repository")
+        return json.dumps(load_skills(folder), ensure_ascii=False).replace("</", "<\\/")
+    return SKILLS_TAG.sub(skills, PROMPT_TAG.sub(prompt, page))
 
 
 def main() -> int:
