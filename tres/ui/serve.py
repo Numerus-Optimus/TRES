@@ -556,12 +556,25 @@ def make_server(cfg: Config, handler=Handler, socket_path=None):
 # --------------------------------------------------------------------------- #
 # Running in the background: --ensure / --restart / --stop / --status
 # --------------------------------------------------------------------------- #
-def state_files() -> dict:
-    """~/.tres/mc.<host>.{pid,log,token}: ordinary files, so they may live in the shared home."""
-    d = Path.home() / ".tres"
+def node_tag() -> str:
+    """This machine, as of this boot: <short host name>-<8 hex of the kernel's boot id>. Every
+    Improv login node calls itself improv.lcrc.anl.gov, so the host name alone would make the
+    login nodes share one set of files in the shared home (found on Improv, 2026-12-05); the boot
+    id also keeps a pid file from before a reboot from naming some other process."""
     host = socket.gethostname().split(".")[0]
-    return {"dir": d, "pid": d / f"mc.{host}.pid", "log": d / f"mc.{host}.log",
-            "token": d / f"mc.{host}.token"}
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-", "")[:8]
+    except OSError:
+        boot = ""
+    return f"{host}-{boot}" if boot else host
+
+
+def state_files() -> dict:
+    """~/.tres/mc.<node tag>.{pid,log,token}: ordinary files, so they may live in the shared home."""
+    d = Path.home() / ".tres"
+    tag = node_tag()
+    return {"dir": d, "pid": d / f"mc.{tag}.pid", "log": d / f"mc.{tag}.log",
+            "token": d / f"mc.{tag}.token"}
 
 
 def _alive(pid: int) -> bool:
@@ -572,13 +585,24 @@ def _alive(pid: int) -> bool:
         return False
 
 
+def _is_helper(pid: int) -> bool:
+    """The process is a background helper (where /proc exists to tell), never some other one."""
+    try:
+        argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return _alive(pid)                    # no /proc: trust the pid file
+    return b"tres.ui.serve" in argv and b"--background-child" in argv
+
+
 def _running_pid() -> int | None:
     f = state_files()["pid"]
     try:
         pid = int(f.read_text().split()[0])
     except (OSError, ValueError, IndexError):
         return None
-    return pid if _alive(pid) else None
+    return pid if _alive(pid) and _is_helper(pid) else None
 
 
 def _health(sock: Path, token: str, public_port: int) -> bool:

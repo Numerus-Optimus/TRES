@@ -189,6 +189,18 @@ def run(ctx) -> Checks:
         time.sleep(0.5)
         c("--stop: stopped, socket and pid file gone", "stopped" in r4.stdout and not sock2.exists()
           and not list(home.joinpath(".tres").glob("mc.*.pid")), (r4.stdout, sock2.exists()))
+        from tres.ui.serve import node_tag
+        c("the files are named by host and boot (login nodes may share a host name)",
+          tokf is not None and tokf.name == f"mc.{node_tag()}.token" and "-" in node_tag(),
+          (tokf, node_tag()))
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        home.joinpath(".tres", f"mc.{node_tag()}.pid").write_text(f"{other.pid}\n")
+        r5 = subprocess.run([sys.executable, "-m", "tres.ui.serve", "--stop"], cwd=REPO, env=env,
+                            capture_output=True, text=True, timeout=60)
+        c("--stop never signals a process that is not the helper (a stale or foreign pid file)",
+          "not running" in r5.stdout and other.poll() is None, (r5.stdout, other.poll()))
+        other.kill()
+        other.wait()
     return c
 
 
