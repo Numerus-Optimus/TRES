@@ -61,10 +61,10 @@ The scripts that scrape the CUTE models and translate them from AMPL `.mod` to `
 Served by a small local helper, the graph gets a **chat** docked along its bottom: an agent that explains options and drives the graph for you. Drag the chat's top edge to resize it, or fold it with ▾; the node details stay in the side panel. It can highlight nodes (as a click does, or just a chain, numbered step by step), lay a group out beside the node it explains, pin notes and captions, change filters and layouts, and undo all of it. It sees your clicks, so "why is this one here?" refers to what you are looking at. Its actions in one reply play together as one short motion (0.3 s): every node moves at once and the view follows. Clicking or changing the view while it animates stops it. It answers from the catalogue, and when asked about the code, from UNO's source at the commit the catalogue was built from, citing `path:line`.
 
 ```bash
-python -m tres.ui.serve --open              # prints and opens http://127.0.0.1:8765/?token=…
+python -m tres.ui.serve                     # prints http://127.0.0.1:8765/?token=…: open that link yourself
 ```
 
-The agent reads UNO's source from a full clone of UNO, at the commit the catalogue was built from; the clone's checked-out branch does not matter. By default the helper uses a clone named `Uno` next to this checkout (`../Uno`). Another location goes in `TRES_UNO_SRC`, `--uno PATH`, or `uno_src` in the local settings file below.
+It opens no browser by itself; add `--open` to have it open the link in your default browser. The agent reads UNO's source from a full clone of UNO, at the commit the catalogue was built from; the clone's checked-out branch does not matter. By default the helper uses a clone named `Uno` next to this checkout (`../Uno`). Another location goes in `TRES_UNO_SRC`, `--uno PATH`, or `uno_src` in the local settings file below.
 
 The model API is any OpenAI-compatible API (e.g. your lab's). The first time you open the page, the chat asks for it in two steps:
 1. **The address.** Pick a saved address or enter a new one: the part before `/chat/completions`, with `/v1` added if missing. The helper checks that it answers, and saves it in `tres/ui/settings.local.json`, which git ignores, so a lab's address is never published.

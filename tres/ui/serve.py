@@ -487,7 +487,8 @@ def main(argv=None) -> int:
     ap.add_argument("--commit", help="UNO commit to read (default: the one the catalogue was built from)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-llm", action="store_true", help="no model API: graph and UNO only")
-    ap.add_argument("--open", action="store_true", help="open the page in the default browser")
+    ap.add_argument("--open", action="store_true",
+                    help="also open the page in the default browser (by default it only prints the link)")
     ap.add_argument("--quiet", action="store_true", help="no request log")
     args = ap.parse_args(argv)
 
