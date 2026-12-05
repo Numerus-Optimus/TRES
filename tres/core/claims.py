@@ -115,6 +115,12 @@ class FileClaims:
         self.held[sha] = {"claimed": now, "last_start": now}
         if how != "claimed":
             append_event(self.pool, how, self.node, self.job, problem=rec["problem"])
+        # Another runner may have finished this problem just before releasing it: read the
+        # newest results before starting any of its solves.
+        runner.on_claimed(sha)
+        if not runner.pending_here(sha):
+            self.release(sha)
+            return False
         return True
 
     def _take_over(self, sha, runner, why) -> bool:
@@ -168,7 +174,8 @@ class FileClaims:
             self.held[sha]["last_start"] = time.time()
 
     def after_solve(self, sha, runner):
-        if sha in self.held and not runner.pending_here(sha):
+        # release only when nothing of this problem is pending or still running here
+        if sha in self.held and not runner.pending_here(sha) and not runner.running_here(sha):
             self.release(sha)
 
     def release(self, sha):

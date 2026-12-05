@@ -175,6 +175,15 @@ class Runner:
                 self.by_problem[self.work.solves[self.work.attempts[a][0]]["problem"]].add(a)
         return changed
 
+    def on_claimed(self, sha: str) -> None:
+        """A problem was just claimed: read results other runners wrote since the last poll."""
+        if self.work.read_results():
+            for a in [a for a in self.by_problem.get(sha, set()) if a in self.work.done]:
+                self.by_problem[sha].discard(a)
+
+    def running_here(self, sha: str) -> bool:
+        return any(info["sha"] == sha for info in self.running.values())
+
     def pending_here(self, sha: str) -> bool:
         """Whether problem `sha` still has a pending, unparked attempt not yet started."""
         for a in self.by_problem.get(sha, ()):
@@ -277,6 +286,9 @@ class Runner:
             sha = self.work.solves[self.work.attempts[a][0]]["problem"]
             if not self.claims.can_run(sha, self, idle_ok=idle_ok):
                 i += 1
+                continue
+            if a in self.work.done:         # finished elsewhere (read when claiming)
+                self.order.pop(i)
                 continue
             if not self.start(a):
                 break                      # strict order: wait for enough free cores
