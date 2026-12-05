@@ -5,7 +5,8 @@ The base URL of an OpenAI-compatible API ({base}/models, {base}/chat/completions
 
     {"llm_base_url": "https://your-lab-host/…/v1", "llm_base_urls": ["…", "…"]}
 
-``uno_src`` (optional) is the UNO clone the agent reads; without it (and without
+``cluster_*`` keys say where ``python -m tres.core.push`` sends files (see CLUSTER_DEFAULTS) and
+``pool_dir`` which pool Mission Control shows. ``uno_src`` (optional) is the UNO clone the agent reads; without it (and without
 ``TRES_UNO_SRC``) a clone named ``Uno`` next to this checkout is used. ``llm_base_url`` is the one in use; ``llm_base_urls`` the ones offered when you set the API up in
 the page, which also saves the address you pick there. (``settings.local.example.json`` shows the
 format; .gitignore keeps the local file out of the repository, so a lab's address is never
@@ -55,6 +56,31 @@ def uno_src() -> str | None:
         return str(p if p.is_absolute() else (REPO_ROOT / p).resolve())
     sibling = REPO_ROOT.parent / "Uno"
     return str(sibling) if (sibling / ".git").exists() else None
+
+
+CLUSTER_DEFAULTS = {
+    "cluster_host": "improv",                 # an ssh host alias with a shared ControlMaster
+    "cluster_checkout": "TRES",               # the TRES checkout there, relative to its home
+    "cluster_pool": "",                       # the pool there (absolute, e.g. project space)
+    "cluster_src": "src/uno-build-inputs",    # UNO build inputs there, relative to its home
+    "cluster_python": "module load miniforge3/25.3.0 && python3",
+    "meson_tarball": "",                      # meson-1.10.1.tar.gz on this machine (push uno-src)
+    "pool_dir": "",                           # the pool Mission Control shows (serve --pool)
+}
+
+
+def cluster_settings() -> dict:
+    """Where `python -m tres.core.push` sends files: CLUSTER_DEFAULTS overridden by the local
+    file's keys of the same names. The values name your cluster account's paths, so they live
+    only in the local, untracked file."""
+    local = local_settings()
+    return {k: local.get(k, v) for k, v in CLUSTER_DEFAULTS.items()}
+
+
+def pool_dir() -> str | None:
+    """The pool Mission Control shows: TRES_POOL, else pool_dir in the local file, else None."""
+    v = os.environ.get("TRES_POOL") or local_settings().get("pool_dir")
+    return str(Path(str(v)).expanduser()) if v else None
 
 
 def llm_key() -> str:

@@ -1,4 +1,11 @@
 {
   "llm_base_url": "https://your-lab-host/path/v1",
-  "uno_src": "../Uno"
+  "uno_src": "../Uno",
+  "cluster_host": "improv",
+  "cluster_checkout": "TRES",
+  "cluster_pool": "/lcrc/project/<project>/tres/pool",
+  "cluster_src": "src/uno-build-inputs",
+  "cluster_python": "module load miniforge3/25.3.0 && python3",
+  "meson_tarball": "/path/to/meson-1.10.1.tar.gz",
+  "pool_dir": ""
 }
