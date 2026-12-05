@@ -1,0 +1,20 @@
+#!/bin/bash -l
+# Improv smoke test, job B (plans: Step 5): two one-node subjobs share a pool through claims.
+# First they check what claims rely on, across the two nodes (gpfs_check.py: exclusive create and
+# rename, and how soon one node sees the other's appends), then each runs the pool.
+#   qsub -v POOL=/lcrc/project/<project>/tres/pools/smoke-<date> smoke_b.pbs
+#PBS -A <project>
+#PBS -q debug
+#PBS -J 1-2
+#PBS -r y
+#PBS -l select=1:ncpus=128
+#PBS -l walltime=00:20:00
+#PBS -N tres-smoke-b
+#PBS -j oe
+#PBS -m ae
+set -euo pipefail
+: "${POOL:?set POOL with qsub -v POOL=...}"
+cd "${TRES_CHECKOUT:-$HOME/TRES}"
+module load miniforge3/25.3.0
+python3 scripts/lcrc/gpfs_check.py "$POOL/../gpfs-check-${PBS_JOBID%%[*}" "${PBS_ARRAY_INDEX:-1}" || true
+exec python3 -m tres.core.pool run "$POOL" --shared --cores "${TRES_CORES:-127}" ${TRES_RUN_ARGS:-}

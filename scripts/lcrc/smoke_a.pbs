@@ -1,0 +1,18 @@
+#!/bin/bash -l
+# Improv smoke test, job A (plans: Step 5): the UNO acceptance checks on a compute node, then a
+# pool runner on one node, started with exec so that qsig and qdel reach it.
+#   qsub -v POOL=/lcrc/project/<project>/tres/pools/smoke-<date> smoke_a.pbs
+#PBS -A <project>
+#PBS -q debug
+#PBS -l select=1:ncpus=128
+#PBS -l walltime=00:25:00
+#PBS -N tres-smoke-a
+#PBS -j oe
+#PBS -m ae
+set -euo pipefail
+: "${POOL:?set POOL with qsub -v POOL=...}"
+cd "${TRES_CHECKOUT:-$HOME/TRES}"
+module load miniforge3/25.3.0
+bash scripts/lcrc/check_uno.sh "$HOME/opt/uno/2.9.3-3b35ade3-improv/bin/uno_ampl" problems/HS_model \
+  --ref scripts/lcrc/uno_reference
+exec python3 -m tres.core.pool run "$POOL" --cores "${TRES_CORES:-127}" ${TRES_RUN_ARGS:-}
