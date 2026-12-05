@@ -49,10 +49,11 @@ PAGE_FILE = serve.PAGE
 # same with no model API yet, set up from the page
 GROUPS = [("probe", "py"), ("skills", "py"), ("serve", "py"), ("pool", "py"), ("claims", "py"), ("static", "file"), ("shell", "page"), ("layout", "page"), ("panel", "page"),
           ("commands", "page"), ("select", "page"), ("hide", "page"), ("setup", "setup"),
-          ("chat_fake", "page"), ("chat_live", "live"), ("finish", "page")]
+          ("chat_fake", "page"), ("chat_live", "live"), ("mission", "py"), ("mission_control", "mission"),
+          ("finish", "page")]
 CHECK_MODULES = {"probe": "agents.core.tests.check_probe", "skills": "agents.core.tests.check_skills",
                  "serve": "tres.ui.tests.check_serve", "pool": "tres.core.tests.check_pool",
-                 "claims": "tres.core.tests.check_claims"}
+                 "claims": "tres.core.tests.check_claims", "mission": "tres.ui.tests.check_mission"}
 LIVE_KEY = "live-test-key-4b1d"
 LIVE_MODELS = ["Claude Haiku 4.5", "Claude Sonnet 5.5", "Claude Haiku 5.5", "GPT-5", "Gemini 2.5 Pro"]
 
@@ -111,7 +112,8 @@ class TestServer:
     API is the given mock's base URL (or none). The local settings file is a throwaway one (with
     ``local`` in it), so no check reads or writes the real tres/ui/settings.local.json."""
 
-    def __init__(self, llm_base: str | None = None, llm_key: str | None = None, local: dict | None = None):
+    def __init__(self, llm_base: str | None = None, llm_key: str | None = None, local: dict | None = None,
+                 pool: str | None = None):
         src = settings.uno_src()                     # read before the settings file is swapped
         self._real_local = settings.LOCAL_FILE
         self._tmp = tempfile.mkdtemp(prefix="tres-settings-")
@@ -122,7 +124,8 @@ class TestServer:
         self.token = secrets.token_urlsafe(16)
         self.cfg = serve.Config(token=self.token, port=self.port, quiet=True,
                                 uno=serve.UnoRepo(src, uno_commit(load_catalog())) if src else serve.UnoRepo(None, None),
-                                llm=serve.ModelApi(llm_base, llm_key), key_from_env=bool(llm_key))
+                                llm=serve.ModelApi(llm_base, llm_key), key_from_env=bool(llm_key),
+                                pool=pool)
         self.httpd = serve.make_server(self.cfg, test_handler(serve.Handler))
         self.httpd.reports = {}
         self.httpd.reported = threading.Event()
@@ -276,6 +279,23 @@ def run_setup(chrome: str, name: str) -> Checks:
     return c
 
 
+def run_mission(chrome: str, name: str) -> Checks:
+    """Mission Control against a fixture pool made with the fake UNO; then what it wrote."""
+    from tres.core.priority import Priority
+    from tres.core.tests.fixtures import make_fixture_pool
+    with tempfile.TemporaryDirectory(prefix="tres-mc-page-") as tmp:
+        pool = make_fixture_pool(tmp)
+        server = TestServer(pool=str(pool.root))
+        try:
+            c = run_page(chrome, server, name)
+        finally:
+            server.stop()
+        hist = Priority(pool).history()
+        c("the page's order changes reached the pool, as Mission Control's",
+          len(hist) >= 3 and all(h["via"] == "mission-control" for h in hist), hist)
+    return c
+
+
 def run_file_open(chrome: str) -> Checks:
     """The generated page opened from disk: it draws, with no errors and no agent features."""
     c = Checks("static")
@@ -333,6 +353,8 @@ def main(argv=None) -> int:
                 results.append(run_live(chrome, name))
             elif kind == "setup":
                 results.append(run_setup(chrome, name))
+            elif kind == "mission":
+                results.append(run_mission(chrome, name))
             else:
                 server = server or TestServer()
                 results.append(run_page(chrome, server, name))

@@ -139,7 +139,7 @@
         ul.append(li);
       });
       await pollEvents(false);
-      note("");
+      if ($("mc-note").classList.contains("bad")) note("");   // a refresh clears old errors, not news
     } catch (e) { note(String(e.message || e), true); }
   }
 

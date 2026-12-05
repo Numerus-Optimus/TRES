@@ -1,0 +1,56 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Mission Control checks</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// Mission Control against a fixture pool (tres/core/tests/fixtures.py): the summary and runners,
+// alerts since the last visit, a running solve's live output, changing the order, the history of
+// the order, what runs next, and a report. Run by tres.ui.tests.run (group mission_control).
+
+async function until(pred, ms = 8000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { try { if (pred()) return true; } catch (e) { /* not yet */ } await T.sleep(100); }
+  return false;
+}
+
+T.main(async () => {
+  localStorage.removeItem("tres-mc-last-event");          // a first visit: every event is "since then"
+  await T.load("");
+  const { w, d } = T;
+  const M = w.tresMission;
+  const $ = id => d.getElementById(id);
+  T.check("Mission Control finds the pool", await until(() => M.enabled && M.status), M && M.pool);
+  T.check("the summary counts the solves", /fixture: 5 of 9 solves done/.test($("mc-summary").textContent), $("mc-summary").textContent);
+  const runners = [...$("mc-runners").querySelectorAll("tr")].slice(1).map(r => r.textContent);
+  T.check("the runners table lists every runner", runners.some(t => t.includes("fixnode.777")) && runners.length >= 2, runners);
+  T.check("alerts since the last visit (an idle runner, an exited one)", !$("mc-banner").hidden
+    && /fixnode\.777 is idle/.test($("mc-banner").textContent) && /exited/.test($("mc-banner").textContent), $("mc-banner").textContent);
+
+  const rows = [...$("mc-running").querySelectorAll("tr.clickable")];
+  T.check("the running solve is listed", rows.length === 1 && rows[0].textContent.includes("fixnode.777/slot-000"));
+  rows[0].click();
+  T.check("clicking it shows its live output", await until(() => !$("mc-livebox").hidden && /OPT/.test($("mc-live").textContent)),
+    $("mc-live").textContent.slice(0, 200));
+
+  T.check("the order starts empty", /base order/.test($("mc-order").textContent));
+  $("mc-tags").value = "fx";
+  d.querySelector('[data-mc-op="first"]').click();
+  T.check("First: a new version of the order", await until(() => /order version 1/.test($("mc-note").textContent)), $("mc-note").textContent);
+  T.check("... shown as a tier", await until(() => /tier 1: \{"tags":\["fx"\]\}/.test($("mc-order").textContent)), $("mc-order").textContent);
+  T.check("... and in the history, by Mission Control", await until(() => /v1 .* mission-control: first/.test($("mc-history").textContent)),
+    $("mc-history").textContent);
+  d.querySelector('[data-mc-op="pause"]').click();
+  T.check("Pause: the summary says so", await until(() => /PAUSED/.test($("mc-summary").textContent)), $("mc-summary").textContent);
+  d.querySelector('[data-mc-op="unpause"]').click();
+  await until(() => !/PAUSED/.test($("mc-summary").textContent));
+
+  const next = [...$("mc-next").querySelectorAll("tr")].slice(1);
+  T.check("next up: the pending solves in order", next.length === 4 && next[0].textContent.includes("tier"), next.map(r => r.textContent));
+
+  const rep = $("mc-reports").querySelector("button");
+  T.check("the report is listed", rep && /^fx /.test(rep.textContent));
+  rep.click();
+  T.check("clicking it shows the ranking", await until(() => /^# Report: fx/.test($("mc-report").textContent)));
+  T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
+});
+</script></body></html>
