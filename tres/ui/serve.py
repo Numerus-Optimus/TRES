@@ -47,7 +47,7 @@ from pathlib import Path
 from tres.core.search_space import CATALOG_PATH, load_catalog
 from tres.core.utils import REPO_ROOT
 from tres.ui import settings
-from tres.ui.build_option_graph import JS_DIR, OUT as PAGE, TEMPLATE, uno_commit
+from tres.ui.build_option_graph import AGENTS_DIR, JS_DIR, OUT as PAGE, TEMPLATE, uno_commit
 
 DOCS = REPO_ROOT / "docs"
 READ_MAX_LINES = 400
@@ -274,7 +274,8 @@ def page_is_stale() -> bool:
     """True if the generated page is older than its template, JS files or the catalogue."""
     if not PAGE.exists():
         return True
-    sources = [TEMPLATE, CATALOG_PATH, *JS_DIR.rglob("*.js"), *JS_DIR.parent.glob("agent_prompt.md")]
+    sources = [TEMPLATE, CATALOG_PATH, *JS_DIR.rglob("*.js"),
+               *(f for f in AGENTS_DIR.rglob("*") if f.suffix in (".js", ".md") and "tests" not in f.parts)]
     return PAGE.stat().st_mtime < max(p.stat().st_mtime for p in sources if p.exists())
 
 

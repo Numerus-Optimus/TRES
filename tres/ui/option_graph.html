@@ -1252,9 +1252,11 @@ search.addEventListener("keydown", ev => {
 });
 </script>
 <script src="js/graph_api.js"></script>
-<script src="js/adapters/fake.js"></script>
-<script src="js/adapters/openai_compat.js"></script>
-<script src="js/agent.js"></script>
+<!-- the agent: the shared core (agents/core), then this page's agent (agents/graph_agent) -->
+<script src="../../agents/core/js/adapters/fake.js"></script>
+<script src="../../agents/core/js/adapters/openai_compat.js"></script>
+<script src="../../agents/core/js/loop.js"></script>
+<script src="../../agents/graph_agent/tools.js"></script>
 <script src="js/chat_ui.js"></script>
 <script>
 "use strict";

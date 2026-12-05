@@ -81,9 +81,18 @@ The model API is any OpenAI-compatible API (e.g. your lab's). The first time you
 
 Each answer ends with its token count. **Export** saves a conversation as JSON. **Tour…** replays the graph actions of an exported conversation, one step at a time, as a walkthrough for someone else.
 
-To check what the API supports (model list; whether streaming and tool calls work per model family), run `python -m tres.ui.probe_lab_api`. It reads the address from `TRES_LLM_BASE_URL` or the local file and the key from `TRES_LLM_KEY`, and never prints the key.
+To check what the API supports (model list; whether streaming and tool calls work per model family), run `python -m agents.core.probe_lab_api`. It reads the address from `TRES_LLM_BASE_URL` or the local file and the key from `TRES_LLM_KEY`, and never prints the key.
 
-The page, helper and agent have their own checks, which call no real model: `python -m tres.ui.tests.run`. They need Google Chrome or Chromium for the browser part. With a UNO clone found as above, they also read the real source (read-only).
+The agent lives in `agents/` (see below). The page, helper and agent have their own checks, which call no real model: `python -m tres.ui.tests.run`. They need Google Chrome or Chromium for the browser part. With a UNO clone found as above, they also read the real source (read-only).
+
+## Agents
+
+`agents/` holds the LLM agents that work alongside TRES's pages, one folder each, plus what they all share:
+
+- `agents/core/`: the agent loop every agent reuses (ask the model, run the tools it asks for, repeat), the model-API adapters, and `python -m agents.core.probe_lab_api`.
+- `agents/graph_agent/`: the first agent, the option graph's chat described above. Its instructions are in `prompt.md`; `tools.js` lists what it may do (the graph's commands, reading UNO's source).
+
+What you use directly stays in `tres/ui/`: the pages, the local server (`python -m tres.ui.serve`), the chat panel and its settings. A new agent is a new folder with its own instructions and tools, built on `agents/core/`.
 
 ## References
 * [Vanaret & Leyffer. Implementing a unified solver for nonlinearly constrained optimization. MPC (2026)](https://link.springer.com/article/10.1007/s12532-026-00310-9)

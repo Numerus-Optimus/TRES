@@ -3,9 +3,10 @@
 
 Reads only ``tres/core/uno_config_options.json`` (built by tres/core/build_option_catalog.py),
 so the catalogue stays the single source of truth, and fills the template
-``tres/ui/option_graph.html`` with the graph data. Each ``<script src="js/…"></script>`` in the
-template is replaced by that file from ``tres/ui/js/``, so the page stays one file. It loads D3
-from ``docs/vendor/d3.min.js`` and needs no server. Run from the repo root:
+``tres/ui/option_graph.html`` with the graph data. Each ``<script src="…"></script>`` naming a
+file in ``tres/ui/js/`` or ``agents/`` is replaced by that file's text, and each
+``/*__PROMPT:<path>__*/null`` by that file (an agent's instructions) as a string, so the page stays
+one file. It loads D3 from ``docs/vendor/d3.min.js`` and needs no server. Run from the repo root:
 
     python -m tres.ui.build_option_graph
 
@@ -40,11 +41,12 @@ from tres.core.utils import REPO_ROOT
 
 TEMPLATE = Path(__file__).with_name("option_graph.html")
 JS_DIR = Path(__file__).with_name("js")
-PROMPT = Path(__file__).with_name("agent_prompt.md")
+AGENTS_DIR = REPO_ROOT / "agents"
 OUT = REPO_ROOT / "docs" / "uno_options_graph.html"
 PLACEHOLDER = "/*__GRAPH_DATA__*/null"
-PROMPT_PLACEHOLDER = "/*__AGENT_PROMPT__*/null"
-SCRIPT_TAG = re.compile(r'<script src="(js/[\w./-]+\.js)"></script>')
+# scripts inlined into the page: the page's own (js/…) and the agents' (../../agents/…)
+SCRIPT_TAG = re.compile(r'<script src="((?:js/|\.\./\.\./agents/)[\w./-]+\.js)"></script>')
+PROMPT_TAG = re.compile(r"/\*__PROMPT:([\w./-]+)__\*/null")      # an agent's instructions, by repo path
 UNO_GITHUB = "https://github.com/cvanaret/Uno"
 
 # Option kind -> colour class. A node-link graph puts any two nodes side by side, so node colour
@@ -251,14 +253,31 @@ def build_graph(cat: dict) -> dict:
     }
 
 
+def _repo_file(path: Path) -> Path:
+    """path, resolved, if it is a file inside the repository (else ValueError)."""
+    f = path.resolve()
+    if REPO_ROOT not in f.parents or not f.is_file():
+        raise ValueError(f"{path} is not a file in the repository")
+    return f
+
+
 def inline_scripts(template: str) -> str:
-    """Replace each <script src="js/…"></script> with the file's text (tres/ui/js/…)."""
+    """Replace each <script src="js/…"> or <script src="../../agents/…"> with the file's text."""
     def sub(m: re.Match) -> str:
-        text = (TEMPLATE.parent / m.group(1)).read_text()
+        f = _repo_file(TEMPLATE.parent / m.group(1))
+        text = f.read_text()
         if re.search(r"</script", text, re.I):
             raise ValueError(f"{m.group(1)} contains '</script' and cannot be inlined")
-        return f"<script>\n// ---- tres/ui/{m.group(1)} ----\n{text}</script>"
+        return f"<script>\n// ---- {f.relative_to(REPO_ROOT)} ----\n{text}</script>"
     return SCRIPT_TAG.sub(sub, template)
+
+
+def inline_prompts(page: str) -> str:
+    """Replace each /*__PROMPT:<repo path>__*/null with that file's text as a JS string."""
+    def sub(m: re.Match) -> str:
+        text = _repo_file(REPO_ROOT / m.group(1)).read_text()
+        return json.dumps(text, ensure_ascii=False).replace("</", "<\\/")
+    return PROMPT_TAG.sub(sub, page)
 
 
 def main() -> int:
@@ -269,15 +288,11 @@ def main() -> int:
         print(f"error: {TEMPLATE.name} must contain {PLACEHOLDER!r} exactly once", file=sys.stderr)
         return 1
     try:
-        page = inline_scripts(template)
+        page = inline_prompts(inline_scripts(template))
     except (OSError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    if page.count(PROMPT_PLACEHOLDER) != 1:
-        print(f"error: the inlined scripts must contain {PROMPT_PLACEHOLDER!r} exactly once", file=sys.stderr)
-        return 1
-    prompt = json.dumps(PROMPT.read_text(), ensure_ascii=False).replace("</", "<\\/")
-    OUT.write_text(page.replace(PLACEHOLDER, data, 1).replace(PROMPT_PLACEHOLDER, prompt, 1))
+    OUT.write_text(page.replace(PLACEHOLDER, data, 1))
 
     count = defaultdict(int)
     for n in graph["nodes"]:

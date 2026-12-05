@@ -1,5 +1,6 @@
 "use strict";
-// The chat: docked along the bottom of the graph (drag its top edge to resize it, ▾ to fold it;
+// The chat panel: the human side of whichever agent the page runs (window.tresAgent, made by
+// agents/core/js/loop.js). Docked along the bottom of the graph (drag its top edge to resize it, ▾ to fold it;
 // both are remembered), with the messages (model text rendered as safe Markdown: built from DOM
 // nodes with textContent, never as HTML), tool calls as compact chips that open to show their
 // arguments and results, and the controls (model, tour, export, new chat, stop). It shows only
@@ -153,41 +154,8 @@ const chatUI = (() => {
   // ------------------------------------------------------------------------------------------ //
   // messages
   // ------------------------------------------------------------------------------------------ //
-  const label = id => (typeof id === "string" && byId.get(id) ? byId.get(id).label : String(id ?? ""));
-  const names = (list, k = 5) => {
-    if (!Array.isArray(list)) return String(list ?? "");    // a malformed call: shown as given
-    const l = list.map(label);
-    return l.length > k ? `${l.slice(0, k).join(", ")} +${l.length - k}` : l.join(", ");
-  };
-
-  /** One line saying what a tool call did. */
-  function toolSummary(name, a) {
-    a = a && typeof a === "object" ? a : {};
-    switch (name) {
-      case "find_nodes": return `searched for “${a.query}”`;
-      case "get_node": return `read ${label(a.id)}`;
-      case "get_neighbours": return `looked at the neighbours of ${label(a.id)}`;
-      case "get_path": return `traced ${label(a.from)} → ${label(a.to)}`;
-      case "get_view": return "checked the view";
-      case "get_selection": return "checked your selection";
-      case "highlight": return `highlighted ${names(a.ids)}`;
-      case "focus": return `focused ${label(a.id)}`;
-      case "clear": return "cleared the highlight";
-      case "fit": return a.ids && a.ids.length ? `zoomed to ${names(a.ids)}` : "fitted the view";
-      case "arrange": return `arranged ${names(a.ids, 3)} as a ${a.as || "column"}`;
-      case "move": return a.next_to ? `moved ${label(a.id)} next to ${label(a.next_to)}` : `moved ${label(a.id)}`;
-      case "annotate": return `noted ${label(a.id)}`;
-      case "unannotate": return a.id ? `removed the note on ${label(a.id)}` : "removed the notes";
-      case "narrate": return a.text ? "added a caption" : "removed the caption";
-      case "set_filters": return `changed filters: ${Object.keys(a || {}).join(", ")}`;
-      case "set_layout": return `switched the layout to ${a.layout}`;
-      case "reset_view": return "reset the view";
-      case "uno_ls": return `listed UNO ${a.path || "/"}`;
-      case "uno_read": return `read UNO ${a.path}${a.from ? `:${a.from}${a.to ? `-${a.to}` : ""}` : ""}`;
-      case "uno_grep": return `searched UNO for /${a.pattern}/${a.path ? ` in ${a.path}` : ""}`;
-      default: return name;
-    }
-  }
+  /** One line saying what a tool call did: the agent's own wording (its describeCall). */
+  const toolSummary = (name, args) => tresAgent.describeCall(name, args);
 
   function parseArgs(text) { try { return JSON.parse(text || "{}"); } catch (e) { return null; } }
   function pretty(text) { try { return JSON.stringify(JSON.parse(text), null, 1); } catch (e) { return String(text); } }

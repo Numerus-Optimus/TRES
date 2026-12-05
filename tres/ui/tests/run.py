@@ -39,15 +39,18 @@ from tres.ui.build_option_graph import uno_commit
 from tres.ui.tests.common import Checks, free_port
 from tres.ui.tests.mock_llm import MockLLM
 
-PAGES = Path(__file__).with_name("pages")
+PAGES = Path(__file__).with_name("pages")               # the page and server checks, and harness.js
+AGENT_PAGES = sorted((REPO_ROOT / "agents").glob("*/tests/pages"))   # each agent's checks
+PAGE_DIRS = [PAGES, *AGENT_PAGES]
 PAGE_FILE = serve.PAGE
 
-# (name, kind): "py" = tres.ui.tests.check_<name>.run(ctx); "page" = pages/<name>.html; "file" = file://
-# open; "live" = pages/<name>.html through a helper connected to the mock model API; "setup" = the
+# (name, kind): "py" = CHECK_MODULES[name].run(ctx); "page" = <name>.html in PAGE_DIRS; "file" = the page
+# opened from disk; "live" = a page through a helper connected to the mock model API; "setup" = the
 # same with no model API yet, set up from the page
 GROUPS = [("probe", "py"), ("serve", "py"), ("static", "file"), ("layout", "page"), ("panel", "page"),
-          ("commands", "page"), ("chat_fake", "page"), ("chat_live", "live"), ("finish", "page"),
-          ("setup", "setup"), ("select", "page")]
+          ("commands", "page"), ("select", "page"), ("setup", "setup"),
+          ("chat_fake", "page"), ("chat_live", "live"), ("finish", "page")]
+CHECK_MODULES = {"probe": "agents.core.tests.check_probe", "serve": "tres.ui.tests.check_serve"}
 LIVE_KEY = "live-test-key-4b1d"
 
 
@@ -70,8 +73,9 @@ def test_handler(base):
                 self.send_response(204)
                 self.end_headers()
                 return True
-            f = (PAGES / u.path[len("/_tests/"):]).resolve()
-            if self.command != "GET" or PAGES.resolve() not in f.parents or not f.is_file():
+            name = u.path[len("/_tests/"):]
+            f = next((d / name for d in PAGE_DIRS if (d / name).is_file()), None)
+            if self.command != "GET" or f is None or not any(d.resolve() in f.resolve().parents for d in PAGE_DIRS):
                 self.send_error(404)
                 return True
             data = f.read_bytes()
@@ -312,7 +316,7 @@ def main(argv=None) -> int:
             if only and name not in only:
                 continue
             if kind == "py":
-                mod = importlib.import_module(f"tres.ui.tests.check_{name}")
+                mod = importlib.import_module(CHECK_MODULES[name])
                 results.append(mod.run({}))
             elif not chrome:
                 results.append(Checks(name).skip("no Chrome found (google-chrome / chromium); pass --chrome PATH"))

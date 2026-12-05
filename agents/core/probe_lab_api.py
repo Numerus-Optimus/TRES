@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Phase 0 of the graph agent (plans/graph_agent.md): find out what the lab model API supports.
+"""What a model API supports, for the agents (agents/core): run it once per API.
 
 Run it on the lab VPN, with the ID you give opencode:
 
     export TRES_LLM_KEY=…                   # your ID; sent as a bearer token, never printed
-    python -m tres.ui.probe_lab_api [--models a,b,c] [--json]
+    python -m agents.core.probe_lab_api [--models a,b,c] [--json]
 
 The API's OpenAI-style base URL ({base}/models, {base}/chat/completions) comes from
 TRES_LLM_BASE_URL or the local, untracked tres/ui/settings.local.json (see tres/ui/settings.py).

@@ -191,7 +191,7 @@ T.main(async () => {
   T.check("history survives a reload", count("#chat-log .msg.user") === users && count("#chat-log details.tool") === chipsN,
     [count("#chat-log .msg.user"), users, count("#chat-log details.tool"), chipsN]);
   T.w.document.getElementById("chat-new").click();
-  T.check("new chat clears it", count("#chat-log .msg") === 0 && A().history.length === 0 && !T.w.sessionStorage.getItem("tres-chat-v1"));
+  T.check("new chat clears it", count("#chat-log .msg") === 0 && A().history.length === 0 && !T.w.sessionStorage.getItem("tres-chat-graph_agent-v1"));
   T.check("no script errors", T.errors.length === 0, T.errors);
 });
 </script></body></html>

@@ -1,11 +1,11 @@
-"""Checks for tres/ui/probe_lab_api.py against the mock model API (python -m tres.ui.tests.check_probe)."""
+"""Checks for agents/core/probe_lab_api.py against the mock model API (python -m agents.core.tests.check_probe)."""
 from __future__ import annotations
 
 import contextlib
 import io
 import os
 
-from tres.ui import probe_lab_api as probe
+from agents.core import probe_lab_api as probe
 from tres.ui.tests.common import Checks, main_for
 from tres.ui.tests.mock_llm import MockLLM
 
