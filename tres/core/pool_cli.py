@@ -292,6 +292,10 @@ def cmd_list(a):
             break
 
 
+def _noted(change: str, a) -> str:
+    return f"{change} ({a.note})" if getattr(a, "note", None) else change
+
+
 def _apply(pool, op, change, via="cli"):
     v = Priority(pool).apply(op, via=via, change=change)
     print(f"order version {v['version']}: {change}")
@@ -303,7 +307,7 @@ def cmd_first(a):
     sel = selector(a)
     if not sel:
         raise PoolError("give a selector (e.g. --tags, --names, --labels, --solves)")
-    _apply(pool, op_first(sel, a.name), f"first {json.dumps(sel)}")
+    _apply(pool, op_first(sel, a.name), _noted(f"first {json.dumps(sel)}", a))
 
 
 def cmd_park(a):
@@ -311,7 +315,7 @@ def cmd_park(a):
     sel = selector(a)
     if not sel:
         raise PoolError("give a selector")
-    _apply(pool, op_park(sel), f"park {json.dumps(sel)}")
+    _apply(pool, op_park(sel), _noted(f"park {json.dumps(sel)}", a))
 
 
 def cmd_unpark(a):
@@ -319,7 +323,7 @@ def cmd_unpark(a):
     sel = None if a.all else selector(a)
     if sel is not None and not sel:
         raise PoolError("give a selector, or --all")
-    _apply(pool, op_unpark(sel), f"unpark {json.dumps(sel) if sel else 'all'}")
+    _apply(pool, op_unpark(sel), _noted(f"unpark {json.dumps(sel) if sel else 'all'}", a))
 
 
 def cmd_edit(a):
@@ -468,12 +472,12 @@ def cmd_import(a):
 
 # --------------------------------------------------------------------------- #
 def build_parser():
-    ap = argparse.ArgumentParser(prog="python -m tres.core.pool",
+    ap = argparse.ArgumentParser(allow_abbrev=False, prog="python -m tres.core.pool",
                                  description="A pool of independent UNO solves.")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def p(name, fn, help_=None):
-        sp = sub.add_parser(name, help=help_)
+        sp = sub.add_parser(name, help=help_, allow_abbrev=False)
         sp.add_argument("pool")
         sp.set_defaults(fn=fn)
         return sp
@@ -526,14 +530,18 @@ def build_parser():
     sp = p("list", cmd_list)
     add_selector_args(sp)
     sp.add_argument("--limit", type=int, default=50)
+    note = "why, for the order's history"
     sp = p("first", cmd_first)
     add_selector_args(sp)
-    sp.add_argument("--name")
+    sp.add_argument("--name", help="the tier's name, shown next to its solves")
+    sp.add_argument("--note", help=note)
     sp = p("park", cmd_park)
     add_selector_args(sp)
+    sp.add_argument("--note", help=note)
     sp = p("unpark", cmd_unpark)
     add_selector_args(sp)
     sp.add_argument("--all", action="store_true")
+    sp.add_argument("--note", help=note)
     sp = p("edit", cmd_edit)
     sp.add_argument("--first", action="append")
     sp.add_argument("--park", action="append")
@@ -547,11 +555,11 @@ def build_parser():
     p("clear", cmd_simple(op_clear, "clear"))
     sp = p("drain", cmd_drain)
     sp.add_argument("--job", required=True)
-    sp = sub.add_parser("priority")
+    sp = sub.add_parser("priority", allow_abbrev=False)
     sp.add_argument("action", choices=["show", "history", "edit"])
     sp.add_argument("pool")
     sp.set_defaults(fn=cmd_priority)
-    sp = sub.add_parser("order")
+    sp = sub.add_parser("order", allow_abbrev=False)
     sp.add_argument("action", choices=["export", "import"])
     sp.add_argument("pool")
     sp.add_argument("file", nargs="?")

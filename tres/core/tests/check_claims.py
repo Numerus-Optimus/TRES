@@ -270,6 +270,19 @@ def run(ctx) -> Checks:
           and any(e["event"] == "cleaned-claims" for e in read_events(p9e)))
         fresh.unlink()
 
+        # ---- the CLI takes no abbreviations; the same `first` twice keeps one tier ----
+        bad = cli("park", p9e.root, "--tags", "t", "--name", "x")
+        c("park --name is refused, not read as --names (argparse abbreviations are off)",
+          bad.returncode != 0 and "unrecognized" in bad.stderr, bad.stderr[-200:])
+        cli("first", p9e.root, "--tags", "t", "--name", "t first")
+        cli("first", p9e.root, "--tags", "t", "--name", "t first")
+        noted = cli("park", p9e.root, "--tags", "nothing", "--note", "why not")
+        cur = Priority(p9e).current()
+        c("the same first twice keeps one tier; --note goes into the history",
+          len(cur.get("tiers", [])) == 1 and "(why not)" in noted.stdout
+          and "(why not)" in Priority(p9e).history()[-1].get("change", ""),
+          (cur.get("tiers"), noted.stdout))
+
         # ---- a runner killed without notice is shown as probably gone, not as running ----
         st = p9e.path("status.d", "nodeG.990.json")
         st.write_text(json.dumps({"runner": "nodeG.990", "state": "running", "cores": 4,

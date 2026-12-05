@@ -708,7 +708,7 @@ def build(args) -> int:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    ap = argparse.ArgumentParser(allow_abbrev=False, description=(__doc__ or "").splitlines()[0])
     ap.add_argument("--probe", action="store_true",
                     help="probe the UNO binaries + source and refresh tres/core/uno_option_probe.json")
     ap.add_argument("--uno-src", default=str(DEFAULT_UNO_SRC), help="UNO source tree (for --probe)")

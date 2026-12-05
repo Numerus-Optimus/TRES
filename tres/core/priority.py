@@ -216,7 +216,8 @@ def op_first(sel: dict, name: str | None = None):
         tier = {k: val for k, val in sel.items() if k != "name"}
         if name:
             tier["name"] = name
-        v["tiers"] = [tier] + v.get("tiers", [])
+        # the same tier again moves it to the top instead of adding a copy
+        v["tiers"] = [tier] + [t for t in v.get("tiers", []) if t != tier]
         return v
     return op
 

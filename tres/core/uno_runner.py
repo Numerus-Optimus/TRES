@@ -508,7 +508,7 @@ def _parse_options(option_list, options_csv) -> dict:
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(
+    ap = argparse.ArgumentParser(allow_abbrev=False,
         description="Solve an AMPL .nl with UNO (uno_ampl) using a preset and/or "
                     "custom run-time-options.")
     ap.add_argument("nl", help="path to the AMPL .nl model")

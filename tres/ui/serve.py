@@ -663,7 +663,7 @@ def ensure_background(argv: list, sock: Path, public_port: int) -> int:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Serve the option graph with its agent's helper (127.0.0.1 only).")
+    ap = argparse.ArgumentParser(allow_abbrev=False, description="Serve the option graph with its agent's helper (127.0.0.1 only).")
     ap.add_argument("--uno", help="a full clone of UNO (default: $TRES_UNO_SRC, uno_src in tres/ui/settings.local.json, "
                                   "or a clone named Uno next to this checkout)")
     ap.add_argument("--commit", help="UNO commit to read (default: the one the catalogue was built from)")

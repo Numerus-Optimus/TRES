@@ -78,7 +78,7 @@ def run(problems, configs, *, name: str, pool=None, uno_bin=None, time_limit=DEF
 def main(argv=None) -> int:
     from .run_batch import _parse_kv, load_configs
     from .search_space import all_configs
-    ap = argparse.ArgumentParser(prog="python -m tres.core.run", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(allow_abbrev=False, prog="python -m tres.core.run", description=__doc__.split("\n\n")[0])
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--all", action="store_true", help="every combination of the search space")
     mode.add_argument("--configs", metavar="FILE.json", help="a list of configs")

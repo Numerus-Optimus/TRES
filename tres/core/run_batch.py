@@ -474,7 +474,7 @@ def _parse_kv(items) -> dict:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(
+    ap = argparse.ArgumentParser(allow_abbrev=False,
         prog="python -m tres.core.run_batch",
         description="Run UNO configs over a problem set (--configs FILE) or brute-force the "
                     "whole six-ingredient search space (--all), then rank them.")

@@ -225,7 +225,7 @@ def push_work(remote: Remote, pool_dir, *, yes, dry) -> None:
 
 def main(argv=None) -> int:
     from tres.ui.settings import cluster_settings
-    ap = argparse.ArgumentParser(prog="python -m tres.core.push", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(allow_abbrev=False, prog="python -m tres.core.push", description=__doc__.split("\n\n")[0])
     ap.add_argument("what", choices=["code", "problems", "work", "settings", "uno-src", "hsl"])
     ap.add_argument("arg", nargs="?", help="POOL for work, PATH for hsl")
     ap.add_argument("--yes", action="store_true")

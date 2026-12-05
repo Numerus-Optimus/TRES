@@ -257,7 +257,7 @@ def render(report: dict) -> str:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="What the lab model API supports (graph agent, Phase 0).")
+    ap = argparse.ArgumentParser(allow_abbrev=False, description="What the lab model API supports (graph agent, Phase 0).")
     ap.add_argument("--models", help="comma-separated model ids to test (default: one per family)")
     ap.add_argument("--json", action="store_true", help="print the report as JSON")
     args = ap.parse_args(argv)
