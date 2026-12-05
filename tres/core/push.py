@@ -214,7 +214,7 @@ def push_work(remote: Remote, pool_dir, *, yes, dry) -> None:
             return
         cmd = (f"cd {shlex.quote(cfg['cluster_checkout'])} && {cfg['cluster_python']} -m "
                f"tres.core.pool import-work {shlex.quote(cfg['cluster_pool'])} "
-               f"{incoming}/{bundle.name}")
+               f"\"$HOME/{incoming}/{bundle.name}\"")   # after cd: relative to home, not the checkout
         r = remote.run(cmd)
         print(r.stdout.strip())
         if r.returncode != 0:
