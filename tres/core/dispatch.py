@@ -100,8 +100,10 @@ class Runner:
         self.max_solves, self.pin, self.verbose = max_solves, pin, verbose
         self.node, self.job = node_name(), job_name()
         self.key = runner_key(self.node, self.job)
-        self.claims = (claims_mod.FileClaims(pool, self.node, self.job, **(claim_opts or {}))
-                       if shared else claims_mod.NullClaims())
+        # Claims are always on: a runner that ignored them could solve, a second time, problems
+        # another runner on the same pool holds (found in the rehearsal). `shared` is kept for
+        # the scripts' --shared flag; it changes nothing.
+        self.claims = claims_mod.FileClaims(pool, self.node, self.job, **(claim_opts or {}))
         self.prio = Priority(pool)
         self.reload = threading.Event()
         self.terminating = False
@@ -394,7 +396,6 @@ class Runner:
         signal.signal(signal.SIGINT, self._on_int)
         self.executor = ThreadPoolExecutor(max_workers=self.cores)
         self.event("started", cores=self.cores, pid=os.getpid(), cpu=self.cpu[0],
-                   shared=not isinstance(self.claims, claims_mod.NullClaims),
                    tres_commit=self.commit[0][:12])
         idle_since = None
         last_refresh = 0.0

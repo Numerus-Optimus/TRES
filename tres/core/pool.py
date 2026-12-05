@@ -80,9 +80,10 @@ def node_name() -> str:
 
 
 def job_name() -> str:
-    """The PBS job id, else this process (pid<N>); safe as part of a file name."""
+    """The PBS job id without its server suffix (7892902, or 7892902[1] for an array subjob),
+    else this process (pid<N>); safe as part of a file name."""
     job = os.environ.get("PBS_JOBID") or f"pid{os.getpid()}"
-    return re.sub(r"[^A-Za-z0-9_.\[\]-]", "_", job.split(".")[0] if "[" not in job else job)
+    return re.sub(r"[^A-Za-z0-9_\[\]-]", "_", job.split(".")[0])
 
 
 def runner_key(node: str | None = None, job: str | None = None) -> str:

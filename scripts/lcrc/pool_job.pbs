@@ -1,0 +1,21 @@
+#!/bin/bash -l
+# One node runs a pool's solves (plans: the solve pool, Phases 1-2).
+#
+# Copy this file outside the checkout, replace <project>, then:
+#   qsub -v POOL=/lcrc/project/<project>/tres/pool pool_job.pbs
+# On Improv a node has 128 cores: 127 solves at once, one core left for the system and TRES.
+# The runner is started with exec, so `qsig -s SIGUSR1 <jobid>` reaches it (reread the order now)
+# and PBS's SIGTERM at the walltime stops it cleanly (unfinished solves stay pending).
+# Add --shared (pool_array.pbs does) when several jobs work on the same pool.
+#PBS -A <project>
+#PBS -q compute
+#PBS -l select=1:ncpus=128
+#PBS -l walltime=12:00:00
+#PBS -N tres-pool
+#PBS -j oe
+#PBS -m ae
+set -euo pipefail
+: "${POOL:?set POOL with qsub -v POOL=...}"
+cd "${TRES_CHECKOUT:-$HOME/TRES}"
+module load miniforge3/25.3.0
+exec python3 -m tres.core.pool run "$POOL" --cores "${TRES_CORES:-127}" ${TRES_RUN_ARGS:-}

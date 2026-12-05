@@ -1,0 +1,21 @@
+#!/bin/bash -l
+# Several one-node jobs share one pool and divide the work by claiming whole problems
+# (plans: the solve pool, Phase 2). Each subjob is a one-node job running the same command.
+#
+# Copy this file outside the checkout, replace <project>, then:
+#   qsub -v POOL=/lcrc/project/<project>/tres/pool pool_array.pbs
+# More nodes later: submit more jobs with the same command; fewer: `pool drain POOL --job ID`.
+#PBS -A <project>
+#PBS -q compute
+#PBS -J 1-5
+#PBS -r y
+#PBS -l select=1:ncpus=128
+#PBS -l walltime=12:00:00
+#PBS -N tres-pool
+#PBS -j oe
+#PBS -m ae
+set -euo pipefail
+: "${POOL:?set POOL with qsub -v POOL=...}"
+cd "${TRES_CHECKOUT:-$HOME/TRES}"
+module load miniforge3/25.3.0
+exec python3 -m tres.core.pool run "$POOL" --shared --cores "${TRES_CORES:-127}" ${TRES_RUN_ARGS:-}

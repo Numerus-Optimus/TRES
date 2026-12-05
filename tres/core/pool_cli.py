@@ -108,6 +108,11 @@ def _configs(args) -> list:
     return load_configs(args.configs_file)
 
 
+def _dur(seconds) -> str:
+    seconds = int(seconds)
+    return f"{seconds} s" if seconds < 120 else f"{seconds // 60} min" if seconds < 7200 else f"{seconds / 3600:.1f} h"
+
+
 def _alive(pool: Pool) -> list:
     return [s for s in read_statuses(pool) if s.get("state") != "exited"
             and s.get("age_s") is not None and s["age_s"] < 120]
@@ -184,7 +189,7 @@ def cmd_status(a):
         print(f"  {s['runner']}: {s['state']}{' (stale)' if age and age > 120 and s['state'] != 'exited' else ''}"
               f", {len(s.get('running', []))}/{s.get('cores')} running, {c.get('done')} done, "
               f"{c.get('pending')} pending, {c.get('parked')} parked, {s.get('rate_per_min')}/min"
-              + (f", ~{int(s['eta_s'] // 60)} min left" if s.get("eta_s") else ""))
+              + (f", ~{_dur(s['eta_s'])} left" if s.get("eta_s") else ""))
         for name, n in (c.get("pending_by_tier") or {}).items():
             print(f"      {name}: {n}")
         for k, v in (s.get("blocked") or {}).items():
@@ -229,15 +234,22 @@ def cmd_tail(a):
             print(found[-1][2], end="")
             return
         raise PoolError(f"no running or archived solve matches {target!r}")
+    try:
+        _follow(match, a.follow)
+    except BrokenPipeError:                   # e.g. piped into head
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
+
+def _follow(match, follow):
     with open(match) as fh:
         while True:
             line = fh.readline()
             if line:
                 print(line, end="", flush=True)
-                if line.startswith("# --- ") and a.follow:
+                if line.startswith("# --- ") and follow:
                     return
                 continue
-            if not a.follow:
+            if not follow:
                 return
             time.sleep(0.5)
 
@@ -485,7 +497,8 @@ def build_parser():
     sp.add_argument("--pause-limit", type=float, default=900.0)
     sp.add_argument("--max-solves", type=int)
     sp.add_argument("--pin", default="cores", choices=["cores", "none"])
-    sp.add_argument("--shared", action="store_true", help="share the pool with other runners (claims)")
+    sp.add_argument("--shared", action="store_true",
+                    help="accepted for the job scripts; runners always share a pool through claims")
     sp.add_argument("--lease-refresh", type=float, default=60.0)
     sp.add_argument("--stale-after", type=float, default=600.0)
     sp.add_argument("--idle-after", type=float, default=600.0)

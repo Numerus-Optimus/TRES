@@ -128,6 +128,25 @@ def run(ctx) -> Checks:
           and evs[-1].get("reason") == "drain" and not list(pool4.path("claims").glob("*.claim"))
           and len(rows(pool4)) < 18, (evs[-1], len(rows(pool4))))
 
+        # ---- drain a whole array by its id; a runner without --shared still claims ----
+        pool4b = Pool.init(tmp / "p4b", uno_bin=binp, seed=14)
+        pool4b.add_request(make_problems(tmp / "pr4b", [f"h{i}" for i in range(8)]), CFGS, tags=["t"])
+        a = runner(pool4b.root, "nodeA", "450[1].server", "--cores", 2, "--poll", 0.2, env=slow)
+        e2 = {**os.environ, "TRES_NODE_NAME": "nodeB", "PBS_JOBID": "451.server", **slow}
+        b = subprocess.Popen([sys.executable, "-m", "tres.core.pool", "run", str(pool4b.root), "--quiet",
+                              "--cores", "2", "--poll", "0.2"], cwd=REPO, env=e2,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        wait_for(lambda: len(list(pool4b.path("claims").glob("*.claim"))) >= 2, 15)
+        cli("drain", pool4b.root, "--job", "450[]")
+        a.wait(timeout=60)
+        c("drain 450[] drains subjob 450[1]", read_events(pool4b, None) and any(
+            e.get("reason") == "drain" and e["node"] == "nodeA" for e in read_events(pool4b)))
+        b.wait(timeout=120)
+        rs = rows(pool4b)
+        c("a runner started without --shared still claims: nothing solved twice",
+          len(rs) == len({r["attempt"] for r in rs}) == 24 and one_node_per_problem(
+              [r for r in rs]) is not None, len(rs))
+
         # ---- the order decides which problem is claimed next ----
         pool5 = Pool.init(tmp / "p5", uno_bin=binp, seed=5)
         pool5.add_request(make_problems(tmp / "pr5", [f"e{i}" for i in range(5)]), CFGS, tags=["t"])

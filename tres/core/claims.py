@@ -206,8 +206,14 @@ class FileClaims:
                 append_event(self.pool, "claim-margin", self.node, self.job, walltime_left_s=left)
 
     def draining(self, runner) -> bool:
-        return self.pool.path("drain.d", self.job).exists() or \
-            self.pool.path("drain.d", f"{self.node}.{self.job}").exists()
+        """`pool drain POOL --job ID` names this runner's job: ID, ID.server, node.ID, or a whole
+        array as 1234[] (every subjob 1234[N])."""
+        for f in self.pool.path("drain.d").glob("*"):
+            name = f.name.split(".")[0] if not f.name.startswith(self.node + ".") else f.name[len(self.node) + 1:]
+            name = name.split(".")[0]
+            if name == self.job or (name.endswith("[]") and self.job.startswith(name[:-1])):
+                return True
+        return False
 
     def release_all(self, runner):
         for sha in list(self.held):
