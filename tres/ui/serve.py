@@ -629,6 +629,7 @@ def stop_background(wait: float = 10.0) -> bool:
     while _alive(pid) and time.time() - t0 < wait:
         time.sleep(0.1)
     state_files()["pid"].unlink(missing_ok=True)
+    state_files()["token"].unlink(missing_ok=True)      # the link dies with the helper
     return True
 
 
@@ -645,7 +646,9 @@ def ensure_background(argv: list, sock: Path, public_port: int) -> int:
     f["dir"].mkdir(parents=True, exist_ok=True)
     os.chmod(f["dir"], 0o700)
     child = [a for a in argv if a not in ("--ensure", "--restart")] + ["--background-child"]
-    with open(f["log"], "a") as log:
+    fd = os.open(f["log"], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    os.fchmod(fd, 0o600)                  # it holds the link with its token
+    with os.fdopen(fd, "a") as log:
         proc = subprocess.Popen([sys.executable, "-m", "tres.ui.serve", *child], stdin=subprocess.DEVNULL,
                                 stdout=log, stderr=log, start_new_session=True, cwd=str(REPO_ROOT))
     t0 = time.time()

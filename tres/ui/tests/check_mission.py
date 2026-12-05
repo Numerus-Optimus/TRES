@@ -187,8 +187,12 @@ def run(ctx) -> Checks:
         r4 = subprocess.run([sys.executable, "-m", "tres.ui.serve", "--stop"], cwd=REPO, env=env,
                             capture_output=True, text=True, timeout=60)
         time.sleep(0.5)
-        c("--stop: stopped, socket and pid file gone", "stopped" in r4.stdout and not sock2.exists()
-          and not list(home.joinpath(".tres").glob("mc.*.pid")), (r4.stdout, sock2.exists()))
+        c("--stop: stopped, socket, pid file and token gone; the log (it holds the link) is 600",
+          "stopped" in r4.stdout and not sock2.exists()
+          and not list(home.joinpath(".tres").glob("mc.*.pid"))
+          and not list(home.joinpath(".tres").glob("mc.*.token"))
+          and all(stat.S_IMODE(f.stat().st_mode) == 0o600 for f in home.joinpath(".tres").glob("mc.*.log")),
+          (r4.stdout, sock2.exists(), sorted(f.name for f in home.joinpath(".tres").iterdir())))
         from tres.ui.serve import node_tag
         c("the files are named by host and boot (login nodes may share a host name)",
           tokf is not None and tokf.name == f"mc.{node_tag()}.token" and "-" in node_tag(),
