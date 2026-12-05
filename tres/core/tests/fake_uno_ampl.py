@@ -7,7 +7,8 @@
 
 The number of iterations comes from a hash of the model's name and the options (3 to 12). Each
 iteration line is printed and flushed like UNO 2.9.3's, after FAKE_UNO_SLEEP seconds (default
-0), so live views can be tested. It stops with "Time limit" when time_limit= runs out. A model
+0), so live views can be tested;
+FAKE_UNO_STALL adds a long pause after the second line. It stops with "Time limit" when time_limit= runs out. A model
 whose name contains "fail" ends with "Algorithmic error". It echoes OMP_NUM_THREADS and
 OMP_CANCELLATION, so checks can see the environment a solve got. Stdlib only.
 """
@@ -53,6 +54,8 @@ def main(argv) -> int:
         print(f" {i:<7} OPT    {1.0 / (i + 1):.4e}")
         sys.stdout.flush()
         done = i + 1
+        if i == 1 and os.environ.get("FAKE_UNO_STALL"):   # a long iteration after two lines
+            time.sleep(float(os.environ["FAKE_UNO_STALL"]))
     if "fail" in name and status == "Success":
         status, sol = "Algorithmic error", "Suboptimal point"
     elapsed = time.perf_counter() - t0

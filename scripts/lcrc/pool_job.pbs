@@ -4,8 +4,8 @@
 # Copy this file outside the checkout, replace <project>, then:
 #   qsub -v POOL=/lcrc/project/<project>/tres/pool pool_job.pbs
 # On Improv a node has 128 cores: 127 solves at once, one core left for the system and TRES.
-# The runner is started with exec, so `qsig -s SIGUSR1 <jobid>` reaches it (reread the order now)
-# and PBS's SIGTERM at the walltime stops it cleanly (unfinished solves stay pending).
+# Runners notice new work and new versions of the order within about a second by themselves.
+# Never use qsig on these jobs: on Improv, `qsig -s SIGUSR1` killed the job (2026-12-05).
 # Add --shared (pool_array.pbs does) when several jobs work on the same pool.
 #PBS -A <project>
 #PBS -q compute
@@ -18,4 +18,6 @@ set -euo pipefail
 : "${POOL:?set POOL with qsub -v POOL=...}"
 cd "${TRES_CHECKOUT:-$HOME/TRES}"
 module load miniforge3/25.3.0
+# The job's processes, for the record (on Improv, qsig reached a process above this script)
+ps -o pid,ppid,sid,pgid,args --forest -s "$(ps -o sid= -p $$ | tr -d ' ')" || true
 exec python3 -m tres.core.pool run "$POOL" --cores "${TRES_CORES:-127}" ${TRES_RUN_ARGS:-}

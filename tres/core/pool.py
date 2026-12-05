@@ -35,6 +35,7 @@ import socket
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -719,7 +720,11 @@ class LogArchive:
 
 
 class LiveSlot:
-    """live.d/<runner>/slot-NN.log: the output of the solve running in one core slot."""
+    """live.d/<runner>/slot-NN.log: the output of the solve running in one core slot.
+
+    Lines are written by the solve's thread; `poke()`, called by the runner's main loop about
+    every second, flushes what is buffered, so a solve stuck in a long iteration still shows its
+    last lines (seen on Improv: lines arrived in bursts)."""
 
     def __init__(self, pool: Pool, slot: int, node=None, job=None, flush_every: float = 1.0):
         self.path = pool.path("live.d", runner_key(node, job), f"slot-{slot:03d}.log")
@@ -727,29 +732,44 @@ class LiveSlot:
         self.flush_every = flush_every
         self.fh = None
         self._last = 0.0
+        self._dirty = False
+        self._lock = threading.Lock()
 
     def start(self, header: str) -> None:
-        if self.fh:
-            self.fh.close()
-        self.fh = open(self.path, "w")
-        self.fh.write(header.rstrip("\n") + "\n")
-        self.fh.flush()
-        self._last = time.monotonic()
+        with self._lock:
+            if self.fh:
+                self.fh.close()
+            self.fh = open(self.path, "w")
+            self.fh.write(header.rstrip("\n") + "\n")
+            self.fh.flush()
+            self._last = time.monotonic()
+            self._dirty = False
 
     def write(self, line: str) -> None:
-        if not self.fh:
-            return
-        self.fh.write(line)
-        now = time.monotonic()
-        if now - self._last >= self.flush_every:
-            self.fh.flush()
-            self._last = now
+        with self._lock:
+            if not self.fh:
+                return
+            self.fh.write(line)
+            self._dirty = True
+            now = time.monotonic()
+            if now - self._last >= self.flush_every:
+                self.fh.flush()
+                self._last = now
+                self._dirty = False
+
+    def poke(self) -> None:
+        with self._lock:
+            if self.fh and self._dirty and time.monotonic() - self._last >= self.flush_every:
+                self.fh.flush()
+                self._last = time.monotonic()
+                self._dirty = False
 
     def finish(self, status: str) -> None:
-        if self.fh:
-            self.fh.write(f"# --- {status} {iso()}\n")
-            self.fh.close()
-            self.fh = None
+        with self._lock:
+            if self.fh:
+                self.fh.write(f"# --- {status} {iso()}\n")
+                self.fh.close()
+                self.fh = None
 
 
 def append_event(pool: Pool, event: str, node=None, job=None, **detail) -> None:

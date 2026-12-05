@@ -196,6 +196,9 @@ def run(ctx) -> Checks:
         logf = lambda: list(pool3.path("log.d").glob("*.jsonl"))
         c("SIGUSR1: the new order is applied at once (poll is 30 s)",
           wait_for(lambda: any('"version": 1' in f.read_text() for f in logf()), 5))
+        Priority(pool3).apply(op_first({"problems": {"names": ["s4"]}}), via="check", change="s4 first")
+        c("no signal needed: a new version is applied within about a second (poll is 30 s)",
+          wait_for(lambda: any('"version": 2' in f.read_text() for f in logf()), 4))
         Priority(pool3).apply(op_pause, via="check", change="pause")
         proc.send_signal(signal.SIGUSR1)
         c("pause: the runner stops starting solves", wait_for(
@@ -242,6 +245,16 @@ def run(ctx) -> Checks:
         t0 = time.time()
         r = cli("run", pool3.root, "--poll", 0.2, "--idle-exit", 1.5, "--quiet")
         c("--idle-exit waits before leaving", time.time() - t0 >= 1.4)
+
+        # ---- a solve stuck in a long iteration still shows its last lines ----
+        poolL = Pool.init(tmp / "pL", uno_bin=binp, seed=12)
+        poolL.add_request(make_problems(tmp / "probsL", ["l0"]), CFGS[:1], tags=["l"])
+        procL = start_runner(poolL.root, "--cores", 1, "--poll", 30,
+                             env={"FAKE_UNO_SLEEP": "0.05", "FAKE_UNO_STALL": "4"})
+        two = lambda: [f for f in poolL.path("live.d").glob("*/slot-*.log")
+                       if f.read_text().count(" OPT ") >= 2 and "# ---" not in f.read_text()]
+        c("live: buffered lines are flushed during a long iteration", wait_for(lambda: bool(two()), 3))
+        procL.wait(timeout=30)
 
         # ---- threads, problem identity, binaries, CPU model ----
         pool4 = Pool.init(tmp / "p4", uno_bin=binp, seed=1)

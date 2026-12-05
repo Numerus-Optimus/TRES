@@ -1,6 +1,6 @@
 #!/bin/bash -l
 # Improv smoke test, job A (plans: Step 5): the UNO acceptance checks on a compute node, then a
-# pool runner on one node, started with exec so that qsig and qdel reach it.
+# pool runner on one node (never qsig it: on Improv qsig killed a job; changes reach runners by themselves).
 #   qsub -v POOL=/lcrc/project/<project>/tres/pools/smoke-<date> smoke_a.pbs
 #PBS -A <project>
 #PBS -q debug
@@ -13,6 +13,8 @@ set -euo pipefail
 : "${POOL:?set POOL with qsub -v POOL=...}"
 cd "${TRES_CHECKOUT:-$HOME/TRES}"
 module load miniforge3/25.3.0
+# The job's processes, for the record (on Improv, qsig reached a process above this script)
+ps -o pid,ppid,sid,pgid,args --forest -s "$(ps -o sid= -p $$ | tr -d ' ')" || true
 bash scripts/lcrc/check_uno.sh "$HOME/opt/uno/2.9.3-3b35ade3-improv/bin/uno_ampl" problems/HS_model \
   --ref scripts/lcrc/uno_reference
 # What XALT adds per solve (the user's choice: measure first, then decide), ~1 minute

@@ -16,5 +16,7 @@ set -euo pipefail
 : "${POOL:?set POOL with qsub -v POOL=...}"
 cd "${TRES_CHECKOUT:-$HOME/TRES}"
 module load miniforge3/25.3.0
+# The job's processes, for the record (on Improv, qsig reached a process above this script)
+ps -o pid,ppid,sid,pgid,args --forest -s "$(ps -o sid= -p $$ | tr -d ' ')" || true
 python3 scripts/lcrc/gpfs_check.py "$POOL/../gpfs-check-${PBS_JOBID%%[*}" "${PBS_ARRAY_INDEX:-1}" || true
 exec python3 -m tres.core.pool run "$POOL" --shared --cores "${TRES_CORES:-127}" ${TRES_RUN_ARGS:-}

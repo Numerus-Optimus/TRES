@@ -186,6 +186,22 @@ class Runner:
     def running_here(self, sha: str) -> bool:
         return any(info["sha"] == sha for info in self.running.values())
 
+    def _dirs_changed(self) -> bool:
+        """Whether requests.d/ or priority.d/ changed since the last look (a stat each, about
+        once a second). New requests and new versions of the order are files created in them,
+        so runners notice them within about a second without any signal; qsig with SIGUSR1
+        killed a job on LCRC Improv (2026-12-05), so nothing should rely on signals."""
+        stamp = []
+        for d in ("requests.d", "priority.d"):
+            try:
+                st = os.stat(self.pool.path(d))
+                stamp.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                stamp.append(None)
+        changed = getattr(self, "_dir_stamp", None) not in (None, stamp)
+        self._dir_stamp = stamp
+        return changed
+
     def pending_here(self, sha: str) -> bool:
         """Whether problem `sha` still has a pending, unparked attempt not yet started."""
         for a in self.by_problem.get(sha, ()):
@@ -403,6 +419,10 @@ class Runner:
         try:
             while True:
                 now = time.time()
+                if self._dirs_changed():          # a new request or order version: now, not at the poll
+                    self.reload.set()
+                for info in self.running.values():
+                    self.slots[info["slots"][0]].poke()
                 if self.reload.is_set() or now - last_refresh >= self.poll:
                     self.reload.clear()
                     self.refresh()
