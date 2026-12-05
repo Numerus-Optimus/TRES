@@ -413,6 +413,9 @@ class Runner:
         self.executor = ThreadPoolExecutor(max_workers=self.cores)
         self.event("started", cores=self.cores, pid=os.getpid(), cpu=self.cpu[0],
                    tres_commit=self.commit[0][:12])
+        cleaned = self.claims.clean_leftovers()
+        if cleaned:
+            self.event("cleaned-claims", leftovers=cleaned)
         idle_since = None
         last_refresh = 0.0
         code = 0

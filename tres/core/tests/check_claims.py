@@ -102,6 +102,10 @@ def run(ctx) -> Checks:
         c("kill -9: its claims go stale and another runner takes them over",
           held >= 1 and "took-over-stale" in evs and len({r["attempt"] for r in rs}) == 12,
           (held, evs[-6:], len(rs)))
+        tk = [e for e in read_events(pool2) if e["event"] == "took-over-stale"]
+        c("... the taken-over claim files are deleted, and the event names the previous holder",
+          not list(pool2.path("claims").glob("*.claim.*")) and tk and tk[0].get("previous") == "nodeA.200",
+          (sorted(f.name for f in pool2.path("claims").iterdir()), tk[:1]))
 
         # ---- SIGTERM releases claims at once; joining mid-way ----
         pool3 = Pool.init(tmp / "p3", uno_bin=binp, seed=3)
@@ -254,6 +258,17 @@ def run(ctx) -> Checks:
         p9e = held_pool("e", {"node": "nodeL", "job": f"pid{os.getpid()}", "pid": os.getpid()})
         evs, _ = gone_run(p9e, "nodeL", None)
         c("... and one by a live process is left alone", not rows(p9e), [e["event"] for e in evs])
+
+        # ---- leftovers of a takeover (kept before 2026-12-05) are removed by a starting runner ----
+        left = p9e.path("claims", "0" * 40 + f".claim.stale.nodeA.1.{int(time.time()) - 3600}")
+        fresh = p9e.path("claims", "1" * 40 + f".claim.stale.nodeA.1.{int(time.time())}")
+        left.write_text("{}\n")
+        fresh.write_text("{}\n")
+        gone_run(p9e, "nodeL", None)
+        c("a starting runner deletes takeover leftovers older than a minute, and only those",
+          not left.exists() and fresh.exists()
+          and any(e["event"] == "cleaned-claims" for e in read_events(p9e)))
+        fresh.unlink()
 
         # ---- a runner killed without notice is shown as probably gone, not as running ----
         st = p9e.path("status.d", "nodeG.990.json")

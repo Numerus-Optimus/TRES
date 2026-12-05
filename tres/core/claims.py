@@ -137,7 +137,7 @@ class FileClaims:
     def mine(self, rec) -> bool:
         return bool(rec) and (rec.get("node"), rec.get("job"), rec.get("pid")) == (self.node, self.job, self.pid)
 
-    def _claim(self, sha, runner, how="claimed") -> bool:
+    def _claim(self, sha, runner, how="claimed", previous=None) -> bool:
         rec = {"node": self.node, "job": self.job, "pid": self.pid, "time": iso(),
                "problem": runner.work.problems[sha]["name"]}
         if not create_exclusive(self.path(sha), json.dumps(rec) + "\n"):
@@ -148,7 +148,7 @@ class FileClaims:
         now = time.time()
         self.held[sha] = {"claimed": now, "last_start": now}
         if how != "claimed":
-            append_event(self.pool, how, self.node, self.job, problem=rec["problem"])
+            append_event(self.pool, how, self.node, self.job, problem=rec["problem"], previous=previous)
         # Another runner may have finished this problem just before releasing it: read the
         # newest results before starting any of its solves.
         runner.on_claimed(sha)
@@ -163,7 +163,28 @@ class FileClaims:
             os.rename(self.path(sha), target)  # only one runner's rename can succeed
         except FileNotFoundError:
             return False
-        return self._claim(sha, runner, how=f"took-over-{why}")
+        try:
+            old = json.loads(target.read_text())
+            prev = f"{old.get('node')}.{old.get('job')}"
+        except (OSError, ValueError):
+            prev = "?"
+        target.unlink(missing_ok=True)
+        return self._claim(sha, runner, how=f"took-over-{why}", previous=prev)
+
+    def clean_leftovers(self, older_than: float = 60.0) -> int:
+        """Remove claims renamed away by a takeover that never got to delete them (before
+        2026-12-05 they were kept; a runner killed between rename and delete leaves one)."""
+        n = 0
+        now = time.time()
+        for f in self.dir.glob("*.claim.*"):
+            try:
+                ts = int(f.name.rsplit(".", 1)[1])
+            except (IndexError, ValueError):
+                continue
+            if now - ts >= older_than:
+                f.unlink(missing_ok=True)
+                n += 1
+        return n
 
     def _age(self, sha) -> float | None:
         try:
