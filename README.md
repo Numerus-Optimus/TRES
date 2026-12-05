@@ -18,7 +18,11 @@ Requires Python ≥ 3.9 (standard library only) and a UNO `uno_ampl` binary (def
 Run the commands from the repository root, or install TRES in editable mode (`pip install -e .`) to import `tres` from anywhere. It finds its data (`docs/`, `problems/`, the catalogue) from this checkout, so install it editable, not as a copy. Relative paths such as `--problems problems/sets/…` are still taken from the current directory.
 
 ```bash
-# Brute force: every combination over a problem set, then rank
+# One command: add the work to a pool (pools/<name>/), run it here, rank it
+python -m tres.core.run --problems problems/sets/hs_model_all.json --all --name hs-all
+# ... the same command again resumes; --again solves everything again in a new dated round
+
+# The batch runner of before (one results directory per run, the order fixed at the start)
 python -m tres.core.run_batch --problems problems/sets/hs_model_all.json --all
 
 # A given set of configs (JSON: list of option dicts, or {label: options})
@@ -39,6 +43,26 @@ Each run writes `results/<name>/`:
 
 Ranking is by reliability (fraction solved to a feasible KKT point), then cumulative time. A stopped run resumes when you pass the same `--out` directory. Options: `python -m tres.core.run_batch --help`.
 
+## The solve pool
+
+A pool (`python -m tres.core.pool`) holds independent solves, one problem with one configuration and its settings, that can be added at any time and reordered while runners work, on one machine or on several nodes of a cluster:
+
+```bash
+pool=pools/demo
+python -m tres.core.pool init $pool --uno-bin ~/opt/uno/2.9.3-3b35ade3/bin/uno_ampl
+python -m tres.core.pool add $pool --problems problems/sets/hs_model_all.json --all --tag hs
+python -m tres.core.pool run $pool               # one solve per core, one thread per solve
+python -m tres.core.pool first $pool --tags hs   # while it runs: put work first, park, pause, stop
+python -m tres.core.pool status $pool            # runners, counts, rate; also events, running, tail -f, log
+python -m tres.core.pool report $pool --name hs --tags hs
+```
+
+- **Identity.** A problem is its `.nl` content (header comments aside), so the same file under two paths is solved once. A solve requested twice runs once; `--again` starts a new dated round.
+- **Order.** Tiers, a park list, pause and stop, or an exact list (`pool order export` / `import`), kept as numbered versions so two people never overwrite each other's changes. Unordered work goes problem by problem.
+- **Runners** pin each solve to its own core, set `OMP_NUM_THREADS` per solve (1 by default), keep every UNO log (compressed) and each running solve's output live, and exit when nothing is runnable. Several runners share a pool by claiming whole problems; `SIGUSR1` makes a runner reread the order at once, `SIGTERM` stops it cleanly.
+- **Reports** rank any selection of finished solves, showing both UNO's solve time and the process's CPU time, and refuse to mix solves measured differently (UNO build, time limit, threads, CPU model). A pool belongs to one CPU model.
+- **Clusters.** `python -m tres.core.push code|problems|work|uno-src|hsl` sends files with rsync through your shared ssh connection; `scripts/lcrc/` has the job scripts for LCRC (PBS), a recipe to build UNO with HSL there (`build_uno.sh`, `check_uno.sh`), and `run_local.sh` to rehearse a job script on your machine.
+
 ## Problem sets
 
 Definitions live in `problems/sets/*.json`, and `problems/CUTE/summary.csv` lists every CUTE problem with its size, classification and best known objective. The model files themselves are kept locally and are not committed:
@@ -55,7 +79,7 @@ The scripts that scrape the CUTE models and translate them from AMPL `.mod` to `
 ### The TRES front end
 
 [`docs/index.html`](docs/index.html) is TRES's front end: a TRES bar with tabs, and a chat across the bottom that stays in place as you switch tabs.
-- **Mission Control** (home) is a placeholder for now; benchmark runs, rankings and agents will appear there.
+- **Mission Control** (home) shows a pool when the helper is started with `--pool DIR`: its runners, alerts (in the page and as desktop notifications), each running solve's live output, the order with buttons to change it and its history, what runs next, a form to add work, and the reports. On a cluster it runs in the background on a login node, on a Unix socket only you can open (`python -m tres.ui.serve --socket --pool DIR --ensure`), reached with `ssh -L 8800:/tmp/tres-<uid>/mc.sock <login-node>`; `--restart` and `--stop` manage it.
 - **UNO option dependencies** is the option graph (below).
 
 The URL records the tab and the graph's view, so a link opens the same tab and view. Open the file in a browser; it needs no server or internet (D3 is in `docs/vendor/`). After rebuilding the catalogue, or after editing the front end (`tres/ui/frontend.html`, `tres/ui/js/`, `agents/`), regenerate it with `python -m tres.ui.build_frontend`.
