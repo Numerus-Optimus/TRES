@@ -11,6 +11,7 @@ Stdlib only.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -89,3 +90,41 @@ def load_problem_set(spec) -> list[Path]:
             f"{len(missing)} problem file(s) not found: " + ", ".join(missing[:10])
             + (" ..." if len(missing) > 10 else ""))
     return paths
+
+
+# --------------------------------------------------------------------------- #
+# Problem identity (the solve pool identifies a problem by its content)
+# --------------------------------------------------------------------------- #
+_NL_HEADER_LINES = 10
+_HASH_CACHE: dict = {}
+
+
+def problem_hash(path) -> str:
+    """SHA-1 of an .nl file with the comments of its 10-line header left out.
+
+    The first header line names the conversion's temporary file (``# problem <name>``), so two
+    conversions that differ only there are the same problem. Text and binary .nl files both
+    start with a text header. Cached per (path, size, mtime).
+    """
+    p = Path(path)
+    st = p.stat()
+    key = (str(p.resolve()), st.st_size, st.st_mtime_ns)
+    if key not in _HASH_CACHE:
+        data = p.read_bytes()
+        lines = data.split(b"\n", _NL_HEADER_LINES)
+        head, rest = lines[:_NL_HEADER_LINES], lines[_NL_HEADER_LINES:]
+        head = [ln.split(b"#", 1)[0].rstrip() for ln in head]
+        h = hashlib.sha1(b"\n".join(head + rest))
+        _HASH_CACHE[key] = h.hexdigest()
+    return _HASH_CACHE[key]
+
+
+def nl_size(path) -> tuple[int | None, int | None]:
+    """(variables, constraints) from the second line of an .nl header, or (None, None)."""
+    try:
+        with open(path, "rb") as fh:
+            fh.readline()
+            parts = fh.readline().split(b"#", 1)[0].split()
+        return int(parts[0]), int(parts[1])
+    except (OSError, ValueError, IndexError):
+        return None, None

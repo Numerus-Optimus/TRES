@@ -57,19 +57,16 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
-from .classify import TIME_SOURCES, charged_time, classify
+from .classify import TIME_SOURCES, charged_time
 from .problem_sets import load_problem_set, problem_set_name
 from .search_space import (all_configs, deferred_relation, effective_ingredients,
-                           ingredients, load_catalog, match_preset, short_label,
-                           validate_config)
+                           ingredients, load_catalog, match_preset, short_label)
+from .solving import RESULT_FIELDS, config_errors, result_fields, split_preset
 from .uno_runner import DEFAULT_TIME_LIMIT, run_uno, uno_build_id, uno_version
 from .utils import REPO_ROOT, project_path, select_uno_bin
 
 RESULTS_DIR = REPO_ROOT / "results"
-SOLVE_FIELDS = ["config_id", "problem", "category", "rewritten", "detail",
-                "optimization_status", "solution_status", "objective", "iterations",
-                "objective_evals", "wall_time", "solve_time", "proc_cpu_time", "cpu_time",
-                "timed_out", "error"]
+SOLVE_FIELDS = ["config_id", "problem"] + RESULT_FIELDS
 CATEGORIES = ("solved", "unsolved", "timeout", "invalid", "crash")
 FAIL_CATEGORIES = CATEGORIES[1:]   # count columns next to n_solved
 DEFAULT_WORKERS = 8
@@ -192,14 +189,8 @@ def run_configs(configs, problem_set, out_dir, *, time_limit: float = DEFAULT_TI
     build = uno_build_id(binary)
 
     # ---- validate everything before any solve ----
-    errors = []
-    for k in ("preset",) + ingredients():
-        if k in fixed_options:
-            errors.append(f"--option {k}=...: ingredients and preset belong in the configs")
-    errors += [f"--option: {e}" for e in validate_config(fixed_options, version)]
     entries = _entries(configs, include_deferred)
-    for e in entries:
-        errors += [f"config {e['label']}: {msg}" for msg in validate_config(e["options"], version)]
+    errors = config_errors(entries, fixed_options, version)
     if errors:
         raise ValueError("invalid configuration(s):\n  " + "\n  ".join(errors))
 
@@ -270,22 +261,12 @@ def run_configs(configs, problem_set, out_dir, *, time_limit: float = DEFAULT_TI
 
     def solve(job):
         e, nl = job
-        opts = {k: v for k, v in e["options"].items() if k != "preset"}
+        preset, opts = split_preset(e["options"])
         opts.update(fixed_options)
         log = out_dir / "logs" / e["id"] / f"{nl.stem}.log" if keep_logs else None
-        res = run_uno(nl, options=opts, preset=e["options"].get("preset"), uno_bin=binary,
+        res = run_uno(nl, options=opts, preset=preset, uno_bin=binary,
                       time_limit=time_limit, log_path=log)
-        cls = classify(res)
-        return e, {
-            "config_id": e["id"], "problem": nl.stem, "category": cls["category"],
-            "rewritten": ";".join(cls["rewritten"]), "detail": cls["detail"],
-            "optimization_status": res.optimization_status,
-            "solution_status": res.solution_status, "objective": res.objective,
-            "iterations": res.iterations, "objective_evals": res.objective_evals,
-            "wall_time": res.wall_time, "solve_time": res.solve_time,
-            "proc_cpu_time": res.proc_cpu_time, "cpu_time": res.cpu_time,
-            "timed_out": res.timed_out, "error": (res.error or "")[:300],
-        }
+        return e, {"config_id": e["id"], "problem": nl.stem, **result_fields(res)}
 
     new_file = not solves_csv.is_file()
     interrupted = False
@@ -551,9 +532,7 @@ def main(argv=None) -> int:
             version = uno_version(binary)
             problems = load_problem_set(args.problems)
             entries = _entries(configs, args.include_deferred)
-            errors = [f"config {e['label']}: {m}" for e in entries
-                      for m in validate_config(e["options"], version)]
-            errors += [f"--option: {m}" for m in validate_config(fixed, version)]
+            errors = config_errors(entries, fixed, version)
             n_run = sum(not e["skip"] for e in entries)
             print(f"UNO {version} ({binary})")
             print(f"{len(configs)} configs given, {len(entries)} distinct: {n_run} to run, "
