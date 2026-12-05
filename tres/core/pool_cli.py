@@ -114,8 +114,7 @@ def _dur(seconds) -> str:
 
 
 def _alive(pool: Pool) -> list:
-    return [s for s in read_statuses(pool) if s.get("state") != "exited"
-            and s.get("age_s") is not None and s["age_s"] < 120]
+    return [s for s in read_statuses(pool) if s.get("state") != "exited" and not s.get("silent")]
 
 
 # --------------------------------------------------------------------------- #
@@ -186,7 +185,11 @@ def cmd_status(a):
     for s in sts:
         c = s.get("counts", {})
         age = s.get("age_s")
-        print(f"  {s['runner']}: {s['state']}{' (stale)' if age and age > 120 and s['state'] != 'exited' else ''}"
+        if s.get("silent"):
+            print(f"  {s['runner']}: not updating for {_dur(age or 0)}, probably gone "
+                  f"(last state {s['state']}, {len(s.get('running', []))} running then)")
+            continue
+        print(f"  {s['runner']}: {s['state']}"
               f", {len(s.get('running', []))}/{s.get('cores')} running, {c.get('done')} done, "
               f"{c.get('pending')} pending, {c.get('parked')} parked, {s.get('rate_per_min')}/min"
               + (f", ~{_dur(s['eta_s'])} left" if s.get("eta_s") else ""))
@@ -203,10 +206,16 @@ def cmd_events(a):
 
 
 def cmd_running(a):
+    silent = []
     for s in read_statuses(Pool(a.pool).require()):
+        if s.get("silent"):
+            silent.append(s["runner"])
+            continue
         for r in s.get("running", []):
             print(f"{s['runner']}/slot-{r['slots'][0]:03d}\t{r['attempt']}\t{r['problem']}\t"
                   f"{r['config']}\t{r['tier']}\t{r['started']}")
+    if silent:
+        print(f"(left out: {', '.join(silent)}, not updating, probably gone)", file=sys.stderr)
 
 
 def _live_files(pool: Pool):

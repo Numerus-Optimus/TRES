@@ -24,7 +24,11 @@ from tres.ui.tests.common import Checks, main_for
 
 
 def runner(pool, node, job, *args, env=None):
-    e = {**os.environ, "TRES_NODE_NAME": node, "PBS_JOBID": job, **(env or {})}
+    """A runner on `node` in PBS job `job` (None: not under PBS)."""
+    e = {**os.environ, "TRES_NODE_NAME": node, **(env or {})}
+    e.pop("PBS_JOBID", None)
+    if job is not None:
+        e["PBS_JOBID"] = job
     return subprocess.Popen([sys.executable, "-m", "tres.core.pool", "run", str(pool), "--quiet",
                              "--shared", *map(str, args)], cwd=REPO, env=e,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -176,7 +180,7 @@ def run(ctx) -> Checks:
         # ---- the walltime margin stops claiming ----
         qstat = tmp / "qstat"
         qstat.write_text("#!/bin/sh\necho 'Resource_List.walltime = 00:20:00'\n"
-                         "echo 'resources_used.walltime = 00:15:00'\n")
+                         "echo 'resources_used.walltime = 00:16:00'\n")
         qstat.chmod(0o755)
         pool7 = Pool.init(tmp / "p7", uno_bin=binp, seed=7)
         pool7.add_request(make_problems(tmp / "pr7", ["g0", "g1"]), CFGS, tags=["t"])
@@ -186,6 +190,85 @@ def run(ctx) -> Checks:
         evs = [e["event"] for e in read_events(pool7)]
         c("under --claim-margin of walltime left, a runner stops claiming",
           "claim-margin" in evs and len(rows(pool7)) <= 3, (evs, len(rows(pool7))))
+
+        # ---- a short job keeps claiming: the margin is at most a quarter of its walltime ----
+        qshort = tmp / "qshort"
+        qshort.write_text("#!/bin/sh\necho 'Resource_List.walltime = 00:10:00'\n"
+                          "echo 'resources_used.walltime = 00:01:00'\n")
+        qshort.chmod(0o755)
+        pool8 = Pool.init(tmp / "p8", uno_bin=binp, seed=8)
+        pool8.add_request(make_problems(tmp / "pr8", ["h0", "h1"]), CFGS, tags=["t"])
+        a = runner(pool8.root, "nodeA", "710", "--cores", 1, "--poll", 0.2, "--claim-margin", 600,
+                   env={"TRES_QSTAT": str(qshort)})
+        a.wait(timeout=60)
+        evs = [e["event"] for e in read_events(pool8)]
+        c("a 10-minute job with 9 minutes left still claims (margin 150 s, not 600 s)",
+          "claim-margin" not in evs and len(rows(pool8)) == 2 * len(CFGS), (evs, len(rows(pool8))))
+
+        # ---- claims of a holder known to be gone are taken over at once ----
+        # A fake qstat: job 999 has finished, job 998 is running, any other job is this one.
+        qpbs = tmp / "qpbs"
+        qpbs.write_text('#!/bin/sh\ncase "$2" in\n'
+                        '  999) echo "qstat: 999.srv Job has finished, use -x or -H" >&2; exit 35;;\n'
+                        '  998) echo "    job_state = R";;\n'
+                        "  *) echo 'Resource_List.walltime = 01:00:00'; "
+                        "echo 'resources_used.walltime = 00:01:00';;\nesac\n")
+        qpbs.chmod(0o755)
+
+        def held_pool(tag, holder):
+            p = Pool.init(tmp / f"p9{tag}", uno_bin=binp, seed=9)
+            p.add_request(make_problems(tmp / f"pr9{tag}", [f"k{tag}"]), CFGS[:2], tags=["t"])
+            sha_ = next(iter(p.work().problems))
+            p.path("claims", f"{sha_}.claim").write_text(json.dumps(
+                {**holder, "time": "x", "problem": f"k{tag}"}) + "\n")   # fresh: not stale
+            return p
+
+        def gone_run(p, node, job, env=None):
+            r = runner(p.root, node, job, "--cores", 1, "--poll", 0.2, "--idle-exit", 2,
+                       env={"TRES_QSTAT": str(qpbs), **(env or {})})
+            out = r.communicate(timeout=60)[0]
+            return [e for e in read_events(p)], out
+
+        p9a = held_pool("a", {"node": "nodeZ", "job": "999", "pid": 4242})
+        evs, _ = gone_run(p9a, "nodeA", "720")
+        c("a claim whose PBS job has ended is taken over at once",
+          "took-over-dead" in [e["event"] for e in evs] and len(rows(p9a)) == 2,
+          [e["event"] for e in evs])
+        p9b = held_pool("b", {"node": "nodeZ", "job": "998", "pid": 4242})
+        evs, _ = gone_run(p9b, "nodeA", "721")
+        ex = [e for e in evs if e["event"] == "exited"]
+        c("a claim whose PBS job still runs is left alone; the idle reason names its holder",
+          not rows(p9b) and ex and "nodeZ.998: 1" in ex[-1].get("reason", ""), ex)
+        p9c = held_pool("c", {"node": "nodeQ", "job": "722", "pid": 4242})
+        evs, _ = gone_run(p9c, "nodeA", "722")
+        c("a claim from an earlier run of this same job (requeued) is taken over at once",
+          "took-over-dead" in [e["event"] for e in evs] and len(rows(p9c)) == 2,
+          [e["event"] for e in evs])
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        p9d = held_pool("d", {"node": "nodeL", "job": f"pid{dead.pid}", "pid": dead.pid})
+        evs, _ = gone_run(p9d, "nodeL", None)
+        c("outside PBS, a claim by a process of this node that no longer exists is taken over",
+          "took-over-dead" in [e["event"] for e in evs] and len(rows(p9d)) == 2,
+          [e["event"] for e in evs])
+        p9e = held_pool("e", {"node": "nodeL", "job": f"pid{os.getpid()}", "pid": os.getpid()})
+        evs, _ = gone_run(p9e, "nodeL", None)
+        c("... and one by a live process is left alone", not rows(p9e), [e["event"] for e in evs])
+
+        # ---- a runner killed without notice is shown as probably gone, not as running ----
+        st = p9e.path("status.d", "nodeG.990.json")
+        st.write_text(json.dumps({"runner": "nodeG.990", "state": "running", "cores": 4,
+                                  "running": [{"slots": [0], "attempt": "a", "problem": "kx",
+                                               "config": "c", "tier": "base order", "started": "x"}],
+                                  "counts": {}}))
+        old = time.time() - 900
+        os.utime(st, (old, old))
+        stat_out = cli("status", p9e.root).stdout
+        run_out = cli("running", p9e.root)
+        c("status: a runner silent for 15 min is 'probably gone'; running leaves its slots out",
+          "nodeG.990: not updating for 15 min, probably gone" in stat_out
+          and "nodeG.990" not in run_out.stdout and "nodeG.990" in run_out.stderr,
+          (stat_out, run_out.stdout, run_out.stderr))
     return c
 
 

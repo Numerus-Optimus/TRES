@@ -793,7 +793,12 @@ def read_events(pool: Pool, since: str | None = None) -> list[dict]:
     return sorted(out, key=lambda r: r.get("time", ""))
 
 
+SILENT_AFTER = 120.0      # seconds; a runner rewrites its status about every second
+
+
 def read_statuses(pool: Pool) -> list[dict]:
+    """Every runner's status file, with `age_s` and `silent`: not exited, yet not updated for
+    SILENT_AFTER seconds (the runner was killed without notice, or hangs)."""
     out = []
     for f in sorted(pool.path("status.d").glob("*.json")):
         try:
@@ -805,6 +810,7 @@ def read_statuses(pool: Pool) -> list[dict]:
         except OSError:
             age = None
         st["age_s"] = age
+        st["silent"] = st.get("state") != "exited" and (age is None or age > SILENT_AFTER)
         out.append(st)
     return out
 

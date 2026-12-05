@@ -63,7 +63,7 @@ class PoolApi:
         errs: list = []
         cur = Priority(self.pool).current(errs)
         sts = read_statuses(self.pool)
-        alive = [s for s in sts if s.get("state") != "exited" and (s.get("age_s") or 1e9) < 120]
+        alive = [s for s in sts if s.get("state") != "exited" and not s.get("silent")]
         return {"pool": self.root, "name": self.pool.meta().get("name"), "attempts": len(w.attempts),
                 "done": len(w.done), "pending": len(w.attempts) - len(w.done),
                 "duplicates": sum(w.duplicates.values()), "runners": sts, "alive": len(alive),
@@ -78,7 +78,7 @@ class PoolApi:
     def get_running(self, q):
         out = []
         for s in read_statuses(self.pool):
-            if s.get("state") == "exited":
+            if s.get("state") == "exited" or s.get("silent"):
                 continue
             for r in s.get("running", []):
                 out.append({**r, "runner": s["runner"], "file": f"{s['runner']}/slot-{r['slots'][0]:03d}"})

@@ -98,7 +98,8 @@
       `${s.name}: ${s.done} of ${s.attempts} solves done, ${s.pending} to go, ${s.alive} runner(s) alive; ` +
       `order version ${p.version || 0}${p.pause ? ", PAUSED" : ""}${p.stop ? ", STOP" : ""}`;
     table("mc-runners", ["Runner", "State", "Running", "Done", "Pending", "Parked", "Rate/min", "Time left", "Seen"],
-      (s.runners || []).map(r => ({ cells: [r.runner, r.state, `${(r.running || []).length}/${r.cores}`,
+      (s.runners || []).map(r => ({ cells: [r.runner, r.silent ? `not updating (was ${r.state}); probably gone` : r.state,
+        r.silent ? "" : `${(r.running || []).length}/${r.cores}`,
         (r.counts || {}).done, (r.counts || {}).pending, (r.counts || {}).parked, r.rate_per_min,
         r.eta_s ? `${Math.round(r.eta_s / 60)} min` : "", r.age_s != null ? `${Math.round(r.age_s)} s ago` : ""] })));
     const o = $("mc-order");
