@@ -43,7 +43,7 @@ problems/CUTE/*
 !problems/CUTE/summary.csv
 problems/HS_model/
 
-# Runner output: raw UNO logs (tres.core.run --keep-logs). run.json / solves.csv /
+# Runner output: raw UNO logs (tres.core.run_batch --keep-logs). run.json / solves.csv /
 # summary.csv / ranking.md stay committable.
 results/**/logs/
 

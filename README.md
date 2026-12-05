@@ -19,13 +19,13 @@ Run the commands from the repository root, or install TRES in editable mode (`pi
 
 ```bash
 # Brute force: every combination over a problem set, then rank
-python -m tres.core.run --problems problems/sets/hs_model_all.json --all
+python -m tres.core.run_batch --problems problems/sets/hs_model_all.json --all
 
 # A given set of configs (JSON: list of option dicts, or {label: options})
-python -m tres.core.run --problems problems/sets/cute_all.json --configs my_configs.json
+python -m tres.core.run_batch --problems problems/sets/cute_all.json --configs my_configs.json
 
 # Preview what would run, without solving
-python -m tres.core.run --problems problems/sets/cute_all.json --all --dry-run
+python -m tres.core.run_batch --problems problems/sets/cute_all.json --all --dry-run
 
 # One solve
 python -m tres.core.uno_runner problems/HS_model/hs071.nl --preset ipopt
@@ -37,7 +37,7 @@ Each run writes `results/<name>/`:
 - `summary.csv`: one row per config, ranked.
 - `ranking.md`: the ranking table.
 
-Ranking is by reliability (fraction solved to a feasible KKT point), then cumulative time. A stopped run resumes when you pass the same `--out` directory. Options: `python -m tres.core.run --help`.
+Ranking is by reliability (fraction solved to a feasible KKT point), then cumulative time. A stopped run resumes when you pass the same `--out` directory. Options: `python -m tres.core.run_batch --help`.
 
 ## Problem sets
 

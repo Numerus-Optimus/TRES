@@ -3,11 +3,11 @@
 
 Two modes, one output format:
 
-  python -m tres.core.run --problems problems/sets/hs_model_all.json --all
+  python -m tres.core.run_batch --problems problems/sets/hs_model_all.json --all
       Brute force: every combination of the six-ingredient search space
       (``tres/core/uno_search_space.json``, 240 combos).
 
-  python -m tres.core.run --problems problems/sets/cute_all.json --configs my_configs.json
+  python -m tres.core.run_batch --problems problems/sets/cute_all.json --configs my_configs.json
       A given set of configs. The JSON is a list of option dicts, an object mapping
       label -> option dict, or ``{"configs": [...]}``; a list item may also be
       ``{"label": ..., "options": {...}}``. A config may set ``preset`` plus overrides
@@ -494,7 +494,7 @@ def _parse_kv(items) -> dict:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
-        prog="python -m tres.core.run",
+        prog="python -m tres.core.run_batch",
         description="Run UNO configs over a problem set (--configs FILE) or brute-force the "
                     "whole six-ingredient search space (--all), then rank them.")
     mode = ap.add_mutually_exclusive_group()

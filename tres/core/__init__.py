@@ -1,7 +1,7 @@
 """TRES core: run UNO solver configurations and rank them (runner, UNO driver,
 search space, option catalogue).
 
-Re-exports are lazy (PEP 562) so that `python -m tres.core.uno_runner` / `python -m tres.core.run`
+Re-exports are lazy (PEP 562) so that `python -m tres.core.uno_runner` / `python -m tres.core.run_batch`
 do not import their submodule twice (which would emit a runpy RuntimeWarning), while
 `from tres.core import run_uno` still works.
 """
@@ -17,9 +17,9 @@ _LAZY = {
     "validate_config": "search_space",
     "match_preset": "search_space",
     "deferred_relation": "search_space",
-    "load_configs": "run",
-    "run_configs": "run",
-    "write_report": "run",
+    "load_configs": "run_batch",
+    "run_configs": "run_batch",
+    "write_report": "run_batch",
 }
 
 __all__ = list(_LAZY)

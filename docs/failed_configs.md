@@ -6,7 +6,7 @@ this repo). Between them those runs covered the HS (121), CUTE UNO subset (425) 
 (727) problem sets. 24 of the 240 configs failed this way.
 
 **UNO 2.9.3 may differ:** `primal_dual` + `inequality_constrained` + `TR` solves hs071 on 2.9.3
-(the 2.8.0 bug is fixed), so re-check these with `python -m tres.core.run --configs ...` before
+(the 2.8.0 bug is fixed), so re-check these with `python -m tres.core.run_batch --configs ...` before
 relying on them.
 
 | # | Name | constraint_relaxation_strategy | inequality_handling_method | hessian_model | inertia_correction_strategy | globalization_mechanism | globalization_strategy | Note |
