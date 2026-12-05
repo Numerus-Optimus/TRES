@@ -1,0 +1,33 @@
+#!/bin/bash -l
+# Build UNO 2.9.3 with HSL for LCRC Improv, then run the acceptance checks, in one debug job.
+#
+# Copy this file outside the checkout, replace <project>, then `qsub build_uno.pbs`.
+# Inputs come from `python -m tres.core.push uno-src` and `push hsl` (into ~/src/uno-build-inputs),
+# and the checks need `push code` and `push problems` (into ~/TRES). The debug queue's default
+# walltime is one minute, so walltime is always set here.
+#PBS -A <project>
+#PBS -q debug
+#PBS -l select=1:ncpus=128
+#PBS -l walltime=01:00:00
+#PBS -N tres-uno-build
+#PBS -j oe
+#PBS -m ae
+set -euo pipefail
+
+TRES=$HOME/TRES
+IN=$HOME/src/uno-build-inputs
+export UNO_SRC=$IN/uno UNO_DEPS=$IN/uno-deps ASL_SRC=$IN/asl HSL_SRC=$IN/libHSL
+export MESON_TARBALL=$IN/meson-1.10.1.tar.gz
+export PREFIX=$HOME/opt/uno/2.9.3-3b35ade3-improv
+export WORK=${TMPDIR:-/tmp}/uno-build-${PBS_JOBID:-manual}
+export JOBS=64
+
+module load gcc/13.3.0 ninja/1.12.1 miniforge3/25.3.0   # meson 1.10 needs Python 3.7+
+export PYTHON=python3
+
+bash "$TRES/scripts/lcrc/build_uno.sh"
+status=0
+bash "$TRES/scripts/lcrc/check_uno.sh" "$PREFIX/bin/uno_ampl" "$TRES/problems/HS_model" \
+  --ref "$TRES/scripts/lcrc/uno_reference" || status=$?
+rm -rf "$WORK"
+exit $status

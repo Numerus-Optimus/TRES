@@ -1,0 +1,11 @@
+Available Uno strategies:
+- Constraint relaxation strategies: feasibility_restoration
+- Globalization mechanisms: TR, LS
+- Globalization strategies: merit_function, fletcher_filter_method, waechter_filter_method, funnel_method
+- Inequality handling methods: inequality_constrained, interior_point
+- Hessian models: exact, LBFGS, LSR1, identity, zero
+- Inertia correction strategies: primal, primal_dual, none
+- QP solvers: BQPD, HIGHS
+- LP solvers: BQPD, HIGHS
+- Linear solvers: MA57, MA27, MA86, MUMPS, SSIDS
+- Presets: auto, filtersqp, filterslp, funnelsqp, ipopt
