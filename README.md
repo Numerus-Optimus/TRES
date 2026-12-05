@@ -58,7 +58,7 @@ The scripts that scrape the CUTE models and translate them from AMPL `.mod` to `
 
 #### Chatting with the graph (optional)
 
-Served by a small local helper, the graph gets a **chat** docked along its bottom: an agent that explains options and drives the graph for you. Drag the chat's top edge to resize it, or fold it with ▾; the node details stay in the side panel. It can highlight nodes (as a click does, or just a chain, numbered step by step), lay a group out beside the node it explains, pin notes and captions, change filters and layouts, and undo all of it. It sees your clicks, so "why is this one here?" refers to what you are looking at. Its actions in one reply play together as one short motion (0.3 s): every node moves at once and the view follows. Clicking or changing the view while it animates stops it. It answers from the catalogue, and when asked about the code, from UNO's source at the commit the catalogue was built from, citing `path:line`.
+Served by a small local helper, the graph gets a **chat** docked along its bottom: an agent that explains options and drives the graph for you. Drag the chat's top edge to resize it, or fold it with ▾; the node details stay in the side panel. It can highlight nodes (as a click does, or just a chain, numbered step by step), lay a group out beside the node it explains, pin notes and captions, change filters and layouts, and undo all of it. It sees your clicks, so "why is this one here?" refers to what you are looking at. Its actions in one reply play together as one short motion (0.3 s): every node moves at once and the view follows. Clicking or changing the view while it animates stops it. It answers from the catalogue, and when asked about the code, from UNO's source at the commit the catalogue was built from, citing `path:line`. It can also read TRES's own committed code, so a request that describes the page by its looks ("move the green nodes to the top") is first resolved in the page's code (green = which node class).
 
 ```bash
 python -m tres.ui.serve                     # prints http://127.0.0.1:8765/?token=…: open that link yourself
@@ -76,7 +76,7 @@ The model API is any OpenAI-compatible API (e.g. your lab's). The first time you
 - **Protected by a session token.** Every request needs the token in the URL it prints, so other web pages in your browser cannot use it.
 - **Read-only, except one local file.** It reads UNO with git at one commit. The only thing it writes is the API address you pick, to the git-ignored `tres/ui/settings.local.json`.
 - **Your key stays in the helper.** The page hands it over once. The helper adds it to the requests it forwards, and never sends it back to the page, writes it to a file or logs it.
-- **What the model API receives:** your messages, a summary of your recent clicks, a compact index of the graph's nodes (about 6k tokens per request), and the results of the agent's tool calls (catalogue entries and excerpts of UNO's source, which is MIT-licensed).
+- **What the model API receives:** your messages, a summary of your recent clicks, a compact index of the graph's nodes (about 6k tokens per request), and the results of the agent's tool calls: catalogue entries, excerpts of UNO's source (MIT-licensed), and excerpts of TRES's committed code. Files git ignores (local settings, plans, `CLAUDE.md`) are in no commit, so they can't be read.
 - **Without the model API:** the graph and the UNO tools still work. `--no-llm` turns the model API off. Without a UNO clone the agent cannot read the code, and says so.
 
 Each answer ends with its token count. **Export** saves a conversation as JSON. **Tour…** replays the graph actions of an exported conversation, one step at a time, as a walkthrough for someone else.
@@ -90,7 +90,7 @@ The agent lives in `agents/` (see below). The page, helper and agent have their 
 `agents/` holds the LLM agents that work alongside TRES's pages, one folder each, plus what they all share:
 
 - `agents/core/`: the agent loop every agent reuses (ask the model, run the tools it asks for, repeat), the model-API adapters, and `python -m agents.core.probe_lab_api`.
-- `agents/graph_agent/`: the first agent, the option graph's chat described above. Its instructions are in `prompt.md`; `tools.js` lists what it may do (the graph's commands, reading UNO's source).
+- `agents/graph_agent/`: the first agent, the option graph's chat described above. Its instructions are in `prompt.md`; `tools.js` lists what it may do (the graph's commands, reading UNO's source and TRES's committed code).
 
 What you use directly stays in `tres/ui/`: the pages, the local server (`python -m tres.ui.serve`), the chat panel and its settings. A new agent is a new folder with its own instructions and tools, built on `agents/core/`.
 

@@ -156,6 +156,27 @@ def _run(c: Checks) -> None:
             c("grep: bad path refused", get("GET", "/api/uno/grep?pattern=x&path=../")[0] == 400)
             c("unknown endpoint 404", get("GET", "/api/nope")[0] == 404)
 
+            # --- TRES's own code: committed files only, never what git ignores ----------------------
+            head = subprocess.run(["git", "-C", str(serve.REPO_ROOT), "rev-parse", "HEAD"], capture_output=True,
+                                  text=True, check=True).stdout.strip()
+            st, h, _ = get("GET", "/api/health")
+            c("health: TRES code readable at HEAD", h["tres"]["ok"] and h["tres"]["commit"] == head[:8], h["tres"])
+            st, r, _ = get("GET", "/api/tres/grep?pattern=--c-numeric%3A&path=tres/ui/option_graph.html")
+            c("tres grep: the page's colour variables", st == 200 and r["matches"] and all(m["path"] == "tres/ui/option_graph.html"
+              for m in r["matches"]), r)
+            line = r["matches"][0]["line"] if st == 200 and r["matches"] else 1
+            st, r, _ = get("GET", f"/api/tres/read?path=tres/ui/option_graph.html&from={line}&to={line}")
+            c("tres read: numbered lines", st == 200 and r["text"].startswith(f"{line}: ") and "--c-numeric" in r["text"], r)
+            st, r, _ = get("GET", "/api/tres/ls?path=agents/graph_agent")
+            c("tres ls", st == 200 and {"name": "agents/graph_agent/prompt.md", "type": "file"} in r["entries"], r)
+            private = ["tres/ui/settings.local.json", "plans/graph_agent.md", "CLAUDE.md", ".crucible/crucible.db"]
+            res = {f: get("GET", f"/api/tres/read?path={f}")[0] for f in private}
+            c("tres: files git ignores cannot be read", all(v == 404 for v in res.values()), res)
+            st, r, _ = get("GET", "/api/tres/grep?pattern=llm_base_url")
+            c("tres grep: never finds the local settings file", st == 200 and not any(m["path"].endswith("settings.local.json")
+              for m in r["matches"]), [m["path"] for m in r.get("matches", [])])
+            c("tres: bad paths refused", get("GET", "/api/tres/read?path=../Uno/README.md")[0] == 400)
+
             # --- model API forwarding (mock) ------------------------------------------------------
             st, r, _ = get("GET", "/api/llm/models")
             c("models listed", st == 200 and r["models"] == sorted(["claude-test-1", "gpt-test-1", "gemini-test-1"]), r)

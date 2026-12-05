@@ -49,6 +49,8 @@ T.main(async () => {
   const bad = await other.runTool("use_skill", JSON.stringify({ name: "base" }));
   T.check("skills: use_skill returns the instructions", got.ok && got.result.instructions === "Move tidily.", got);
   T.check("skills: only listed skills can be loaded", !bad.ok && /must be one of tidy/.test(bad.error.error), bad);
+  T.check("prompt: where TRES's code is, filled in", sys.includes("# TRES's code: the page you are on")
+    && sys.includes("tres/ui/option_graph.html") && !sys.includes("{{TRES") && /committed code at [0-9a-f]{8}/.test(sys));
   const defs = A().toolDefs().map(t => t.function.name);
   T.check("tools offered (UNO tools only with a UNO clone)", defs.includes("highlight") && defs.includes("get_path")
     && defs.includes("uno_read") === !!A().uno.ok, defs);
@@ -129,6 +131,21 @@ T.main(async () => {
   T.check("one reply's moves play as one motion", res3.every(r => r.ok !== false && !r.error) && w.tresPage.MOTION.tweens - motions0 === 1
     && w.tresGraph.view().moved.length === 3, { results: res3.map(r => r.error || "ok"), motions: w.tresPage.MOTION.tweens - motions0 });
   await w.tresGraph.reset();
+
+  // ---- TRES's code, end to end: "the green nodes" -> read the page's colours -----------------------------
+  fake = w.fakeAdapter([
+    { tool_calls: [{ name: "tres_grep", arguments: { pattern: "--c-numeric:", path: "tres/ui/option_graph.html" } },
+      { name: "tres_grep", arguments: { pattern: "KIND_CLASS = ", path: "tres/ui/build_option_graph.py" } },
+      { name: "tres_read", arguments: { path: "tres/ui/settings.local.json" } }] },
+    { content: "Green is numeric." },
+  ]);
+  A().useAdapter(fake);
+  await A().send("move the green node on top");
+  const tr = toolMsgs(fake.calls[1].messages).slice(-3).map(m => JSON.parse(m.content));
+  T.check("TRES tools offered", fake.calls[0].tools.includes("tres_grep") && fake.calls[0].tools.includes("tres_read"));
+  T.check("tres_grep: the page's colour variable reaches the model", (tr[0].matches || []).some(m => /--c-numeric: #[0-9a-f]{6}/.test(m.text)), tr[0]);
+  T.check("tres_grep: which kinds get which colour class", (tr[1].matches || []).some(m => m.text.includes('"double"') || m.text.includes("KIND_CLASS")), tr[1]);
+  T.check("tres_read: a file git ignores is refused", /does not exist/.test(tr[2].error || ""), tr[2]);
 
   // ---- errors go back to the model --------------------------------------------------------------
   fake = w.fakeAdapter([

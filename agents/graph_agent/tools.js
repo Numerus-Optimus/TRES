@@ -26,13 +26,19 @@ const graphAgent = (() => {
   const act = (name, description, parameters, prep) => ({ name, description, parameters, kind: "act", prep });
   const unoTool = (name, description, parameters, run) =>
     ({ name, description, parameters, kind: "uno", run, available: ctx => !!ctx.uno.ok });
+  const tresOk = ctx => !!(ctx.health && ctx.health.tres && ctx.health.tres.ok);
+  const tresTool = (name, description, parameters, run) =>
+    ({ name, description, parameters, kind: "code", run, available: tresOk });
 
-  function uno(ctx, what, params) {
-    if (!ctx.uno.ok) throw new Error(`UNO source not available: ${ctx.uno.error || "the helper has no UNO clone"}`);
+  /** Read a repository through the local server: "uno" (UNO's source) or "tres" (TRES's code). */
+  function readRepo(ctx, repo, what, params) {
+    const info = repo === "uno" ? ctx.uno : (ctx.health && ctx.health.tres) || {};
+    if (!info.ok) throw new Error(`${repo === "uno" ? "UNO source" : "TRES's code"} not available: ${info.error || "the local server cannot read it"}`);
     const q = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null) q.set(k, String(v));
-    return ctx.apiJson(`/api/uno/${what}?${q}`, { signal: ctx.signal });
+    return ctx.apiJson(`/api/${repo}/${what}?${q}`, { signal: ctx.signal });
   }
+  const uno = (ctx, what, params) => readRepo(ctx, "uno", what, params);
 
   const tools = [
     read("find_nodes", "Search nodes by id, name or words in their description; returns ids and one-line summaries.",
@@ -107,6 +113,17 @@ const graphAgent = (() => {
     unoTool("uno_grep", "Search UNO's source at the catalogue's commit with an extended regular expression; returns path, line, text (at most 200 matches).",
       obj({ pattern: str("An extended regular expression."), path: str("Limit to this file or directory.") }, ["pattern"]),
       (a, ctx) => uno(ctx, "grep", { pattern: a.pattern, path: a.path || "" })),
+
+    tresTool("tres_ls", "List a directory of TRES's code: this page, its local server and you (committed files only).",
+      obj({ path: str("A directory, e.g. tres/ui or agents/graph_agent (default: the top).") }),
+      (a, ctx) => readRepo(ctx, "tres", "ls", { path: a.path || "" })),
+    tresTool("tres_read", "Read lines of a TRES file (at most 400 lines per call); lines come numbered. E.g. tres/ui/option_graph.html for how the page looks.",
+      obj({ path: str("A file, e.g. tres/ui/option_graph.html."), from: { type: "integer", minimum: 1, description: "First line (default 1)." },
+        to: { type: "integer", minimum: 1, description: "Last line." } }, ["path"]),
+      (a, ctx) => readRepo(ctx, "tres", "read", { path: a.path, from: a.from, to: a.to })),
+    tresTool("tres_grep", "Search TRES's code with an extended regular expression; returns path, line, text (at most 200 matches).",
+      obj({ pattern: str("An extended regular expression."), path: str("Limit to this file or directory.") }, ["pattern"]),
+      (a, ctx) => readRepo(ctx, "tres", "grep", { pattern: a.pattern, path: a.path || "" })),
   ];
 
   // ------------------------------------------------------------------------------------------ //
@@ -128,9 +145,13 @@ const graphAgent = (() => {
     const meta = GRAPH.meta;
     const unoStatus = ctx.uno.ok ? "The UNO tools are available."
       : `The UNO tools are not available in this session (${ctx.uno.error || "no UNO clone"}): say so if the user asks about the code.`;
+    const tres = (ctx.health && ctx.health.tres) || {};
+    const tresStatus = tres.ok ? "The TRES tools are available."
+      : `The TRES tools are not available in this session (${tres.error || "the local server cannot read TRES"}): say what you would need to read.`;
     return String(GRAPH_AGENT_PROMPT || "You explain UNO's option graph.\n\n{{NODE_INDEX}}")
       .replaceAll("{{UNO_VERSION}}", meta.uno_version).replaceAll("{{UNO_COMMIT}}", meta.uno_commit || "unknown")
-      .replaceAll("{{UNO_STATUS}}", unoStatus).replaceAll("{{SKILLS}}", ctx.skills || "")
+      .replaceAll("{{UNO_STATUS}}", unoStatus).replaceAll("{{TRES_COMMIT}}", tres.commit || "unknown")
+      .replaceAll("{{TRES_STATUS}}", tresStatus).replaceAll("{{SKILLS}}", ctx.skills || "")
       .replaceAll("{{NODE_INDEX}}", nodeIndex());
   }
 
@@ -195,6 +216,9 @@ const graphAgent = (() => {
       case "uno_ls": return `listed UNO ${a.path || "/"}`;
       case "uno_read": return `read UNO ${a.path}${a.from ? `:${a.from}${a.to ? `-${a.to}` : ""}` : ""}`;
       case "uno_grep": return `searched UNO for /${a.pattern}/${a.path ? ` in ${a.path}` : ""}`;
+      case "tres_ls": return `listed TRES ${a.path || "/"}`;
+      case "tres_read": return `read TRES ${a.path}${a.from ? `:${a.from}${a.to ? `-${a.to}` : ""}` : ""}`;
+      case "tres_grep": return `searched TRES for /${a.pattern}/${a.path ? ` in ${a.path}` : ""}`;
       default: return name;
     }
   }

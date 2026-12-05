@@ -14,6 +14,9 @@ It serves the option graph page (``docs/``) on 127.0.0.1 and gives the page's ag
 * ``/api/uno/ls``, ``/api/uno/read``, ``/api/uno/grep``: read-only UNO source **at the commit the
   catalogue was built from** (``--commit`` overrides), whatever branch the clone has checked
   out, through git plumbing (``ls-tree``, ``show``, ``grep``) run without a shell;
+* ``/api/tres/ls``, ``/api/tres/read``, ``/api/tres/grep``: TRES's own code the same way, at the
+  commit checked out when the server started: committed files only, so nothing git ignores (the
+  local settings, plans, CLAUDE.md) can be read;
 * ``/api/llm/config``: which model API is in use (the address, never the key), the saved addresses,
   and (POST) setting the address and the key from the page;
 * ``/api/llm/models``, ``/api/llm/chat``: the model API, with the key added here (chat models only
@@ -203,6 +206,17 @@ class UnoRepo:
         return out
 
 
+class TresRepo(UnoRepo):
+    """TRES's own code, read-only: the committed files at the commit checked out when the server
+    started. Files git ignores (local settings, plans, CLAUDE.md) are in no commit, so they can
+    never be read."""
+
+    def __init__(self, path: str | os.PathLike = REPO_ROOT):
+        super().__init__(path, "HEAD")
+        if not self.ok:
+            self.error = f"TRES's code is not readable: {path} is not a git checkout with a commit"
+
+
 # --------------------------------------------------------------------------- #
 # The lab model API (OpenAI format), with the key added here
 # --------------------------------------------------------------------------- #
@@ -260,10 +274,13 @@ class Config:
     quiet: bool = False
     llm_disabled: bool = False                     # --no-llm: no model API, no setup in the page
     key_from_env: bool = False
+    tres: UnoRepo | None = None                    # TRES's own code (default: this checkout at HEAD)
     hosts: set = field(default_factory=set)
 
     def __post_init__(self):
         self.hosts = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
+        if self.tres is None:
+            self.tres = TresRepo()
 
     @property
     def origins(self) -> set:
@@ -345,7 +362,7 @@ class Handler(BaseHTTPRequestHandler):
     def _api(self, method: str, path: str, q: dict) -> None:
         uno, llm = self.cfg.uno, self.cfg.llm
         if method == "GET" and path == "/api/health":
-            out = {"ok": True, "uno": uno.info(), "page_stale": page_is_stale(),
+            out = {"ok": True, "uno": uno.info(), "tres": self.cfg.tres.info(), "page_stale": page_is_stale(),
                    "llm": {"configured": llm.configured, "has_base": bool(llm.base), "has_key": bool(llm.key),
                            "disabled": self.cfg.llm_disabled}}
             if llm.configured and q.get("check_llm"):
@@ -355,12 +372,14 @@ class Handler(BaseHTTPRequestHandler):
                 except ApiError as e:
                     out["llm"].update(reachable=False, error=str(e)[:300])
             return self._json(200, out)
-        if method == "GET" and path == "/api/uno/ls":
-            return self._json(200, uno.ls(q.get("path")))
-        if method == "GET" and path == "/api/uno/read":
-            return self._json(200, uno.read(q.get("path"), q.get("from"), q.get("to")))
-        if method == "GET" and path == "/api/uno/grep":
-            return self._json(200, uno.grep(q.get("pattern"), q.get("path")))
+        m = re.fullmatch(r"/api/(uno|tres)/(ls|read|grep)", path)
+        if method == "GET" and m:
+            repo = uno if m.group(1) == "uno" else self.cfg.tres
+            if m.group(2) == "ls":
+                return self._json(200, repo.ls(q.get("path")))
+            if m.group(2) == "read":
+                return self._json(200, repo.read(q.get("path"), q.get("from"), q.get("to")))
+            return self._json(200, repo.grep(q.get("pattern"), q.get("path")))
         if path == "/api/llm/config":
             if method == "POST":
                 self._set_llm(self._body_json(64 * 1024))
@@ -507,6 +526,7 @@ def main(argv=None) -> int:
     url = f"http://127.0.0.1:{args.port}/?token={cfg.token}"
     print(f"TRES option graph: {url}")
     print(f"  UNO source: {f'{uno.path} at {uno.sha[:8]}' if uno.ok else 'not available: ' + str(uno.error)}")
+    print(f"  TRES code for the agent: {f'committed files at {cfg.tres.sha[:8]}' if cfg.tres.ok else cfg.tres.error}")
     print("  model API: " + ("off (--no-llm)" if args.no_llm else
                              f"{llm.base} (key from TRES_LLM_KEY)" if llm.configured else
                              "not set up yet: the page's chat asks for the address and your key"
