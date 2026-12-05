@@ -104,6 +104,9 @@ cmake --build "$WORK/uno-build" --parallel "$JOBS"
 cmake --build "$WORK/uno-build" --parallel "$JOBS" --target uno_ampl
 cmake --install "$WORK/uno-build"
 
+echo "== RUNPATH: only \$ORIGIN entries (a Spack-built compiler adds its own lib64 first)"
+python3 "$(dirname "$0")/set_runpath.py" "$PREFIX/bin/uno_ampl" "$HSL_LIB"
+
 echo "== compiler runtime libraries into $PREFIX/lib"
 for lib in libgfortran.so.5 libgomp.so.1 libquadmath.so.0 libstdc++.so.6 libgcc_s.so.1; do
   path=$(gcc -print-file-name="$lib")
@@ -112,7 +115,8 @@ done
 
 {
   echo "built: $(date -u +%FT%TZ) on $(hostname)"
-  echo "uno: $(cd "$UNO_SRC" && (git describe --tags 2>/dev/null || echo source-export))"
+  if [ -f "$UNO_SRC/COMMIT" ]; then echo "uno: $(cat "$UNO_SRC/COMMIT")"
+  else echo "uno: $(cd "$UNO_SRC" && (git describe --tags --long 2>/dev/null || echo unknown))"; fi
   echo "compiler: $(gcc --version | head -1)"
   echo "glibc: $(ldd --version | head -1)"
 } > "$PREFIX/BUILD_INFO"

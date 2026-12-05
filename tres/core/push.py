@@ -53,7 +53,12 @@ class Remote:
     def run(self, command: str) -> subprocess.CompletedProcess:
         return subprocess.run(shlex.split(self.ssh) + [command], capture_output=True, text=True)
 
-    def mkdir(self, path: str, private: bool = False) -> None:
+    def mkdir(self, path: str, private: bool = False, dry: bool = False) -> None:
+        if dry:                               # a dry run changes nothing on the cluster
+            r = self.run(f"test -d {shlex.quote(path)}")
+            if r.returncode != 0:
+                print(f"(would create {path} on {self.host})")
+            return
         mode = "-m 700 " if private else ""
         r = self.run(f"mkdir -p {mode}{shlex.quote(path)}")
         if r.returncode != 0:
@@ -87,7 +92,13 @@ def _confirm(what: str, changes: list, yes: bool, dry: bool) -> bool:
 
 
 def _push(remote: Remote, what: str, args: list, *, yes: bool, dry: bool) -> int:
-    _, changes = remote.rsync(args, dry=True)
+    try:
+        _, changes = remote.rsync(args, dry=True)
+    except PoolError:
+        if not dry:
+            raise
+        print(f"{what}: the destination does not exist yet; everything would be sent")
+        return 0
     if not _confirm(what, changes, yes, dry):
         return 0
     remote.rsync(args, dry=False)
@@ -99,7 +110,7 @@ def push_code(remote: Remote, *, yes, dry, delete=False) -> None:
     files = subprocess.run(["git", "-C", str(REPO_ROOT), "ls-files", "-z"],
                            capture_output=True, check=True).stdout
     dest = remote.cfg["cluster_checkout"].rstrip("/")
-    remote.mkdir(dest)
+    remote.mkdir(dest, dry=dry)
     with tempfile.NamedTemporaryFile("wb", delete=False) as fh:
         fh.write(files)
         lst = fh.name
@@ -115,7 +126,7 @@ def push_code(remote: Remote, *, yes, dry, delete=False) -> None:
 
 def push_problems(remote: Remote, *, yes, dry, all_files=False) -> None:
     dest = remote.cfg["cluster_checkout"].rstrip("/")
-    remote.mkdir(dest + "/problems")
+    remote.mkdir(dest + "/problems", dry=dry)
     if all_files:
         rel = ["problems/CUTE", "problems/HS_model"]
     else:
@@ -160,12 +171,17 @@ def push_uno_src(remote: Remote, *, yes, dry, meson=None) -> None:
             arch = subprocess.run(["git", "-C", str(repo), "archive", "HEAD"], capture_output=True,
                                   check=True).stdout
             subprocess.run(["tar", "x", "-C", str(stage / sub)], input=arch, check=True)
+            desc = subprocess.run(["git", "-C", str(repo), "describe", "--tags", "--long", "--always"],
+                                  capture_output=True, text=True).stdout.strip()
+            head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                                  capture_output=True, text=True).stdout.strip()
+            (stage / sub / "COMMIT").write_text(f"{desc} ({head})\n")   # an archive has no .git
         (stage / "uno-deps").mkdir()
         for t in ("UnoUtils.tar.gz", "BQPD.tar.gz"):
             shutil.copy2(src / "dependencies" / t, stage / "uno-deps" / t)
         shutil.copy2(meson, stage / meson.name)
         dest = remote.cfg["cluster_src"].rstrip("/")
-        remote.mkdir(dest, private=True)
+        remote.mkdir(dest, private=True, dry=dry)
         _push(remote, "UNO build inputs (owner-only)", [f"--chmod={OWNER_ONLY}", f"{stage}/",
               remote.dest(dest + "/")], yes=yes, dry=dry)
     finally:
@@ -177,7 +193,7 @@ def push_hsl(remote: Remote, path, *, yes, dry) -> None:
     if not (path / "meson.build").is_file():
         raise PoolError(f"{path} does not look like the libHSL source (no meson.build)")
     dest = remote.cfg["cluster_src"].rstrip("/")
-    remote.mkdir(dest, private=True)
+    remote.mkdir(dest, private=True, dry=dry)
     _push(remote, "libHSL source (owner-only)", [f"--chmod={OWNER_ONLY}", "--exclude=builddir*",
           f"{path}/", remote.dest(dest + "/libHSL/")], yes=yes, dry=dry)
 
@@ -192,7 +208,7 @@ def push_work(remote: Remote, pool_dir, *, yes, dry) -> None:
         bundle = tmp / f"work-{pool.meta()['name']}.tar.gz"
         pool.export_work(bundle)
         incoming = ".tres/incoming"
-        remote.mkdir(incoming, private=True)
+        remote.mkdir(incoming, private=True, dry=dry)
         n = _push(remote, "work bundle", [str(bundle), remote.dest(incoming + "/")], yes=yes, dry=dry)
         if dry or not n:
             return
