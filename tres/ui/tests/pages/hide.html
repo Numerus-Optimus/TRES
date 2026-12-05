@@ -1,0 +1,84 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>hide checks</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// Hiding nodes for now: the agent's hide / unhide (by id or group), what the user sees (the bar on
+// the graph, the panel's Hidden list) and how they bring nodes back (Show, Show all, search, Reset
+// view), the layout closing the gaps, the URL, and the event log.
+
+T.main(async () => {
+  await T.load();
+  let { w, d } = T;
+  const G = () => T.w.tresGraph, P = () => T.w.tresPage;
+  const shown = id => T.nodes().some(g => g.__data__.id === id);
+  const count = sel => T.d.querySelectorAll(sel).length;
+  const hash = () => decodeURIComponent(T.w.location.hash);
+  const throws = (fn, re) => { try { fn(); return false; } catch (e) { return e.name === "GraphError" && (!re || re.test(e.message)); } };
+  const A = "funnel_kappa", B = "linear_solver";
+  const n0 = T.nodes().length;
+
+  // ---- the agent hides two nodes -------------------------------------------------------------------
+  const m0 = P().MOTION.tweens;
+  let r = await G().hide({ ids: [A, B] });
+  T.check("hide: the nodes and their edges leave the view", r.ok && r.hid === 2 && !shown(A) && !shown(B)
+    && ![...d.querySelectorAll(".links .link")].some(l => [A, B].includes(l.__data__.source.id) || [A, B].includes(l.__data__.target.id)), r);
+  T.check("hide: one motion; exactly those two nodes leave (their neighbours stay)", P().MOTION.tweens - m0 === 1
+    && T.nodes().length === n0 - 2, [T.nodes().length, n0]);
+  const bar = d.getElementById("hidden-bar");
+  T.check("the user sees it: a bar on the graph", !bar.hidden && d.getElementById("hidden-count").textContent === "2 nodes hidden");
+  T.check("…and the panel's Hidden list", (d.querySelector("#panel .hidden-nodes h3") || {}).textContent === "Hidden (2)"
+    && count("#panel .hidden-list li") === 2);
+  T.check("the URL records it", hash().includes(`hide=${B},${A}`) || hash().includes(`hide=${[A, B].sort().join(",")}`), hash());
+  T.check("view and node report it", G().view().hidden.count === 2 && G().node(A).hidden === true && G().node(A).visible === false);
+  // the columns still have the layout's spacing and are centred
+  const cols = new Map();
+  for (const g of T.nodes()) { const n = g.__data__, k = Math.round(n.x); (cols.get(k) || cols.set(k, []).get(k)).push(n); }
+  const ok = [...cols.values()].every(ns => { ns.sort((a, b) => a.y - b.y);
+    return Math.abs((ns[0].y + ns.at(-1).y) / 2) < 1.5 && ns.slice(1).every((n, i) => n.y - ns[i].y >= 19.5 && n.y - ns[i].y <= 30.5); });
+  T.check("the remaining columns keep the layout's spacing, centred", ok);
+
+  // ---- the user brings one back, then all ----------------------------------------------------------------
+  const showBtn = [...d.querySelectorAll("#panel .hidden-list li")].find(li => li.textContent.includes("linear_solver")).querySelector("button.show");
+  showBtn.click();
+  T.check("Show brings one back", shown(B) && !shown(A) && d.getElementById("hidden-count").textContent === "1 node hidden");
+  const lastUser = P().eventLog.items.filter(e => e.actor === "user").at(-1);
+  T.check("logged for the agent's context", lastUser.type === "unhide" && P().describeEvent(lastUser) === "showed linear_solver again",
+    P().describeEvent(lastUser));
+  d.getElementById("show-hidden").click();
+  T.check("Show all on the bar brings everything back", shown(A) && bar.hidden && T.nodes().length === n0 && !hash().includes("hide="));
+
+  // ---- groups ------------------------------------------------------------------------------------------------
+  const numeric = P().nodes.filter(n => n.type === "option" && n.cls === "numeric").length;
+  r = await G().hide({ groups: ["numeric"] });
+  T.check("hide a group: every numeric node", r.hid === numeric && !T.nodes().some(g => g.__data__.cls === "numeric"), r);
+  r = await G().unhide({ groups: ["numeric"] });
+  T.check("unhide the group", r.shown === numeric && T.nodes().length === n0, r);
+
+  // ---- a node asked for comes back; hiding the focus or a highlighted node -------------------------------------
+  await G().hide({ ids: [A] });
+  const s = d.getElementById("search"); s.value = A;
+  s.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  T.check("searching for a hidden node shows it again", shown(A) && P().state.focus === A && !P().state.hidden.has(A));
+  await G().highlight([A, B]);
+  await G().hide({ ids: [A] });
+  T.check("hiding a highlighted node drops it from the highlight", JSON.stringify(G().view().highlight.ids) === JSON.stringify([B]));
+  T.click(B);
+  await G().hide({ ids: [B] });
+  T.check("hiding the focused node clears the focus", P().state.focus === null && !shown(B));
+
+  // ---- refusals; reset; Reset view; the URL on reload ---------------------------------------------------------------
+  T.check("hide: bad arguments refused", throws(() => G().hide({}), /give ids/) && throws(() => G().hide({ groups: ["blue"] }))
+    && throws(() => G().hide({ ids: ["nope_node"] }), /unknown/) && throws(() => G().unhide({})));
+  await G().reset();
+  T.check("the agent's reset shows everything", T.nodes().length === n0 && bar.hidden);
+  await G().hide({ ids: [A, B] });
+  const link = T.w.location.hash;
+  await T.load(link);
+  ({ w, d } = T);
+  T.check("#hide= restores hidden nodes on load", !shown(A) && !shown(B) && !d.getElementById("hidden-bar").hidden, link);
+  d.getElementById("reset-view").click();
+  T.check("Reset view shows everything", T.nodes().length === n0 && d.getElementById("hidden-bar").hidden);
+  T.check("no script errors", T.errors.length === 0, T.errors);
+});
+</script></body></html>

@@ -99,9 +99,17 @@ const graphAgent = (() => {
         first: Object.assign({}, ids, { minItems: 0, description: "Nodes to put at the top of their own column (at most 40)." }),
         last: Object.assign({}, ids, { minItems: 0, description: "Nodes to put at the bottom of their own column (at most 40)." }) }),
       a => tresGraph.prepare.reorder(a)),
+    act("hide", "Hide nodes for now, when the user asks or to clear an explanation: they and their edges leave the view and the layout closes the gaps with its own spacing. ids and/or groups (every node of a group). The user sees that nodes are hidden and can show them again; unhide or reset_view brings them back.",
+      obj({ ids: Object.assign({}, ids, { minItems: 0 }), groups: { type: "array", items: { type: "string", enum: GROUPS },
+        description: "Hide every node of these groups: state, feature, ingredient, discrete, numeric, relation." } }),
+      a => tresGraph.prepare.hide(a)),
+    act("unhide", "Show hidden nodes again: ids, groups, or all.",
+      obj({ ids: Object.assign({}, ids, { minItems: 0 }), groups: { type: "array", items: { type: "string", enum: GROUPS } },
+        all: bool("Show every hidden node again.") }),
+      a => tresGraph.prepare.unhide(a)),
     act("set_layout", "Switch the layout: tree-lr (left to right, the default), tree-td (top down) or force.",
       obj({ layout: str("The layout.", { enum: ["tree-lr", "tree-td", "force"] }) }, ["layout"]), a => tresGraph.prepare.setLayout(a.layout)),
-    act("reset_view", "Undo the agent's changes to the view: moved nodes, notes, caption, focus and highlight.",
+    act("reset_view", "Undo the agent's changes to the view: moved nodes, notes, caption, focus, highlight, column order and hidden nodes.",
       obj({}), () => tresGraph.prepare.reset()),
 
     unoTool("uno_ls", "List a directory of UNO's source at the catalogue's commit.", obj({ path: str("A directory, e.g. uno/ingredients (default: the top).") }),
@@ -213,6 +221,10 @@ const graphAgent = (() => {
         : `reordered the columns${Array.isArray(a.groups) && a.groups.length ? `: ${a.groups.join(", ")} first` : ""}`
           + ((a.first || []).length ? `; ${names(a.first, 3)} at the top` : "") + ((a.last || []).length ? `; ${names(a.last, 3)} at the bottom` : "");
       case "use_skill": return `read the skill ${a.name}`;
+      case "hide": return `hid ${[Array.isArray(a.ids) && a.ids.length ? names(a.ids, 3) : "",
+        Array.isArray(a.groups) && a.groups.length ? `the ${a.groups.join(", ")} nodes` : ""].filter(Boolean).join(" and ") || "nodes"}`;
+      case "unhide": return a.all ? "showed all hidden nodes" : `showed ${[Array.isArray(a.ids) && a.ids.length ? names(a.ids, 3) : "",
+        Array.isArray(a.groups) && a.groups.length ? `the ${a.groups.join(", ")} nodes` : ""].filter(Boolean).join(" and ") || "nodes"} again`;
       case "uno_ls": return `listed UNO ${a.path || "/"}`;
       case "uno_read": return `read UNO ${a.path}${a.from ? `:${a.from}${a.to ? `-${a.to}` : ""}` : ""}`;
       case "uno_grep": return `searched UNO for /${a.pattern}/${a.path ? ` in ${a.path}` : ""}`;

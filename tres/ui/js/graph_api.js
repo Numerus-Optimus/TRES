@@ -158,6 +158,7 @@ const tresGraph = (() => {
         .filter(r => byId.get(r).type === "relation"));
     }
     out.visible = current.vis.has(n.id);
+    if (state.hidden.has(n.id)) out.hidden = true;
     if (current.anchors.has(n.id)) out.highlighted = true;
     return out;
   }
@@ -246,6 +247,7 @@ const tresGraph = (() => {
       visible: { nodes: counts, edges: current.E.length },
       moved: [...agentPos[state.layout].keys()],
       order: state.order.groups || state.order.first.length || state.order.last.length ? state.order : "default",
+      hidden: state.hidden.size ? { count: state.hidden.size, ids: [...state.hidden].sort().slice(0, 60) } : null,
       notes: Object.fromEntries(notes),
       narration: narrationEl.hidden ? null : narrationEl.textContent,
     };
@@ -572,9 +574,52 @@ const tresGraph = (() => {
     };
   };
 
+  /** Hide nodes for now: they and their edges leave the view and the layout closes the gaps.
+   *  ids and/or groups (all the nodes of a group). Undone by unhide, reset or the user's Show all. */
+  prepare.hide = ({ ids = [], groups = [] } = {}) => {
+    const list = ids && ids.length ? resolveMany(ids) : [];
+    if (!Array.isArray(groups) || groups.some(g => !GROUPS.includes(g)))
+      throw new GraphError(`groups must be group names from: ${GROUPS.join(", ")}`);
+    if (!list.length && !groups.length) throw new GraphError("give ids and/or groups to hide");
+    return () => {
+      const add = [...new Set([...list, ...nodes.filter(n => groups.includes(groupOf(n))).map(n => n.id)])];
+      const before = state.hidden.size;
+      logEvent("hide", { ids: list, groups });
+      for (const id of add) state.hidden.add(id);
+      if (state.focus && state.hidden.has(state.focus)) state.focus = null;
+      if (state.highlight) {
+        const left = state.highlight.ids.filter(id => !state.hidden.has(id));
+        state.highlight = left.length ? Object.assign({}, state.highlight, { ids: left }) : null;
+      }
+      writeHash();
+      relayout();
+      return { result: { hid: state.hidden.size - before, hidden_now: state.hidden.size, visible_now: current.vis.size },
+        camera: current.anchors.size ? litIds() : null };
+    };
+  };
+
+  /** Show hidden nodes again: ids, groups, or all. */
+  prepare.unhide = ({ ids = [], groups = [], all = false } = {}) => {
+    const list = ids && ids.length ? resolveMany(ids) : [];
+    if (!Array.isArray(groups) || groups.some(g => !GROUPS.includes(g)))
+      throw new GraphError(`groups must be group names from: ${GROUPS.join(", ")}`);
+    if (!all && !list.length && !groups.length) throw new GraphError("give ids, groups or all: true");
+    return () => {
+      const before = state.hidden.size;
+      logEvent("unhide", { ids: list, groups, all });
+      for (const id of [...state.hidden])
+        if (all || list.includes(id) || groups.includes(groupOf(byId.get(id)))) state.hidden.delete(id);
+      writeHash();
+      relayout();
+      return { result: { shown: before - state.hidden.size, hidden_now: state.hidden.size },
+        camera: current.anchors.size ? litIds() : null };
+    };
+  };
+
   prepare.reset = () => () => {
     logEvent("reset");
     state.order = defaultView().order;
+    state.hidden = new Set();
     for (const m of Object.values(agentPos)) m.clear();
     notes.clear();
     narrationEl.textContent = "";
@@ -589,8 +634,9 @@ const tresGraph = (() => {
 
   // the commands: check now (GraphError at once), play later
   const command = name => (...args) => act(prepare[name](...args));
-  const [highlight, focus, clear, fitTo, arrange, move, annotate, unannotate, narrate, filter, setLayout, reset, reorder] =
-    ["highlight", "focus", "clear", "fit", "arrange", "move", "annotate", "unannotate", "narrate", "filter", "setLayout", "reset", "reorder"]
+  const [highlight, focus, clear, fitTo, arrange, move, annotate, unannotate, narrate, filter, setLayout, reset, reorder, hide, unhide] =
+    ["highlight", "focus", "clear", "fit", "arrange", "move", "annotate", "unannotate", "narrate", "filter", "setLayout", "reset", "reorder",
+      "hide", "unhide"]
       .map(command);
 
   return {
@@ -598,6 +644,7 @@ const tresGraph = (() => {
     find, node, neighbours, path, view, selection, suggest,
     // act
     highlight, focus, clear, fit: fitTo, arrange, move, annotate, unannotate, narrate, filter, setLayout, reset, reorder,
+    hide, unhide,
     // several commands as one motion: batch([() => prepare.move(...), ...])
     prepare, batch,
     GraphError, limits: { MAX_IDS, MAX_NOTES, NOTE_LEN, NARRATION_LEN },

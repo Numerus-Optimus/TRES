@@ -48,7 +48,7 @@ PAGE_FILE = serve.PAGE
 # opened from disk; "live" = a page through a helper connected to the mock model API; "setup" = the
 # same with no model API yet, set up from the page
 GROUPS = [("probe", "py"), ("skills", "py"), ("serve", "py"), ("static", "file"), ("layout", "page"), ("panel", "page"),
-          ("commands", "page"), ("select", "page"), ("setup", "setup"),
+          ("commands", "page"), ("select", "page"), ("hide", "page"), ("setup", "setup"),
           ("chat_fake", "page"), ("chat_live", "live"), ("finish", "page")]
 CHECK_MODULES = {"probe": "agents.core.tests.check_probe", "skills": "agents.core.tests.check_skills",
                  "serve": "tres.ui.tests.check_serve"}

@@ -147,6 +147,21 @@ T.main(async () => {
   T.check("tres_grep: which kinds get which colour class", (tr[1].matches || []).some(m => m.text.includes('"double"') || m.text.includes("KIND_CLASS")), tr[1]);
   T.check("tres_read: a file git ignores is refused", /does not exist/.test(tr[2].error || ""), tr[2]);
 
+  // ---- hide / unhide through the agent ---------------------------------------------------------------
+  fake = w.fakeAdapter([
+    { tool_calls: [{ name: "hide", arguments: { groups: ["numeric"], ids: ["hessian_model"] } }] },
+    { tool_calls: [{ name: "unhide", arguments: { all: true } }] },
+    { content: "Back." },
+  ]);
+  A().useAdapter(fake);
+  const before = T.nodes().length;
+  await A().send("hide the numeric nodes and hessian_model, then show them again");
+  const hres = toolMsgs(fake.calls[1].messages).at(-1), ures = toolMsgs(fake.calls[2].messages).at(-1);
+  T.check("hide / unhide tools work through the agent", JSON.parse(hres.content).hidden_now > 50 && JSON.parse(ures.content).hidden_now === 0
+    && T.nodes().length === before, [hres.content, ures.content]);
+  const chipText = [...d.querySelectorAll("#chat-log details.tool summary")].map(x => x.textContent);
+  T.check("chips say what was hidden", chipText.some(t => t.includes("hid hessian_model and the numeric nodes")) && chipText.some(t => t.includes("showed all hidden nodes")), chipText.slice(-3));
+
   // ---- errors go back to the model --------------------------------------------------------------
   fake = w.fakeAdapter([
     { tool_calls: [{ name: "highlight", arguments: { ids: ["hesian_model"] } }, { name: "highlight", arguments: { ids: "state:FR" } },

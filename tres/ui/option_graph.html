@@ -162,6 +162,17 @@ svg.has-focus .link.between { stroke: var(--ink-1); stroke-opacity: 0.85; stroke
 .node, .link { transition: opacity 250ms ease-in-out, stroke-opacity 250ms ease-in-out; }
 @media (prefers-reduced-motion: reduce) { .node, .link { transition: none; } }
 
+.hidden-bar {
+  position: absolute; left: 10px; top: 10px; display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 10px;
+  background: var(--surface-1); border: 1px solid var(--ink-2); border-radius: 8px; font-size: 12px; opacity: 0.95;
+}
+.hidden-bar[hidden] { display: none; }
+.hidden-bar button, .panel button.show {
+  font: inherit; color: var(--ink-1); background: var(--surface-1); cursor: pointer;
+  border: 1px solid var(--border); border-radius: 6px; padding: 1px 8px;
+}
+.panel .hidden-list li { display: flex; align-items: center; gap: 4px; }
+.panel button.show { margin-left: auto; font-size: 12px; }
 .tooltip {
   position: absolute; z-index: 5; pointer-events: none; max-width: 340px; padding: 7px 9px;
   background: var(--surface-1); color: var(--ink-1); border: 1px solid var(--border); border-radius: 8px;
@@ -353,6 +364,10 @@ aside.side {
       <div class="canvas">
         <svg id="graph" aria-label="Dependency graph of UNO options. Use the table in the side panel for a text view."></svg>
         <div id="tooltip" class="tooltip" hidden></div>
+        <div class="hidden-bar" id="hidden-bar" role="status" hidden>
+          <span id="hidden-count"></span>
+          <button type="button" id="show-hidden">Show all</button>
+        </div>
         <details class="legend" id="legend" open>
           <summary>Legend</summary>
           <div class="legend-body">
@@ -479,6 +494,7 @@ const defaultView = () => ({
   showRelations: false, relKinds: new Set(relKinds.filter(k => !REL_DEFAULT_OFF.has(k))),
   primaryOnly: true, hideUnconnected: true, neighboursOnly: false, allLabels: false,
   order: { groups: null, first: [], last: [] },    // the order inside tree layers (see byGroupThenName)
+  hidden: new Set(),                               // nodes hidden for now (the agent's hide; Show all undoes)
 });
 const state = defaultView();
 
@@ -516,10 +532,12 @@ function compute() {
   // never hidden as "unconnected": the anchors and the nodes the agent placed or annotated
   const keep = new Set([...(state.focus ? [state.focus] : hl ? hl.ids : []),
     ...agentPos[state.layout].keys(), ...notes.keys()]);
-  let vis = new Set(nodes.filter(nodeAllowed).map(n => n.id));
+  const allowed = new Set(nodes.filter(nodeAllowed).map(n => n.id));
+  let vis = new Set([...allowed].filter(id => !state.hidden.has(id)));       // hidden nodes: not drawn
   let E = edges.filter(e => edgeAllowed(e) && vis.has(e.s) && vis.has(e.t));
   if (state.hideUnconnected) {
-    const deg = new Set(E.flatMap(e => [e.s, e.t]));
+    // a link to a hidden node still counts, so hiding a node hides that node only
+    const deg = new Set(edges.filter(e => edgeAllowed(e) && allowed.has(e.s) && allowed.has(e.t)).flatMap(e => [e.s, e.t]));
     vis = new Set([...vis].filter(id => {
       const t = byId.get(id).type;
       return deg.has(id) || (t !== "option" && t !== "relation") || keep.has(id);
@@ -832,6 +850,7 @@ function update({ layout = "settle", animate = true, fitView = true } = {}) {
   applyFocusClasses();
   svg.classed("all-labels", state.allLabels);
   renderPanel();
+  renderHiddenBar();
   svg.classed("tree-lr", state.layout === "tree-lr");
   svg.classed("tree-td", state.layout === "tree-td");
   drawNotes();
@@ -1005,6 +1024,14 @@ function renderPanel() {
             "aria-label": `Remove ${byId.get(id).label}`, onclick: () => toggleSelect(id, "panel") }, "×")))),
       el("p", { class: "muted hint" }, "Shift-click (or Ctrl/⌘-click) nodes to add or remove them."),
       el("button", { class: "link", type: "button", onclick: clearHighlight }, "Clear highlight")) : null,
+    state.hidden.size ? el("section", { class: "hidden-nodes" },
+      el("h3", null, `Hidden (${state.hidden.size})`),
+      el("ul", { class: "hidden-list" }, [...state.hidden].filter(id => byId.has(id))
+        .sort((a, b) => byId.get(a).label.localeCompare(byId.get(b).label)).slice(0, 60).map(id =>
+          el("li", null, nodeLink(id), el("button", { class: "show", type: "button", title: `Show ${byId.get(id).label} again`,
+            onclick: () => unhideNodes([id], "panel") }, "Show")))),
+      state.hidden.size > 60 ? el("p", { class: "muted" }, `and ${state.hidden.size - 60} more`) : null,
+      el("button", { class: "link", type: "button", onclick: () => unhideNodes([...state.hidden], "panel") }, "Show all")) : null,
     el("p", null, "Click a node to see what it depends on and what depends on it. ",
       "Arrows point from a dependency to the option UNO reads only when that dependency holds. ",
       "Shift-click (or Ctrl/⌘-click) to highlight several nodes at once. ",
@@ -1096,6 +1123,7 @@ function writeHash() {
     if (state.highlight.mode === "only") p.set("mode", "only");
   }
   if (state.layout !== DEFAULT_LAYOUT) p.set("layout", state.layout);
+  if (state.hidden.size) p.set("hide", [...state.hidden].sort().join(","));
   const h = p.toString();
   try {
     history.replaceState(null, "", h ? `#${h}` : location.pathname + location.search);
@@ -1107,6 +1135,7 @@ function revealNodes(ids) {
   for (const id of ids) {
     const n = byId.get(id);
     if (!n) continue;
+    state.hidden.delete(id);                       // a node asked for is shown again
     if (n.type === "state") state.showStates = true;
     if (n.type === "feature") state.showFeatures = true;
     if (n.type === "relation") { state.showRelations = true; state.relKinds.add(n.rkind); }
@@ -1138,6 +1167,24 @@ function clearHighlight() {
   writeHash();
   update({ layout: changedSubset ? "settle" : "none" });
 }
+
+/** Show hidden nodes again (the panel's Show, the bar's Show all). */
+function unhideNodes(ids, via = "panel") {
+  const list = ids.filter(id => state.hidden.has(id));
+  if (!list.length) return;
+  logEvent("unhide", { ids: list.slice(0, 20), count: list.length, all: list.length === state.hidden.size, via });
+  for (const id of list) state.hidden.delete(id);
+  writeHash();
+  update({ layout: "settle" });
+}
+
+/** The bar on the graph that says nodes are hidden, with Show all. */
+function renderHiddenBar() {
+  const bar = document.getElementById("hidden-bar"), k = state.hidden.size;
+  bar.hidden = !k;
+  document.getElementById("hidden-count").textContent = `${k} node${k === 1 ? "" : "s"} hidden`;
+}
+document.getElementById("show-hidden").addEventListener("click", () => unhideNodes([...state.hidden], "bar"));
 
 const MAX_SELECTED = 40;                           // as many as a #sel= link carries
 
@@ -1295,6 +1342,7 @@ legend.addEventListener("toggle", () => {
 const hash = new URLSearchParams(location.hash.slice(1));
 const initial = hash.get("focus") ? (byId.get(hash.get("focus")) || findNode(hash.get("focus"))) : null;
 const initialSel = (hash.get("sel") || "").split(",").filter(id => byId.has(id)).slice(0, 40);
+state.hidden = new Set((hash.get("hide") || "").split(",").filter(id => byId.has(id)));
 if (LAYOUTS.includes(hash.get("layout"))) state.layout = hash.get("layout");
 layoutSelect.value = state.layout;
 if (initial) revealNodes([initial.id]);
