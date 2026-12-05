@@ -3,7 +3,7 @@
 // This is its definition for the shared loop (agents/core/js/loop.js):
 //   - its tools: the page's graph commands (tresGraph, tres/ui/js/graph_api.js) and UNO's source
 //     at the catalogue's commit, read through the local helper (tres/ui/serve.py);
-//   - its instructions: prompt.md (inlined by tres/ui/build_option_graph.py) plus the node index;
+//   - its instructions: prompt.md (inlined by tres/ui/build_frontend.py) plus the node index;
 //   - the context block telling it what the user did on the graph since their last message;
 //   - one-line summaries of its tool calls, for the chat panel.
 // It runs in the option graph page, which loads it after the loop and before the chat panel.
@@ -125,8 +125,8 @@ const graphAgent = (() => {
     tresTool("tres_ls", "List a directory of TRES's code: this page, its local server and you (committed files only).",
       obj({ path: str("A directory, e.g. tres/ui or agents/graph_agent (default: the top).") }),
       (a, ctx) => readRepo(ctx, "tres", "ls", { path: a.path || "" })),
-    tresTool("tres_read", "Read lines of a TRES file (at most 400 lines per call); lines come numbered. E.g. tres/ui/option_graph.html for how the page looks.",
-      obj({ path: str("A file, e.g. tres/ui/option_graph.html."), from: { type: "integer", minimum: 1, description: "First line (default 1)." },
+    tresTool("tres_read", "Read lines of a TRES file (at most 400 lines per call); lines come numbered. E.g. tres/ui/frontend.html for how the page looks (colours, styles), tres/ui/js/option_graph.js for the graph tab's code.",
+      obj({ path: str("A file, e.g. tres/ui/frontend.html."), from: { type: "integer", minimum: 1, description: "First line (default 1)." },
         to: { type: "integer", minimum: 1, description: "Last line." } }, ["path"]),
       (a, ctx) => readRepo(ctx, "tres", "read", { path: a.path, from: a.from, to: a.to })),
     tresTool("tres_grep", "Search TRES's code with an extended regular expression; returns path, line, text (at most 200 matches).",
@@ -176,7 +176,8 @@ const graphAgent = (() => {
     const lines = ["[Graph context, written by the page, not typed by the user]"];
     lines.push(acts.length ? "User actions since their last message:" : "User actions since their last message: none.");
     for (const e of acts) lines.push(`- ${describeEvent(e)}`);
-    lines.push(`Now: focus ${v.focus || "none"}; highlight ${v.highlight ? `${v.highlight.ids.join(", ")} (${v.highlight.mode})` : "none"}; `
+    const tab = typeof tresShell !== "undefined" && tresShell.active() ? tresShell.label(tresShell.active()) : "UNO option dependencies";
+    lines.push(`Now: tab ${tab}; focus ${v.focus || "none"}; highlight ${v.highlight ? `${v.highlight.ids.join(", ")} (${v.highlight.mode})` : "none"}; `
       + `layout ${v.layout}; filters on: ${on.join(", ") || "none"}; relations ${f.relations ? f.relations.join(", ") : "hidden"}`
       + (v.moved.length ? `; nodes you moved: ${v.moved.join(", ")}` : ""));
     if (commit ? agentQueue.takeInterrupted() : agentQueue.interrupted) lines.push("The user interrupted your last animation: follow their lead.");

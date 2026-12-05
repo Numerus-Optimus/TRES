@@ -1,440 +1,8 @@
-<!DOCTYPE html>
-<!--
-  Template for docs/uno_options_graph.html. Do not open this file directly: run
-  `python -m tres.ui.build_option_graph`, which replaces the GRAPH placeholder below with the
-  graph built from tres/core/uno_config_options.json and writes the page to docs/.
--->
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>UNO option dependencies (TRES)</title>
-<style>
-.viz-root {
-  color-scheme: light;
-  --surface-1: #ffffff;
-  --page: #f9f9f9;
-  --ink-1: #191919;
-  --ink-2: #666666;
-  --grid: #e7e7e7;
-  --border: rgba(11, 11, 11, 0.10);
-  --c-ingredient: #257de0;
-  --c-discrete: #f47230;
-  --c-numeric: #00b894;
-  --focus-up: #6a4ce2;
-  --focus-down: #008a17;
-}
-@media (prefers-color-scheme: dark) {
-  :root:where(:not([data-theme="light"])) .viz-root {
-    color-scheme: dark;
-    --surface-1: #191919;
-    --page: #0b0b0b;
-    --ink-1: #efefef;
-    --ink-2: #9c9c9c;
-    --grid: #303030;
-    --border: rgba(255, 255, 255, 0.10);
-    --c-ingredient: #338ced;
-    --c-discrete: #e76624;
-    --c-numeric: #00a888;
-    --focus-up: #9887ef;
-    --focus-down: #0aac23;
-  }
-}
-:root[data-theme="dark"] .viz-root {
-  color-scheme: dark;
-  --surface-1: #191919;
-  --page: #0b0b0b;
-  --ink-1: #efefef;
-  --ink-2: #9c9c9c;
-  --grid: #303030;
-  --border: rgba(255, 255, 255, 0.10);
-  --c-ingredient: #338ced;
-  --c-discrete: #e76624;
-  --c-numeric: #00a888;
-  --focus-up: #9887ef;
-  --focus-down: #0aac23;
-}
-
-* { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; }
-.viz-root {
-  height: 100vh; display: grid; grid-template-rows: auto 1fr;
-  background: var(--page); color: var(--ink-1);
-  font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
-}
-header.bar { padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--surface-1); }
-.title { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
-.title h1 { font-size: 16px; margin: 0; font-weight: 600; }
-.title .sub { color: var(--ink-2); }
-.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 8px; }
-.title .view-buttons { margin-left: auto; align-self: center; display: inline-flex; gap: 6px; }
-.view-buttons button {
-  font: inherit; color: var(--ink-1); background: var(--surface-1); cursor: pointer;
-  border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px;
-}
-.controls label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; }
-.controls select {
-  font: inherit; color: var(--ink-1); background: var(--surface-1);
-  border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px;
-}
-.controls input[type="search"] {
-  width: 230px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px;
-  background: var(--surface-1); color: var(--ink-1); font: inherit;
-}
-.controls button, .panel button.link {
-  font: inherit; color: var(--ink-1); background: var(--surface-1); cursor: pointer;
-  border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px;
-}
-details.menu { position: relative; }
-details.menu summary { cursor: pointer; list-style: none; border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px; }
-details.menu summary::after { content: " ▾"; color: var(--ink-2); }
-details.menu .menu-body {
-  position: absolute; z-index: 10; top: calc(100% + 4px); left: 0; min-width: 230px; padding: 8px 10px;
-  background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12); display: grid; gap: 4px;
-}
-details.menu .menu-body hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; width: 100%; }
-.muted { color: var(--ink-2); }
-
-main { display: grid; grid-template-columns: 1fr 380px; min-height: 0; }
-/* left: the graph above, the chat docked along the bottom; right: the node details */
-.work { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.canvas { position: relative; overflow: hidden; background: var(--surface-1); flex: 1; min-height: 120px; }
-svg#graph { width: 100%; height: 100%; display: block; cursor: grab; }
-svg#graph:active { cursor: grabbing; }
-
-/* edges */
-.link { fill: none; stroke: var(--ink-2); stroke-opacity: 0.45; stroke-width: 1.2px; }
-.link.effective { stroke-dasharray: 5 3; }
-.link.defines { stroke-width: 1px; stroke-opacity: 0.3; }
-.link.rel { stroke-dasharray: 1 3; stroke-linecap: round; stroke-width: 1.4px; }
-.link.expanded { stroke-opacity: 0.3; }
-.arrow-base { fill: var(--ink-2); fill-opacity: 0.6; }
-.arrow-up { fill: var(--focus-up); }
-.arrow-down { fill: var(--focus-down); }
-
-/* nodes */
-.node { cursor: pointer; }
-.node .hit { fill: transparent; stroke: none; }
-.node .shape { stroke: var(--surface-1); stroke-width: 1.5px; }
-.node.option.ingredient .shape { fill: var(--c-ingredient); }
-.node.option.discrete .shape { fill: var(--c-discrete); }
-.node.option.numeric .shape { fill: var(--c-numeric); }
-.node.state .shape { fill: var(--surface-1); stroke: var(--ink-2); stroke-width: 1.2px; }
-.node.feature .shape { fill: var(--ink-2); }
-.node.relation .shape { fill: var(--surface-1); stroke: var(--ink-2); stroke-width: 1.4px; }
-.node .label {
-  font-size: 11px; fill: var(--ink-1); pointer-events: none; display: none;
-  paint-order: stroke; stroke: var(--surface-1); stroke-width: 3px; stroke-linejoin: round;
-}
-.node.state .label { font-size: 10.5px; font-weight: 600; display: block; stroke-width: 0; }
-.node.feature .label, .node.option.ingredient .label { display: block; }
-.node.option.ingredient .label { font-weight: 600; }
-svg.tree-lr .node .label, svg.zoomed .node.option .label, svg.all-labels .node .label, .node.lit .label, .node:hover .label,
-.node:focus-visible .label { display: block; }
-.node:hover .shape, .node:focus-visible .shape { stroke: var(--ink-1); stroke-width: 2px; }
-/* names clickable where the tree layout reserves room for them, so they never cover another node */
-svg.tree-lr .node .label, svg.tree-td .node.feature .label, svg.tree-td .node.option.ingredient .label {
-  pointer-events: auto;
-}
-.node:focus { outline: none; }
-.node.pinned .shape { stroke-dasharray: 2 2; stroke: var(--ink-1); }
-
-/* focus mode */
-svg.has-focus .node.faded { opacity: 0.12; }
-svg.has-focus .node.faded .label { display: none; }
-svg.has-focus .link.faded { stroke-opacity: 0.06; }
-svg.has-focus .link.up { stroke: var(--focus-up); stroke-opacity: 0.9; stroke-width: 1.8px; }
-svg.has-focus .link.down { stroke: var(--focus-down); stroke-opacity: 0.9; stroke-width: 1.8px; }
-.node.focus .shape { stroke: var(--ink-1); stroke-width: 3px; }
-.node.focus .label { font-weight: 700; display: block; }
-
-/* highlight (set by the agent, or a shared #sel= link): a ring on the chosen nodes */
-.node.selected .shape { stroke: var(--ink-1); stroke-width: 3px; }
-.node.selected .label { font-weight: 700; display: block; }
-svg.has-focus .link.between { stroke: var(--ink-1); stroke-opacity: 0.85; stroke-width: 1.8px; }
-.arrow-between { fill: var(--ink-1); }
-.badge circle { fill: var(--ink-1); stroke: var(--surface-1); stroke-width: 1.5px; }
-.badge text { fill: var(--surface-1); font-size: 9.5px; font-weight: 700; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
-.note { pointer-events: none; }
-.note rect { fill: var(--surface-1); stroke: var(--ink-2); stroke-width: 1px; }
-.note text { font-size: 11px; fill: var(--ink-1); }
-.node, .link { transition: opacity 250ms ease-in-out, stroke-opacity 250ms ease-in-out; }
-@media (prefers-reduced-motion: reduce) { .node, .link { transition: none; } }
-
-.hidden-bar {
-  position: absolute; left: 10px; top: 10px; display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 10px;
-  background: var(--surface-1); border: 1px solid var(--ink-2); border-radius: 8px; font-size: 12px; opacity: 0.95;
-}
-.hidden-bar[hidden] { display: none; }
-.hidden-bar button, .panel button.show {
-  font: inherit; color: var(--ink-1); background: var(--surface-1); cursor: pointer;
-  border: 1px solid var(--border); border-radius: 6px; padding: 1px 8px;
-}
-.panel .hidden-list li { display: flex; align-items: center; gap: 4px; }
-.panel button.show { margin-left: auto; font-size: 12px; }
-.tooltip {
-  position: absolute; z-index: 5; pointer-events: none; max-width: 340px; padding: 7px 9px;
-  background: var(--surface-1); color: var(--ink-1); border: 1px solid var(--border); border-radius: 8px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14); font-size: 12px;
-}
-.tooltip strong { display: block; font-size: 13px; }
-.legend {
-  position: absolute; right: 10px; top: 10px; padding: 4px 10px; font-size: 11.5px;
-  background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; opacity: 0.95;
-}
-.legend summary { cursor: pointer; color: var(--ink-2); text-align: right; list-style: none; }
-.legend summary::after { content: " ▴"; }
-.legend:not([open]) summary::after { content: " ▾"; }
-.legend[open] summary { margin-bottom: 4px; }
-.legend-body { display: grid; grid-template-columns: auto auto; gap: 2px 14px; padding-bottom: 4px; }
-.legend .item { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-.legend .head { grid-column: 1 / -1; color: var(--ink-2); margin-top: 3px; }
-.legend svg { width: 26px; height: 14px; flex: none; }
-
-/* side panel */
-aside.side {
-  display: flex; flex-direction: column; min-height: 0; overflow: hidden;
-  border-left: 1px solid var(--border); background: var(--surface-1);
-}
-.panel { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px 24px; }
-.chat {
-  flex: none; height: 300px; min-height: 0; display: flex; flex-direction: column; position: relative;
-  border-top: 1px solid var(--border); background: var(--surface-1);
-}
-.chat[hidden], .panel[hidden] { display: none; }
-.chat.collapsed { height: auto !important; }
-.chat.collapsed .chat-main { display: none; }
-.chat-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.chat.setup .chat-log, .chat.setup .chat-form, .chat.setup .chat-tour { display: none; }
-.chat-setup { flex: 1; min-height: 0; overflow: auto; padding: 10px 14px; max-width: 760px; }
-.chat-setup[hidden] { display: none; }
-.chat-setup h4 { margin: 0 0 4px; font-size: 14px; }
-.chat-setup p { margin: 0 0 8px; }
-.setup-opts { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
-.setup-opt { display: flex; align-items: center; gap: 6px; }
-.setup-opt code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
-.setup-url, .setup-key {
-  flex: 1; min-width: 0; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink-1);
-  background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px;
-}
-.setup-keyrow { display: flex; align-items: center; gap: 8px; margin: 6px 0; max-width: 520px; }
-.setup-error { min-height: 1.4em; color: var(--ink-1); }
-.setup-error:not(:empty) { border-left: 3px solid var(--c-discrete); padding-left: 8px; }
-.setup-actions { display: flex; gap: 6px; margin-top: 4px; }
-.setup-actions button {
-  font: inherit; color: var(--ink-1); background: var(--surface-1); cursor: pointer;
-  border: 1px solid var(--border); border-radius: 6px; padding: 3px 12px;
-}
-.setup-actions button.primary { border-color: var(--ink-1); font-weight: 600; }
-.chat-resize { position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: ns-resize; z-index: 5; }
-.chat-resize:hover, .chat-resize:focus-visible { background: var(--grid); outline: none; }
-.chat.collapsed .chat-resize { display: none; }
-.chat-toggle { width: 28px; padding: 2px 0 !important; }
-.chat.collapsed .chat-toggle { transform: rotate(180deg); }
-.chat-bar { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border-bottom: 1px solid var(--grid); }
-.chat.collapsed .chat-bar { border-bottom: 0; }
-.chat-bar .spacer { flex: 1; }
-.chat-bar select, .chat-bar button, .chat-actions button {
-  font: inherit; color: var(--ink-1); background: var(--surface-1); cursor: pointer;
-  border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; max-width: 200px;
-}
-.chat-tour { display: flex; align-items: center; gap: 6px; margin: 8px 14px 0; padding: 6px 8px; border: 1px solid var(--ink-2); border-radius: 6px; }
-.chat-tour[hidden] { display: none; }
-.chat-tour .spacer { flex: 1; }
-.chat-tour button {
-  font: inherit; color: var(--ink-1); background: var(--surface-1); cursor: pointer;
-  border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px;
-}
-.panel button.ask { margin-left: 6px; }
-.chat-notice { margin: 8px 14px 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--ink-2); }
-.chat-log { flex: 1; min-height: 0; overflow: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
-.msg { overflow-wrap: anywhere; }
-.msg.user { align-self: flex-end; max-width: 70%; background: var(--page); border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px; white-space: pre-wrap; }
-.msg.assistant p { margin: 0 0 6px; }
-.msg.assistant ul, .msg.assistant ol { margin: 2px 0 6px; padding-left: 18px; }
-.msg.assistant pre, .tool pre { margin: 4px 0; padding: 6px 8px; background: var(--page); border-radius: 6px; overflow: auto; font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
-.msg.assistant code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
-.msg.assistant h4 { margin: 8px 0 4px; font-size: 13px; }
-.msg.streaming { white-space: pre-wrap; color: var(--ink-2); }
-.msg.note { color: var(--ink-2); font-style: italic; }
-.msg.note.usage { font-style: normal; font-size: 11.5px; align-self: flex-end; }
-.msg.note.error { color: var(--ink-1); border-left: 3px solid var(--c-discrete); padding-left: 8px; font-style: normal; }
-.chat button.link {
-  font: inherit; color: var(--ink-1); background: none; border: 0; padding: 0; cursor: pointer;
-  text-decoration: underline; text-decoration-color: var(--ink-2); text-underline-offset: 2px;
-}
-.chat button.node-ref { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
-.tool { border: 1px solid var(--border); border-radius: 8px; padding: 2px 8px; font-size: 12px; color: var(--ink-2); }
-.tool summary { cursor: pointer; }
-.tool .tool-name { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink-2); }
-.tool.running summary::after { content: " …"; }
-.tool.error { border-color: var(--c-discrete); }
-.tool .tool-err { color: var(--ink-1); }
-.chat-form { display: flex; align-items: flex-end; gap: 8px; padding: 8px 14px 10px; border-top: 1px solid var(--grid); }
-.chat-form textarea { flex: 1; min-height: 38px; }
-.chat-form textarea {
-  font: inherit; color: var(--ink-1); background: var(--surface-1); resize: none;
-  border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px;
-}
-.chat-actions { display: flex; flex-direction: column; gap: 6px; }
-.narration {
-  margin: 10px 14px 0; padding: 8px 10px; border-left: 3px solid var(--ink-1);
-  background: var(--page); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 35%; overflow: auto;
-}
-.panel h2 { font-size: 16px; margin: 4px 0 6px; word-break: break-all; }
-.panel h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-2); margin: 14px 0 4px; }
-.panel p { margin: 4px 0; }
-.panel .chips { display: flex; flex-wrap: wrap; gap: 4px; }
-.panel .chip { border: 1px solid var(--border); border-radius: 10px; padding: 0 8px; font-size: 11.5px; color: var(--ink-2); }
-.panel dl { display: grid; grid-template-columns: max-content 1fr; gap: 3px 10px; margin: 6px 0; }
-.panel dt { color: var(--ink-2); }
-.panel dd { margin: 0; word-break: break-word; }
-.panel code, .tooltip code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
-.panel ul { margin: 4px 0; padding-left: 0; list-style: none; }
-.panel li { margin: 2px 0; }
-.panel button.link {
-  border: 0; padding: 0; background: none; color: inherit; text-decoration: underline;
-  text-decoration-color: var(--ink-2); text-underline-offset: 2px; text-align: left; overflow-wrap: anywhere;
-}
-.panel .rule { color: var(--ink-2); }
-.panel .hl-mode { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 2px 0 6px; color: var(--ink-2); }
-.panel .hl-mode label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
-.panel .hl-list li { display: flex; align-items: center; gap: 4px; }
-.panel button.remove {
-  margin-left: auto; font: inherit; line-height: 1; color: var(--ink-2); background: none; border: 0;
-  border-radius: 4px; padding: 2px 6px; cursor: pointer;
-}
-.panel button.remove:hover, .panel button.remove:focus-visible { color: var(--ink-1); background: var(--page); }
-.panel .hint { font-size: 12px; margin: 6px 0; }
-.panel a { color: inherit; text-decoration-color: var(--ink-2); text-underline-offset: 2px; word-break: break-all; }
-.panel table { border-collapse: collapse; width: 100%; font-size: 12px; }
-.panel th { text-align: left; color: var(--ink-2); font-weight: 500; border-bottom: 1px solid var(--border); padding: 3px 4px; }
-.panel td { border-bottom: 1px solid var(--grid); padding: 4px 4px; vertical-align: top; overflow-wrap: anywhere; }
-.panel td.name { width: 55%; }
-/* inline node symbols: same shape and colour as the node in the graph */
-.sym { display: inline-block; box-sizing: border-box; margin-right: 5px; vertical-align: baseline; flex: none; }
-.sym.option { width: 9px; height: 9px; border-radius: 50%; }
-.sym.option.ingredient { width: 11px; height: 11px; background: var(--c-ingredient); }
-.sym.option.discrete { background: var(--c-discrete); }
-.sym.option.numeric { background: var(--c-numeric); }
-.sym.feature { width: 9px; height: 9px; border-radius: 1.5px; background: var(--ink-2); }
-.sym.state { width: 15px; height: 9px; border-radius: 3px; border: 1px solid var(--ink-2); background: var(--surface-1); }
-.sym.relation { width: 7px; height: 7px; margin: 0 6px 0 2px; border: 1.2px solid var(--ink-2); background: var(--surface-1); transform: rotate(45deg); }
-.key-up { border-bottom: 2px solid var(--focus-up); }
-.key-down { border-bottom: 2px solid var(--focus-down); }
-</style>
-</head>
-<body>
-<div class="viz-root">
-  <header class="bar">
-    <div class="title">
-      <h1>UNO option dependencies</h1>
-      <span class="sub" id="subtitle"></span>
-      <span class="view-buttons">
-        <button id="fit" type="button">Fit view</button>
-        <button id="reset-view" type="button" title="Back to the starting view: no focus or highlight, default filters and layout, every node in its place, all in view">Reset view</button>
-      </span>
-    </div>
-    <div class="controls" role="toolbar" aria-label="Graph filters">
-      <input id="search" type="search" list="names" placeholder="Find an option, solver state…" aria-label="Find a node">
-      <datalist id="names"></datalist>
-      <label><input type="checkbox" id="show-states" checked> Solver states</label>
-      <label><input type="checkbox" id="show-features" checked> Features</label>
-      <label title="Edges A → B where B's value takes effect only when A holds"><input type="checkbox" id="show-effective" checked> “Effective” edges</label>
-      <details class="menu" id="relations-menu">
-        <summary>Relations</summary>
-        <div class="menu-body" id="relation-kinds"></div>
-      </details>
-      <label><input type="checkbox" id="primary-only" checked> <span id="primary-label">Primary version only</span></label>
-      <label><input type="checkbox" id="hide-unconnected" checked> Hide unconnected</label>
-      <label><input type="checkbox" id="neighbours-only"> Neighbours only</label>
-      <label><input type="checkbox" id="all-labels"> All labels</label>
-      <label>Layout
-        <select id="layout-mode">
-          <option value="tree-lr">Tree, left → right</option>
-          <option value="tree-td">Tree, top → down</option>
-          <option value="force">Force</option>
-        </select>
-      </label>
-    </div>
-  </header>
-  <main>
-    <div class="work">
-      <div class="canvas">
-        <svg id="graph" aria-label="Dependency graph of UNO options. Use the table in the side panel for a text view."></svg>
-        <div id="tooltip" class="tooltip" hidden></div>
-        <div class="hidden-bar" id="hidden-bar" role="status" hidden>
-          <span id="hidden-count"></span>
-          <button type="button" id="show-hidden">Show all</button>
-        </div>
-        <details class="legend" id="legend" open>
-          <summary>Legend</summary>
-          <div class="legend-body">
-          <div class="head">Options (colour = kind)</div>
-          <div class="item"><svg><circle cx="13" cy="7" r="5.5" style="fill:var(--c-ingredient)"/></svg>ingredient</div>
-          <div class="item"><svg><circle cx="13" cy="7" r="4" style="fill:var(--c-discrete)"/></svg>discrete (solver, categorical, boolean, string)</div>
-          <div class="item"><svg><circle cx="13" cy="7" r="4" style="fill:var(--c-numeric)"/></svg>numeric (double, integer)</div>
-          <div class="item"><svg><rect x="3" y="2" width="20" height="10" rx="3" style="fill:var(--surface-1);stroke:var(--ink-2)"/></svg>solver state</div>
-          <div class="item"><svg><rect x="8" y="2" width="10" height="10" rx="1.5" style="fill:var(--ink-2)"/></svg>problem feature</div>
-          <div class="item"><svg><path d="M13 1 L19 7 L13 13 L7 7 Z" style="fill:var(--surface-1);stroke:var(--ink-2)"/></svg>relation</div>
-          <div class="head">Edges (dependency → dependent)</div>
-          <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" class="link"/></svg>UNO reads it when…</div>
-          <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" class="link effective"/></svg>takes effect when…</div>
-          <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" class="link rel"/></svg>relation</div>
-          <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" class="link defines"/></svg>defines a solver state</div>
-          <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" style="stroke:var(--focus-up);stroke-width:2"/></svg>focus: depends on</div>
-          <div class="item"><svg><line x1="2" y1="7" x2="24" y2="7" style="stroke:var(--focus-down);stroke-width:2"/></svg>focus: needed by</div>
-          </div>
-        </details>
-      </div>
-      <section class="chat" id="chat" aria-label="Chat with the agent" hidden>
-        <div class="chat-resize" id="chat-resize" role="separator" aria-orientation="horizontal"
-             aria-label="Resize the chat (drag, or arrow keys)" tabindex="0"></div>
-        <div class="chat-bar">
-          <button type="button" class="chat-toggle" id="chat-collapse" aria-expanded="true" aria-controls="chat-main"
-                  title="Collapse or expand the chat">▾</button>
-          <strong>Chat</strong>
-          <select id="chat-model" aria-label="Model" hidden></select>
-          <span class="spacer"></span>
-          <button type="button" id="chat-api" title="Choose the model API's address and enter your key">API…</button>
-          <button type="button" id="chat-tour-open" title="Replay the graph actions of an exported chat, one step at a time">Tour…</button>
-          <input type="file" id="chat-tour-file" accept="application/json,.json" hidden>
-          <button type="button" id="chat-export" title="Save the conversation and its tool calls as JSON">Export</button>
-          <button type="button" id="chat-new">New chat</button>
-        </div>
-        <div class="chat-main" id="chat-main">
-          <div class="chat-notice" id="chat-notice" hidden></div>
-          <div class="chat-setup" id="chat-setup" aria-label="Model API setup" hidden></div>
-          <div class="chat-tour" id="chat-tour" hidden>
-            <span id="chat-tour-text"></span>
-            <span class="spacer"></span>
-            <button type="button" id="chat-tour-next">Next</button>
-            <button type="button" id="chat-tour-end">End</button>
-          </div>
-          <div class="chat-log" id="chat-log" aria-live="polite"></div>
-          <form class="chat-form" id="chat-form">
-            <textarea id="chat-input" rows="2" placeholder="Ask about an option, or ask me to show something… (Enter sends, Shift+Enter for a new line)" aria-label="Message"></textarea>
-            <div class="chat-actions">
-              <button type="submit" id="chat-send">Send</button>
-              <button type="button" id="chat-stop" hidden>Stop</button>
-            </div>
-          </form>
-        </div>
-      </section>
-    </div>
-    <aside class="side" id="side">
-      <div class="narration" id="narration" role="status" hidden></div>
-      <div class="panel" id="panel" aria-live="polite"></div>
-    </aside>
-  </main>
-</div>
-
-<script src="vendor/d3.min.js"></script>
-<script src="js/events.js"></script>
-<script src="js/animate.js"></script>
-<script>
 "use strict";
+// The "UNO option dependencies" tab: the option graph (data, drawing, side panel, filters,
+// search, multi-select, hiding, Reset view). Its globals (state, nodes, update, …) are used by
+// graph_api.js, the agent and the chat panel. startOptionGraph() builds the view; the shell
+// (shell.js) shows it.
 const GRAPH = /*__GRAPH_DATA__*/null;
 
 // --------------------------------------------------------------------------- //
@@ -586,11 +154,24 @@ const agentPos = Object.fromEntries(LAYOUTS.map(l => [l, new Map()]));
 const notes = new Map();
 const canvas = document.querySelector(".canvas");
 
+let cameraTouched = false;                         // the user panned or zoomed: no automatic re-fit
 const zoom = d3.zoom().scaleExtent([0.1, 6]).on("zoom", ev => {
   root.attr("transform", ev.transform);
   svg.classed("zoomed", ev.transform.k >= 1.4);
+  if (ev.sourceEvent) cameraTouched = true;
 });
 svg.call(zoom).on("dblclick.zoom", null);
+
+/** The space for the graph changed (the chat appeared, folded or was resized; the window was
+ *  resized): fit again, as at start, unless the user has framed the view themselves. */
+function refitAfterResize() {
+  if (cameraTouched || !current.vis.size) return;
+  if (state.focus) fitFocus(false);
+  else if (current.anchors.size) fit(false, new Set([...current.anchors, ...current.up, ...current.down]));
+  else fit(false);
+}
+window.addEventListener("tres:resized", refitAfterResize);
+window.addEventListener("resize", refitAfterResize);
 svg.on("click", ev => { if (ev.target === svg.node() && (state.focus || state.highlight)) setFocus(null, { via: "background" }); });
 
 const lcg = d3.randomLcg(42);
@@ -911,9 +492,12 @@ function applyFocusClasses() {
 
 /** Pan and zoom to the visible nodes (or those in `only`), at their positions in `at` when given
  *  (Map id -> {x, y}: where a motion running alongside takes them). Resolves when it is over. */
+let pendingFit = null;                             // a fit asked for while the graph's tab was hidden
 function fit(animate, only, at) {
   const vis = nodes.filter(n => current.vis.has(n.id) && (!only || only.has(n.id)));
   if (!vis.length) return Promise.resolve();
+  const box = svg.node().getBoundingClientRect();
+  if (!box.width || !box.height) { pendingFit = { only: only ? new Set(only) : null }; return Promise.resolve(); }
   const pos = n => (at && at.get(n.id)) || n;
   const [x0, x1] = d3.extent(vis, n => pos(n).x), [y0, y1] = d3.extent(vis, n => pos(n).y);
   const { width, height } = svg.node().getBoundingClientRect();
@@ -1116,6 +700,7 @@ function renderDetail(n) {
 /** Keep the URL hash in step: #focus=<id> or #sel=<id>,<id>[&mode=only], then &layout=<mode>
  *  (all optional), so a view can be shared as a link. */
 function writeHash() {
+  if (typeof tresShell !== "undefined" && tresShell.active() && tresShell.active() !== "graph") return;   // another tab's URL
   const p = new URLSearchParams();
   if (state.focus) p.set("focus", state.focus);
   else if (state.highlight) {
@@ -1124,7 +709,7 @@ function writeHash() {
   }
   if (state.layout !== DEFAULT_LAYOUT) p.set("layout", state.layout);
   if (state.hidden.size) p.set("hide", [...state.hidden].sort().join(","));
-  const h = p.toString();
+  const h = p.toString() || (typeof tresShell !== "undefined" && tresShell.active() === "graph" ? "tab=graph" : "");
   try {
     history.replaceState(null, "", h ? `#${h}` : location.pathname + location.search);
   } catch (err) { /* some browsers refuse history changes on file:// pages */ }
@@ -1312,56 +897,54 @@ search.addEventListener("input", ev => {          // a pick from the datalist ar
 search.addEventListener("keydown", ev => {
   if (ev.key === "Enter") { const n = findNode(search.value); if (n) setFocus(n.id, { center: true, via: "search" }); }
 });
-</script>
-<script src="js/graph_api.js"></script>
-<!-- the agent: the shared core (agents/core), then this page's agent (agents/graph_agent) -->
-<script src="../../agents/core/js/adapters/fake.js"></script>
-<script src="../../agents/core/js/adapters/openai_compat.js"></script>
-<script src="../../agents/core/js/loop.js"></script>
-<script src="../../agents/graph_agent/tools.js"></script>
-<script src="js/chat_ui.js"></script>
-<script>
-"use strict";
-// --------------------------------------------------------------------------- //
-// Start
-// --------------------------------------------------------------------------- //
-const meta = GRAPH.meta;
-document.getElementById("primary-label").textContent = `UNO ${meta.uno_version} only`;
-document.getElementById("subtitle").textContent =
-  `UNO ${meta.uno_version}${meta.uno_commit ? ` (${meta.uno_commit})` : ""} · generated from ${meta.catalogue} · `
-  + `${nodes.filter(n => n.type === "option").length} options, versions ${meta.versions.join(", ")}`;
-syncControls();
 
-// the legend (top right of the graph) folds; the page remembers whether it was folded
-const legend = document.getElementById("legend");
-try { if (localStorage.getItem("tres-legend") === "folded") legend.open = false; } catch (e) { /* no storage */ }
-legend.addEventListener("toggle", () => {
-  try { localStorage.setItem("tres-legend", legend.open ? "open" : "folded"); } catch (e) { /* no storage */ }
-});
+/** Build the graph view from the URL (#focus=, #sel=, #hide=, #layout=). It is drawn even while
+ *  its tab is hidden; fit() waits until the tab is shown. */
+function startOptionGraph() {
+  // --------------------------------------------------------------------------- //
+  // Start
+  // --------------------------------------------------------------------------- //
+  const meta = GRAPH.meta;
+  document.getElementById("primary-label").textContent = `UNO ${meta.uno_version} only`;
+  document.getElementById("subtitle").textContent =
+    `UNO ${meta.uno_version}${meta.uno_commit ? ` (${meta.uno_commit})` : ""} · generated from ${meta.catalogue} · `
+    + `${nodes.filter(n => n.type === "option").length} options, versions ${meta.versions.join(", ")}`;
+  syncControls();
 
-const hash = new URLSearchParams(location.hash.slice(1));
-const initial = hash.get("focus") ? (byId.get(hash.get("focus")) || findNode(hash.get("focus"))) : null;
-const initialSel = (hash.get("sel") || "").split(",").filter(id => byId.has(id)).slice(0, 40);
-state.hidden = new Set((hash.get("hide") || "").split(",").filter(id => byId.has(id)));
-if (LAYOUTS.includes(hash.get("layout"))) state.layout = hash.get("layout");
-layoutSelect.value = state.layout;
-if (initial) revealNodes([initial.id]);
-else if (initialSel.length) {
-  revealNodes(initialSel);
-  state.highlight = { ids: initialSel, mode: hash.get("mode") === "only" ? "only" : "closure", labels: null };
+  // the legend (top right of the graph) folds; the page remembers whether it was folded
+  const legend = document.getElementById("legend");
+  try { if (localStorage.getItem("tres-legend") === "folded") legend.open = false; } catch (e) { /* no storage */ }
+  legend.addEventListener("toggle", () => {
+    try { localStorage.setItem("tres-legend", legend.open ? "open" : "folded"); } catch (e) { /* no storage */ }
+  });
+
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const initial = hash.get("focus") ? (byId.get(hash.get("focus")) || findNode(hash.get("focus"))) : null;
+  const initialSel = (hash.get("sel") || "").split(",").filter(id => byId.has(id)).slice(0, 40);
+  state.hidden = new Set((hash.get("hide") || "").split(",").filter(id => byId.has(id)));
+  if (LAYOUTS.includes(hash.get("layout"))) state.layout = hash.get("layout");
+  layoutSelect.value = state.layout;
+  if (initial) revealNodes([initial.id]);
+  else if (initialSel.length) {
+    revealNodes(initialSel);
+    state.highlight = { ids: initialSel, mode: hash.get("mode") === "only" ? "only" : "closure", labels: null };
+  }
+  if (state.layout === "force") {
+    update({ layout: "none" });                        // join nodes + links into the simulation
+    sim.alpha(1);
+    for (let i = 0; i < 400; i++) sim.tick();          // settle before the first paint
+    ticked();
+    fit(false);
+  } else {
+    update({ layout: "settle", animate: false });
+  }
+  if (initial) setFocus(initial.id, { center: true, via: "hash" });
+  else if (state.highlight) fit(false, new Set([...current.anchors, ...current.up, ...current.down]));
+  // shown (again): the fit it could not do while hidden, and its URL
+  tresShell.onShow("graph", () => {
+    const f = pendingFit;
+    pendingFit = null;
+    if (f) fit(false, f.only);
+    writeHash();
+  });
 }
-if (state.layout === "force") {
-  update({ layout: "none" });                        // join nodes + links into the simulation
-  sim.alpha(1);
-  for (let i = 0; i < 400; i++) sim.tick();          // settle before the first paint
-  ticked();
-  fit(false);
-} else {
-  update({ layout: "settle", animate: false });
-}
-if (initial) setFocus(initial.id, { center: true, via: "hash" });
-else if (state.highlight) fit(false, new Set([...current.anchors, ...current.up, ...current.down]));
-tresAgent.boot();                                    // served by the helper: turn the chat on
-</script>
-</body>
-</html>

@@ -22,6 +22,9 @@ const chatUI = (() => {
   const recall = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
   const maxHeight = () => Math.max(MIN_H, Math.round(chat.parentElement.getBoundingClientRect().height * 0.8));
 
+  /** Tell the page that the room left for the tabs changed (the graph re-fits). */
+  const resized = () => window.dispatchEvent(new Event("tres:resized"));
+
   function setHeight(h, save = true) {
     const v = Math.round(Math.min(maxHeight(), Math.max(MIN_H, h)));
     chat.style.height = `${v}px`;
@@ -34,6 +37,7 @@ const chatUI = (() => {
     fold.setAttribute("aria-expanded", String(!folded));
     fold.title = folded ? "Expand the chat" : "Collapse the chat";
     if (save) remember(FOLD_KEY, folded ? "1" : "0");
+    resized();
   }
 
   /** Show the chat ready to type in (unfolded, scrolled to the end). */
@@ -53,6 +57,7 @@ const chatUI = (() => {
       grip.removeEventListener("pointermove", move);
       grip.removeEventListener("pointerup", up);
       remember(HEIGHT_KEY, Math.round(chat.getBoundingClientRect().height));
+      resized();
     };
     grip.addEventListener("pointermove", move);
     grip.addEventListener("pointerup", up);
@@ -214,6 +219,7 @@ const chatUI = (() => {
   const ui = {
     onEnabled(health) {
       chat.hidden = false;
+      resized();
       const h = Number(recall(HEIGHT_KEY));
       if (h) setHeight(h, false);
       setFolded(recall(FOLD_KEY) === "1", false);

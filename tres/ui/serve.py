@@ -50,7 +50,7 @@ from pathlib import Path
 from tres.core.search_space import CATALOG_PATH, load_catalog
 from tres.core.utils import REPO_ROOT
 from tres.ui import settings
-from tres.ui.build_option_graph import AGENTS_DIR, JS_DIR, OUT as PAGE, TEMPLATE, uno_commit
+from tres.ui.build_frontend import AGENTS_DIR, JS_DIR, OUT as PAGE, TEMPLATE, uno_commit
 
 DOCS = REPO_ROOT / "docs"
 READ_MAX_LINES = 400
@@ -524,7 +524,7 @@ def main(argv=None) -> int:
         print(f"error: cannot listen on 127.0.0.1:{args.port} ({e}); try --port", file=sys.stderr)
         return 1
     url = f"http://127.0.0.1:{args.port}/?token={cfg.token}"
-    print(f"TRES option graph: {url}")
+    print(f"TRES front end: {url}")
     print(f"  UNO source: {f'{uno.path} at {uno.sha[:8]}' if uno.ok else 'not available: ' + str(uno.error)}")
     print(f"  TRES code for the agent: {f'committed files at {cfg.tres.sha[:8]}' if cfg.tres.ok else cfg.tres.error}")
     print("  model API: " + ("off (--no-llm)" if args.no_llm else
@@ -532,8 +532,8 @@ def main(argv=None) -> int:
                              "not set up yet: the page's chat asks for the address and your key"
                              if not llm.base else f"{llm.base}; the page's chat asks for your key"))
     if page_is_stale():
-        print("  warning: docs/uno_options_graph.html is older than its sources: run "
-              "python -m tres.ui.build_option_graph", file=sys.stderr)
+        print("  warning: docs/index.html is older than its sources: run "
+              "python -m tres.ui.build_frontend", file=sys.stderr)
     print("Ctrl-C to stop.", flush=True)
     if args.open:
         webbrowser.open(url)

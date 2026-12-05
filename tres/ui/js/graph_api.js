@@ -307,9 +307,16 @@ const tresGraph = (() => {
     return Promise.all([tween(targets), cam === undefined ? null : camera(cam, finals)]);
   }
 
+  /** A graph action from another tab first brings the graph's tab to the front. */
+  function bringGraphTab() {
+    if (typeof tresShell !== "undefined" && tresShell.active() && tresShell.active() !== "graph")
+      asAgent(() => tresShell.show("graph", { via: "agent" }));
+  }
+
   /** Queue one command: its step, then one motion. */
   function act(step) {
     return agentQueue.run(async alive => {
+      bringGraphTab();
       const from = snapshot();
       const out = asAgent(step);
       await animate(from, [out.camera]);
@@ -322,6 +329,7 @@ const tresGraph = (() => {
    *  -> [{ok: true, result} | {ok: false, error}] in the same order. */
   function batch(makeSteps) {
     return agentQueue.run(async alive => {
+      bringGraphTab();
       const from = snapshot();
       const outs = asAgent(() => makeSteps.map(make => {
         try { return Object.assign({ ok: true }, make()()); } catch (error) { return { ok: false, error }; }

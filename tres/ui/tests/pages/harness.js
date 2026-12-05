@@ -16,8 +16,9 @@ const T = {
     return !!ok;
   },
 
-  /** Load (or reload) the graph page; resolves once it has drawn. hash is e.g. "#focus=x". */
-  async load(hash = "", { width = 1400, height = 900, query = "" } = {}) {
+  /** Load (or reload) the front end; resolves once it has drawn. hash is e.g. "#focus=x"; the
+   *  default opens the graph tab, "" opens the page as a user would (Mission Control). */
+  async load(hash = "#tab=graph", { width = 1400, height = 900, query = "" } = {}) {
     let f = document.getElementById("graph-frame");
     if (f) f.remove();
     f = document.createElement("iframe");

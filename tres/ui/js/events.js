@@ -60,6 +60,7 @@ function describeEvent(e) {
     case "fit": return "fitted the view";
     case "unhide": return e.all ? "showed all hidden nodes again"
       : `showed ${(e.ids || []).map(name).join(", ")}${e.count > (e.ids || []).length ? ` and ${e.count - e.ids.length} more` : ""} again`;
+    case "tab": return `${e.actor === "agent" ? "brought forward" : "switched to"} the ${e.label || e.value} tab`;
     case "reset-view": return "reset the view (default filters and layout, every node in its place)";
     case "open-evidence": return `opened the evidence link ${e.href}`;
     default: return e.type + (e.id ? ` ${e.id}` : "");

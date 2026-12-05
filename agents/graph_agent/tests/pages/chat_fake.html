@@ -21,9 +21,9 @@ T.main(async () => {
   await T.sleep(300);
   T.check("chat shown when the helper serves the page", !d.getElementById("chat").hidden);
   const box = id => d.getElementById(id).getBoundingClientRect();
-  T.check("chat docked under the graph, details beside them", box("chat").top >= box("graph").bottom - 1
-    && near(box("chat").left, box("graph").left) && near(box("chat").right, box("graph").right)
-    && box("side").left >= box("chat").right - 1 && !d.getElementById("panel").hidden, [box("chat"), box("graph"), box("side")]);
+  T.check("the chat spans the whole bottom, under the graph and the side panel", box("chat").top >= box("graph").bottom - 1
+    && box("chat").top >= box("side").bottom - 1 && near(box("chat").left, 0) && near(box("chat").right, w.innerWidth)
+    && !d.getElementById("panel").hidden, [box("chat"), box("graph"), box("side")]);
   const lg = box("legend"), gr = box("graph");
   T.check("legend in the top-right corner of the graph", near(lg.top, gr.top + 10, 2) && near(lg.right, gr.right - 10, 2), [lg, gr]);
   T.check("token dropped from the address bar", !w.location.search.includes("token"), w.location.search);
@@ -50,7 +50,7 @@ T.main(async () => {
   T.check("skills: use_skill returns the instructions", got.ok && got.result.instructions === "Move tidily.", got);
   T.check("skills: only listed skills can be loaded", !bad.ok && /must be one of tidy/.test(bad.error.error), bad);
   T.check("prompt: where TRES's code is, filled in", sys.includes("# TRES's code: the page you are on")
-    && sys.includes("tres/ui/option_graph.html") && !sys.includes("{{TRES") && /committed code at [0-9a-f]{8}/.test(sys));
+    && sys.includes("tres/ui/frontend.html") && sys.includes("Mission Control") && !sys.includes("{{TRES") && /committed code at [0-9a-f]{8}/.test(sys));
   const nm = w.newestModel;
   T.check("newestModel: by version, in any naming style", nm(["Claude Haiku 4.5", "Claude Sonnet 5.5", "Claude Haiku 5.5", "GPT-5"], /haiku/i) === "Claude Haiku 5.5"
     && nm(["claude-3-5-haiku-20241022", "claude-haiku-4-5-20251001"], /haiku/i) === "claude-haiku-4-5-20251001"
@@ -141,8 +141,8 @@ T.main(async () => {
 
   // ---- TRES's code, end to end: "the green nodes" -> read the page's colours -----------------------------
   fake = w.fakeAdapter([
-    { tool_calls: [{ name: "tres_grep", arguments: { pattern: "--c-numeric:", path: "tres/ui/option_graph.html" } },
-      { name: "tres_grep", arguments: { pattern: "KIND_CLASS = ", path: "tres/ui/build_option_graph.py" } },
+    { tool_calls: [{ name: "tres_grep", arguments: { pattern: "--c-numeric:", path: "tres/ui" } },
+      { name: "tres_grep", arguments: { pattern: "^KIND_CLASS = ", path: "tres/ui" } },
       { name: "tres_read", arguments: { path: "tres/ui/settings.local.json" } }] },
     { content: "Green is numeric." },
   ]);

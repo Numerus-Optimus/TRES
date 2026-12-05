@@ -67,7 +67,7 @@ T.main(async () => {
   r = await G.focus("hessian_model");
   T.check("focus: same as a click", r.ok && T.h2() === "hessian_model" && w.location.hash === "#focus=hessian_model" && count("g.node.focus") === 1, r);
   r = await G.clear();
-  T.check("clear", r.ok && !d.getElementById("graph").classList.contains("has-focus") && w.location.hash === "");
+  T.check("clear", r.ok && !d.getElementById("graph").classList.contains("has-focus") && w.location.hash === "#tab=graph");
   r = await G.fit(["state:FUNNEL", "funnel_kappa"]);
   const tf = w.d3.zoomTransform(d.getElementById("graph"));
   T.check("fit: zooms in on the nodes", r.ok && tf.k > 1, tf.k);
@@ -239,7 +239,7 @@ T.main(async () => {
   T.check("Reset view: default filters, layout and focus", st.focus === null && st.highlight === null && st.layout === "tree-lr"
     && st.showStates && !st.allLabels && !st.showRelations && st.primaryOnly && st.hideUnconnected
     && d.getElementById("show-states").checked && !d.getElementById("all-labels").checked
-    && d.getElementById("layout-mode").value === "tree-lr" && w.location.hash === "", { layout: st.layout, hash: w.location.hash });
+    && d.getElementById("layout-mode").value === "tree-lr" && w.location.hash === "#tab=graph", { layout: st.layout, hash: w.location.hash });
   const offSlot = P.nodes.filter(n => P.current.vis.has(n.id) && (!near(n.x, n.tx) || !near(n.y, n.ty)));
   T.check("Reset view: every node back in its slot, no notes or caption", offSlot.length === 0 && count("g.note") === 0
     && d.getElementById("narration").hidden && Object.values(P.agentPos).every(m => m.size === 0), offSlot.map(n => n.id).slice(0, 5));

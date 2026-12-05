@@ -13,5 +13,5 @@
 
 What humans use directly stays in tres/ui/: the pages, the local server (python -m tres.ui.serve),
 the chat panel and the settings. A page loads an agent by listing its scripts; the generator
-(tres/ui/build_option_graph.py) inlines them, so the page stays one file.
+(tres/ui/build_frontend.py) inlines them, so the page stays one file.
 """

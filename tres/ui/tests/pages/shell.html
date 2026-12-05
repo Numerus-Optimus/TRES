@@ -1,0 +1,78 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>front end checks (tabs)</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// The TRES front end: the TRES bar and its tabs (Mission Control, UNO option dependencies), the
+// chat across the whole bottom on every tab, the URL per tab, a graph drawn while hidden and
+// fitted when shown, the agent bringing the graph tab forward, and tab switches in its context.
+
+T.main(async () => {
+  await T.load("");                                         // as a user opens it: no hash
+  await T.sleep(300);
+  let { w, d } = T;
+  const view = id => d.querySelector(`[data-tab-view="${id}"]`);
+  const tab = id => d.querySelector(`#app-tabs button[data-tab="${id}"]`);
+  const box = el => el.getBoundingClientRect();
+
+  // ---- opening: Mission Control, the chat at the bottom -----------------------------------------------
+  T.check("the TRES bar", d.querySelector(".app-bar .brand h1").textContent === "TRES" && d.title === "TRES");
+  T.check("opens on Mission Control", !view("home").hidden && view("graph").hidden && tab("home").getAttribute("aria-selected") === "true"
+    && d.querySelector("[data-tab-view=home] h2").textContent === "Mission Control");
+  T.check("the URL is empty on the home tab", w.location.hash === "", w.location.hash);
+  const chat = d.getElementById("chat"), c0 = box(chat);
+  T.check("the chat sits across the whole bottom on Mission Control", !chat.hidden && T.w.innerHeight - c0.bottom < 2
+    && c0.left < 1 && T.w.innerWidth - c0.right < 1, c0);
+  T.check("the graph is built even while its tab is hidden", T.nodes().length > 100 && w.tresGraph.view().layout === "tree-lr");
+
+  // ---- to the graph tab: fitted when shown, same chat --------------------------------------------------
+  tab("graph").click();
+  await T.sleep(200);
+  const z = w.d3.zoomTransform(d.getElementById("graph"));
+  const g = box(d.getElementById("graph"));
+  T.check("the graph tab shows, fitted", !view("graph").hidden && view("home").hidden && g.width > 400 && g.height > 200
+    && isFinite(z.k) && z.k > 0 && isFinite(z.x) && isFinite(z.y), { k: z.k, x: z.x, w: g.width });
+  const inView = T.nodes().filter(e => { const r = e.getBoundingClientRect(); return r.left >= g.left - 1 && r.right <= g.right + 1; }).length;
+  T.check("…with the graph in view", inView > T.nodes().length * 0.9, [inView, T.nodes().length]);
+  T.check("the URL says so", w.location.hash === "#tab=graph", w.location.hash);
+  const c1 = box(chat);
+  T.check("the chat stays where it was", Math.abs(c1.top - c0.top) < 1 && Math.abs(c1.height - c0.height) < 1 && d.getElementById("chat") === chat);
+  T.check("user tab switches are logged for the agent", w.tresPage.eventLog.items.filter(e => e.type === "tab").at(-1).actor === "user"
+    && w.tresAgent.contextBlock().includes("switched to the UNO option dependencies tab")
+    && w.tresAgent.contextBlock().includes("Now: tab UNO option dependencies"), w.tresAgent.contextBlock());
+
+  // ---- back home with the keyboard; the agent brings the graph forward -----------------------------------------
+  tab("graph").dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+  T.check("← / → move between tabs", !view("home").hidden && w.location.hash === "");
+  T.check("the context block says the user is on Mission Control", w.tresAgent.contextBlock().includes("Now: tab Mission Control"));
+  w.tresPage.MOTION.ms = 0;
+  await w.tresGraph.highlight(["state:FUNNEL", "state:FR"]);
+  const last = w.tresPage.eventLog.items.filter(e => e.type === "tab").at(-1);
+  T.check("a graph action from Mission Control brings the graph tab forward", !view("graph").hidden
+    && last.actor === "agent" && last.value === "graph" && d.querySelectorAll("g.node.selected").length === 2, last);
+  T.check("…and its URL", /sel=/.test(decodeURIComponent(w.location.hash)), w.location.hash);
+  tab("home").click();
+  w.tresGraph.find("funnel");
+  w.tresGraph.node("hessian_model");
+  T.check("reading does not switch tabs", !view("home").hidden);
+
+  // ---- the card; links to graph views --------------------------------------------------------------------
+  d.querySelector('[data-goto="graph"]').click();
+  T.check("the Mission Control card opens the graph tab", !view("graph").hidden);
+  // opened straight on the graph tab: once the chat has appeared, the graph is re-fitted above it
+  await T.load("#tab=graph");
+  await T.sleep(500);
+  ({ w, d } = T);
+  const gb = box(d.getElementById("graph")), cb = box(d.getElementById("chat"));
+  const below = T.nodes().filter(e => e.getBoundingClientRect().bottom > gb.bottom + 1).length;
+  T.check("opened on the graph tab, the graph fits above the chat", !d.getElementById("chat").hidden && gb.bottom <= cb.top + 1
+    && below === 0, { below, graphBottom: gb.bottom, chatTop: cb.top });
+  await T.load("#focus=hessian_model");
+  ({ w, d } = T);
+  T.check("a #focus= link opens the graph tab, focused", !d.querySelector('[data-tab-view="graph"]').hidden
+    && w.tresPage.state.focus === "hessian_model" && T.h2() === "hessian_model");
+  await T.load("#tab=home");
+  T.check("#tab=home opens Mission Control", !T.d.querySelector('[data-tab-view="home"]').hidden);
+  T.check("no script errors", T.errors.length === 0, T.errors);
+});
+</script></body></html>

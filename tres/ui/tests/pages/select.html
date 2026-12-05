@@ -54,7 +54,7 @@ T.main(async () => {
   rm("globalization_strategy").click();
   T.check("× removes one", ids() === E && count("#panel .hl-list li") === 1, ids());
   rm("funnel_kappa").click();
-  T.check("× on the last clears the highlight and the URL", !P().state.highlight && count("g.node.selected") === 0 && hash() === "");
+  T.check("× on the last clears the highlight and the URL", !P().state.highlight && count("g.node.selected") === 0 && hash() === "#tab=graph");
 
   // ---- other ways in ------------------------------------------------------------------------------------
   T.nodeEl(A).dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true }));

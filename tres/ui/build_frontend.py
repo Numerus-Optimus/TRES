@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Generate docs/uno_options_graph.html: a clickable D3 graph of the UNO option catalogue.
+"""Generate docs/index.html: the TRES front end (Mission Control, the option graph, the chat).
 
-Reads only ``tres/core/uno_config_options.json`` (built by tres/core/build_option_catalog.py),
-so the catalogue stays the single source of truth, and fills the template
-``tres/ui/option_graph.html`` with the graph data. Each ``<script src="…"></script>`` naming a
+The graph tab draws the UNO option catalogue as a clickable D3 graph. This reads only
+``tres/core/uno_config_options.json`` (built by tres/core/build_option_catalog.py), so the
+catalogue stays the single source of truth, and fills the template ``tres/ui/frontend.html``
+(the graph data goes where ``tres/ui/js/option_graph.js`` says ``/*__GRAPH_DATA__*/null``). Each ``<script src="…"></script>`` naming a
 file in ``tres/ui/js/`` or ``agents/`` is replaced by that file's text, and each
 ``/*__PROMPT:<path>__*/null`` by that file (an agent's instructions) as a string, and each
 ``/*__SKILLS:<folder>__*/null`` by the agent's skills (agents/core/skills.py), so the page stays
 one file. It loads D3 from ``docs/vendor/d3.min.js`` and needs no server. Run from the repo root:
 
-    python -m tres.ui.build_option_graph
+    python -m tres.ui.build_frontend
 
 The graph:
 
@@ -41,10 +42,10 @@ from tres.core.build_option_docs import render
 from tres.core.search_space import CATALOG_PATH, load_catalog
 from tres.core.utils import REPO_ROOT
 
-TEMPLATE = Path(__file__).with_name("option_graph.html")
+TEMPLATE = Path(__file__).with_name("frontend.html")
 JS_DIR = Path(__file__).with_name("js")
 AGENTS_DIR = REPO_ROOT / "agents"
-OUT = REPO_ROOT / "docs" / "uno_options_graph.html"
+OUT = REPO_ROOT / "docs" / "index.html"
 PLACEHOLDER = "/*__GRAPH_DATA__*/null"
 # scripts inlined into the page: the page's own (js/…) and the agents' (../../agents/…)
 SCRIPT_TAG = re.compile(r'<script src="((?:js/|\.\./\.\./agents/)[\w./-]+\.js)"></script>')
@@ -293,14 +294,13 @@ def inline_prompts(page: str) -> str:
 def main() -> int:
     graph = build_graph(load_catalog())
     data = json.dumps(graph, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
-    template = TEMPLATE.read_text()
-    if template.count(PLACEHOLDER) != 1:
-        print(f"error: {TEMPLATE.name} must contain {PLACEHOLDER!r} exactly once", file=sys.stderr)
-        return 1
     try:
-        page = inline_prompts(inline_scripts(template))
+        page = inline_prompts(inline_scripts(TEMPLATE.read_text()))
     except (OSError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
+        return 1
+    if page.count(PLACEHOLDER) != 1:
+        print(f"error: the page's scripts must contain {PLACEHOLDER!r} exactly once", file=sys.stderr)
         return 1
     OUT.write_text(page.replace(PLACEHOLDER, data, 1))
 

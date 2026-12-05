@@ -38,7 +38,7 @@ T.main(async () => {
   T.check("neighbours only: fewer nodes, all lit", T.nodes().length < n0 && T.nodes().length === count("g.node.lit"), [T.nodes().length, count("g.node.lit")]);
   T.toggle("neighbours-only");
   T.escape();
-  T.check("Esc clears the focus and the hash", !hasFocus() && T.h2() === "UNO option dependencies" && w.location.hash === "", [T.h2(), w.location.hash]);
+  T.check("Esc clears the focus and the hash", !hasFocus() && T.h2() === "UNO option dependencies" && w.location.hash === "#tab=graph", [T.h2(), w.location.hash]);
 
   T.toggle("show-states");
   T.check("solver states hidden: none drawn, expanded edges instead", count("g.node.state") === 0 && count(".links .expanded") > 0);
@@ -80,7 +80,7 @@ T.main(async () => {
   T.setLayout("tree-td");
   T.check("top-down tree: curved edges", [...d.querySelectorAll(".links .link")].filter(x => x.getAttribute("d").includes("C")).length > 50);
   T.setLayout("tree-lr");
-  T.check("back to the default layout clears the hash", w.location.hash === "", w.location.hash);
+  T.check("back to the default layout leaves just the tab in the URL", w.location.hash === "#tab=graph", w.location.hash);
   T.check("panel text has no [object …]", !d.getElementById("panel").textContent.includes("[object"));
   T.check("no script errors", T.errors.length === 0, T.errors);
 });

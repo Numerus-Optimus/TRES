@@ -21,7 +21,7 @@ from pathlib import Path
 
 from tres.core.search_space import load_catalog
 from tres.ui import serve, settings
-from tres.ui.build_option_graph import uno_commit
+from tres.ui.build_frontend import uno_commit
 from tres.ui.tests.common import Checks, free_port, main_for
 from tres.ui.tests.mock_llm import MockLLM
 
@@ -161,11 +161,12 @@ def _run(c: Checks) -> None:
                                   text=True, check=True).stdout.strip()
             st, h, _ = get("GET", "/api/health")
             c("health: TRES code readable at HEAD", h["tres"]["ok"] and h["tres"]["commit"] == head[:8], h["tres"])
-            st, r, _ = get("GET", "/api/tres/grep?pattern=--c-numeric%3A&path=tres/ui/option_graph.html")
-            c("tres grep: the page's colour variables", st == 200 and r["matches"] and all(m["path"] == "tres/ui/option_graph.html"
-              for m in r["matches"]), r)
+            st, r, _ = get("GET", "/api/tres/grep?pattern=--c-numeric%3A&path=tres/ui")
+            page = r["matches"][0]["path"] if st == 200 and r["matches"] else ""
+            c("tres grep: the page's colour variables", st == 200 and page.startswith("tres/ui/") and page.endswith(".html")
+              and all(m["path"] == page for m in r["matches"]), r)
             line = r["matches"][0]["line"] if st == 200 and r["matches"] else 1
-            st, r, _ = get("GET", f"/api/tres/read?path=tres/ui/option_graph.html&from={line}&to={line}")
+            st, r, _ = get("GET", f"/api/tres/read?path={page}&from={line}&to={line}")
             c("tres read: numbered lines", st == 200 and r["text"].startswith(f"{line}: ") and "--c-numeric" in r["text"], r)
             st, r, _ = get("GET", "/api/tres/ls?path=agents/graph_agent")
             c("tres ls", st == 200 and {"name": "agents/graph_agent/prompt.md", "type": "file"} in r["entries"], r)

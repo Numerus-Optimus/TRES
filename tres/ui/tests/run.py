@@ -35,7 +35,7 @@ from pathlib import Path
 from tres.core.search_space import load_catalog
 from tres.core.utils import REPO_ROOT
 from tres.ui import serve, settings
-from tres.ui.build_option_graph import uno_commit
+from tres.ui.build_frontend import uno_commit
 from tres.ui.tests.common import Checks, free_port
 from tres.ui.tests.mock_llm import MockLLM
 
@@ -47,7 +47,7 @@ PAGE_FILE = serve.PAGE
 # (name, kind): "py" = CHECK_MODULES[name].run(ctx); "page" = <name>.html in PAGE_DIRS; "file" = the page
 # opened from disk; "live" = a page through a helper connected to the mock model API; "setup" = the
 # same with no model API yet, set up from the page
-GROUPS = [("probe", "py"), ("skills", "py"), ("serve", "py"), ("static", "file"), ("layout", "page"), ("panel", "page"),
+GROUPS = [("probe", "py"), ("skills", "py"), ("serve", "py"), ("static", "file"), ("shell", "page"), ("layout", "page"), ("panel", "page"),
           ("commands", "page"), ("select", "page"), ("hide", "page"), ("setup", "setup"),
           ("chat_fake", "page"), ("chat_live", "live"), ("finish", "page")]
 CHECK_MODULES = {"probe": "agents.core.tests.check_probe", "skills": "agents.core.tests.check_skills",
@@ -286,6 +286,10 @@ def run_file_open(chrome: str) -> Checks:
     m = re.search(r'id="subtitle"[^>]*>([^<]*)<', dom)
     c("subtitle filled", m and m.group(1).startswith("UNO "), m.group(1) if m else dom[:200])
     c("nodes drawn", dom.count('class="node ') > 100, dom.count('class="node '))
+    home = re.search(r'<section[^>]*data-tab-view="home"[^>]*>', dom)
+    graph = re.search(r'<section[^>]*data-tab-view="graph"[^>]*>', dom)
+    c("opens on Mission Control, the graph tab behind it", home and "hidden" not in home.group(0)
+      and graph and "hidden" in graph.group(0), [home and home.group(0), graph and graph.group(0)])
     dock = re.search(r'<section[^>]*id="chat"[^>]*>', dom)
     c("no chat without the helper", dock and "hidden" in dock.group(0), dock.group(0) if dock else "no chat section")
     errs = [l for l in p.stderr.splitlines() if CONSOLE_ERROR.search(l)]

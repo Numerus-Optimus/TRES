@@ -16,7 +16,7 @@ A SKILL.md starts with a front-matter block, then the instructions in Markdown::
   with the ``use_skill`` tool when it applies.
 - Other front-matter keys are allowed and ignored.
 
-``tres/ui/build_option_graph.py`` builds an agent's skills into the page wherever its script says
+``tres/ui/build_frontend.py`` builds an agent's skills into the page wherever its script says
 ``/*__SKILLS:agents/<agent>/skills__*/null``; ``agents/core/js/loop.js`` then puts them in the
 agent's instructions or behind ``use_skill``.
 """
