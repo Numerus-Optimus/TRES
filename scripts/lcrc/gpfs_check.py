@@ -5,15 +5,18 @@
 
 Both roles meet first (each writes ready-ROLE and waits for the other's; role 1 then names a
 start time 3 s ahead, which both wait for), so the race below really is one. Then:
-1. race: each tries to create the same 200 files exclusively (as tres.core.pool.create_exclusive
+1. race: each tries to create the same 200 files exclusively, role 1 from the first and role 2
+   from the last, so they meet in the middle (as tres.core.pool.create_exclusive
    does: write a temporary file, then link it into place) and to rename the same 200 files away
    (as a claim takeover does); afterwards every file must have exactly one winner;
-2. visibility: role 1 appends a timestamped line every 0.1 s for 20 s; role 2 reads the file and
-   records how late each line arrives (the delay a live log or a status file has between nodes).
+2. visibility: role 1 appends a timestamped line every 0.1 s (200 lines); role 2 follows the file
+   as `pool tail -f` does (an open file, new lines read every 0.1 s) and records how late each
+   line arrives (the delay a live log has between nodes), and how long role 1 took per line.
 Writes DIR/race-ROLE.json and DIR/visibility.json; role 2 prints the verdict once both are done.
 "raced" says whether both roles won some files: if one won everything, they did not overlap
 and the race shows nothing (job B on Improv, 2026-12-05: the first version met at "the next
-whole 20 s" by each node's own start time, and the two ran 20 s apart).
+whole 20 s" by each node's own start time, and the two ran 20 s apart; the second walked the
+files in the same order in both roles, so one led and the other trailed it, losing every file).
 Stdlib only.
 """
 import json
@@ -71,7 +74,7 @@ def main(d, role) -> int:
             (d / "ren" / f"r{i}").write_text("x")
     meet(d, role)
     wins, renames = [], []
-    for i in range(N):
+    for i in (range(N) if role == "1" else range(N - 1, -1, -1)):
         if create_exclusive(d / "race" / f"c{i}.claim", f"{role}\n"):
             wins.append(i)
         try:
@@ -88,19 +91,21 @@ def main(d, role) -> int:
                 fh.flush()
                 time.sleep(0.1)
         return 0
-    delays, seen, t_end = [], 0, time.time() + 40
-    while time.time() < t_end and seen < 200:
-        try:
-            lines = vis.read_text().splitlines()
-        except OSError:
-            lines = []
-        now = time.time()
-        for ln in lines[seen:]:
-            parts = ln.split()
-            if len(parts) == 2:
-                delays.append(now - float(parts[1]))
-        seen = max(seen, len(lines))
-        time.sleep(0.02)
+    delays, stamps, seen, t_end = [], [], 0, time.time() + 90
+    wait_file(vis, 60)
+    buf = ""
+    with open(vis) as fh:                       # follow it like `pool tail -f`
+        while time.time() < t_end and seen < 200:
+            buf += fh.read()
+            now = time.time()
+            *done, buf = buf.split("\n")
+            for ln in done:
+                parts = ln.split()
+                if len(parts) == 2:
+                    delays.append(now - float(parts[1]))
+                    stamps.append(float(parts[1]))
+                    seen += 1
+            time.sleep(0.1)
     other = d / "race-1.json"
     for _ in range(100):
         if other.exists():
@@ -112,6 +117,7 @@ def main(d, role) -> int:
     none_won = set(range(N)) - set(a["wins"]) - set(b["wins"])
     both_ren = set(a["renames"]) & set(b["renames"])
     delays.sort()
+    gaps = sorted(b - a - 0.1 for a, b in zip(stamps, stamps[1:]))
     res = {"exclusive_create_ok": not both_won and not none_won,
            "raced": bool(a["wins"]) and bool(b["wins"]),
            "split": [len(a["wins"]), len(b["wins"])], "both_won": sorted(both_won)[:10],
@@ -119,7 +125,9 @@ def main(d, role) -> int:
            "lines_seen": seen,
            "delay_s": {"median": delays[len(delays) // 2] if delays else None,
                        "p95": delays[int(len(delays) * 0.95)] if delays else None,
-                       "max": delays[-1] if delays else None}}
+                       "max": delays[-1] if delays else None},
+           "writer_extra_s_per_line": {"median": gaps[len(gaps) // 2] if gaps else None,
+                                       "max": gaps[-1] if gaps else None}}
     (d / "visibility.json").write_text(json.dumps(res, indent=1))
     print(json.dumps(res, indent=1))
     return 0 if res["exclusive_create_ok"] and res["rename_ok"] else 1
