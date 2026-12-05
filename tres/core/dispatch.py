@@ -152,9 +152,11 @@ class Runner:
 
     # ---- state ----
     def refresh(self, force: bool = False) -> bool:
-        """Read new requests, results and order; rebuild the ranking if anything changed."""
-        changed = self.work.load_requests() > 0
-        changed |= bool(self.work.read_results())
+        """Read new requests, results and order. New requests or a new order rebuild the ranking;
+        new results only drop finished attempts from it (they change no one's rank, and ranking
+        130,000 attempts takes about a quarter of a second, during which nothing starts)."""
+        rerank = self.work.load_requests() > 0
+        new_results = bool(self.work.read_results())
         errs: list = []
         version = self.prio.current(errs)
         if errs != self.errors:
@@ -163,11 +165,11 @@ class Runner:
                 self.event("priority-error", errors=errs[:3])
         if version.get("version") != self.version.get("version"):
             self.version = version
-            changed = True
+            rerank = True
             with open(self.pool.path("log.d", f"{self.key}.jsonl"), "a") as fh:
                 fh.write(json.dumps({"time": iso(), "version": version.get("version"),
                                      "change": (version.get("by") or {}).get("change")}) + "\n")
-        if changed or force or self.ranking is None:
+        if rerank or force or self.ranking is None:
             first = self.prio.read_first(self.version.get("first"))
             self.ranking = Ranking(self.work, self.version, self.pool.seed, first)
             running = {i["attempt"] for i in self.running.values()}
@@ -175,7 +177,10 @@ class Runner:
             self.by_problem = collections.defaultdict(set)
             for a in self.order:
                 self.by_problem[self.work.solves[self.work.attempts[a][0]]["problem"]].add(a)
-        return changed
+        elif new_results:
+            done = self.work.done
+            self.order = [a for a in self.order if a not in done]
+        return rerank or new_results
 
     def on_claimed(self, sha: str) -> None:
         """A problem was just claimed: read results other runners wrote since the last poll."""
@@ -294,15 +299,23 @@ class Runner:
     def _fill(self, idle_ok: bool) -> int:
         n = 0
         i = 0
+        # One claim decision per problem per pass: a problem's attempts are mostly next to each
+        # other, and each decision reads its claim file (on GPFS, with many runners, that adds up).
+        allowed: dict = {}
         while self.free_slots and i < len(self.order):
             if self.max_solves is not None and self.started >= self.max_solves:
                 break
             a = self.order[i]
-            if a in self.work.done or not self.runnable(a):
+            if a in self.work.done:
+                self.order.pop(i)
+                continue
+            if not self.runnable(a):
                 i += 1
                 continue
             sha = self.work.solves[self.work.attempts[a][0]]["problem"]
-            if not self.claims.can_run(sha, self, idle_ok=idle_ok):
+            if sha not in allowed:
+                allowed[sha] = self.claims.can_run(sha, self, idle_ok=idle_ok)
+            if not allowed[sha]:
                 i += 1
                 continue
             if a in self.work.done:         # finished elsewhere (read when claiming)
