@@ -66,7 +66,8 @@ T.main(async () => {
   const A = w.tresAgent;
   T.check("helper: model API configured", A.llmConfigured && A.adapter && A.adapter.name === "openai-compat");
   const opts = [...d.querySelectorAll("#chat-model option")].map(o => o.value);
-  T.check("model menu filled from /api/llm/models", opts.length === 3 && !d.getElementById("chat-model").hidden && opts.includes(A.model), opts);
+  T.check("model menu filled from /api/llm/models", opts.length === 5 && !d.getElementById("chat-model").hidden, opts);
+  T.check("it starts on the newest Haiku", A.model === "Claude Haiku 5.5" && d.getElementById("chat-model").value === "Claude Haiku 5.5", A.model);
   w.chatUI.open();
   await A.send("Show what FUNNEL depends on.");
   const h = A.history;

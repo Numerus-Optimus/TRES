@@ -241,6 +241,7 @@ const graphAgent = (() => {
     onStop: () => agentQueue.interrupt(),           // stop the running animation too
     onNewChat: () => { seen.seq = eventLog.seq; },
     beforeTour: () => tresGraph.reset(),
+    pickModel: models => newestModel(models, /haiku/i),   // start on the newest Haiku: quick and cheap
     transcriptMeta: () => ({ uno_version: GRAPH.meta.uno_version, uno_commit: GRAPH.meta.uno_commit }),
   };
 })();

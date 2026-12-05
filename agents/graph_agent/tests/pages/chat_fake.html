@@ -51,6 +51,13 @@ T.main(async () => {
   T.check("skills: only listed skills can be loaded", !bad.ok && /must be one of tidy/.test(bad.error.error), bad);
   T.check("prompt: where TRES's code is, filled in", sys.includes("# TRES's code: the page you are on")
     && sys.includes("tres/ui/option_graph.html") && !sys.includes("{{TRES") && /committed code at [0-9a-f]{8}/.test(sys));
+  const nm = w.newestModel;
+  T.check("newestModel: by version, in any naming style", nm(["Claude Haiku 4.5", "Claude Sonnet 5.5", "Claude Haiku 5.5", "GPT-5"], /haiku/i) === "Claude Haiku 5.5"
+    && nm(["claude-3-5-haiku-20241022", "claude-haiku-4-5-20251001"], /haiku/i) === "claude-haiku-4-5-20251001"
+    && nm(["claude-haiku-4-5-20250101", "claude-haiku-4-5-20251001"], /haiku/i) === "claude-haiku-4-5-20251001"
+    && nm(["GPT-5", "Gemini 2.5 Pro"], /haiku/i) === null);
+  T.check("the graph agent starts on the newest Haiku, else the first model", A().pickModel(["GPT-5", "Claude Haiku 4.5", "Claude Haiku 5.5"]) === "Claude Haiku 5.5"
+    && A().pickModel(["GPT-5", "Gemini 2.5 Pro"]) === "GPT-5");
   const defs = A().toolDefs().map(t => t.function.name);
   T.check("tools offered (UNO tools only with a UNO clone)", defs.includes("highlight") && defs.includes("get_path")
     && defs.includes("uno_read") === !!A().uno.ok, defs);

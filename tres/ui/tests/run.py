@@ -53,6 +53,7 @@ GROUPS = [("probe", "py"), ("skills", "py"), ("serve", "py"), ("static", "file")
 CHECK_MODULES = {"probe": "agents.core.tests.check_probe", "skills": "agents.core.tests.check_skills",
                  "serve": "tres.ui.tests.check_serve"}
 LIVE_KEY = "live-test-key-4b1d"
+LIVE_MODELS = ["Claude Haiku 4.5", "Claude Sonnet 5.5", "Claude Haiku 5.5", "GPT-5", "Gemini 2.5 Pro"]
 
 
 # --------------------------------------------------------------------------- #
@@ -228,7 +229,7 @@ def live_script(body: dict) -> dict:
 
 def run_live(chrome: str, name: str) -> Checks:
     """A page through a helper connected to the mock model API; then what the mock received."""
-    mock = MockLLM(script=live_script, key=LIVE_KEY).start()
+    mock = MockLLM(script=live_script, key=LIVE_KEY, models=LIVE_MODELS).start()
     server = TestServer(llm_base=mock.base, llm_key=LIVE_KEY)
     try:
         c = run_page(chrome, server, name)

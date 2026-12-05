@@ -70,7 +70,7 @@ The model API is any OpenAI-compatible API (e.g. your lab's). The first time you
 1. **The address.** Pick a saved address or enter a new one: the part before `/chat/completions`, with `/v1` added if missing. The helper checks that it answers, and saves it in `tres/ui/settings.local.json`, which git ignores, so a lab's address is never published.
 2. **Your key (ID).** The helper keeps it in memory until it stops, and you type it again after a restart. It is never saved in the page, a file or the chat. Choosing another address drops the key, so a key only goes where it was entered for.
 
-**API…** in the chat bar changes either later. You can also preset both: `TRES_LLM_BASE_URL` or `cp tres/ui/settings.local.example.json tres/ui/settings.local.json` for the address, and `read -rs TRES_LLM_KEY && export TRES_LLM_KEY` for the key. Then the chat skips the setup. The model menu lists the API's chat models.
+**API…** in the chat bar changes either later. You can also preset both: `TRES_LLM_BASE_URL` or `cp tres/ui/settings.local.example.json tres/ui/settings.local.json` for the address, and `read -rs TRES_LLM_KEY && export TRES_LLM_KEY` for the key. Then the chat skips the setup. The model menu lists the API's chat models and starts on the newest Haiku (fast and cheap). A model you pick stays with that chat until New chat or closing the tab.
 
 - **Runs on your machine only.** The helper (Python standard library) listens on 127.0.0.1 only.
 - **Protected by a session token.** Every request needs the token in the URL it prints, so other web pages in your browser cannot use it.

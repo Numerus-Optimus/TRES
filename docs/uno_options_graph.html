@@ -2315,6 +2315,7 @@ window.openaiCompatAdapter = openaiCompatAdapter;
 //   contextBlock(opts)      text put before each user message; opts.commit: it goes with one
 //   batch?(makers)          run action steps together (e.g. as one animation)
 //   describeCall?(name, a)  one line for the chat panel's tool chips
+//   pickModel?(models)      the model to start with (e.g. newestModel(models, /haiku/i)); else the first
 //   onStop?, onNewChat?, beforeTour?, transcriptMeta?    optional hooks
 // ctx, given to tools and hooks: { uno, health, api, apiJson, signal }.
 
@@ -2696,7 +2697,8 @@ function createAgent(def) {
     try {
       const m = await apiJson("/api/llm/models");
       agent.models = m.models || [];
-      if (!agent.model || !agent.models.includes(agent.model)) agent.model = preferredModel(agent.models);
+      // a chat that is going on keeps its model (sessionStorage); a new start takes the agent's pick
+      if (!agent.model || !agent.models.includes(agent.model)) agent.model = pickModel(agent.models);
       emit("onModels", agent.models, agent.model);
     } catch (e) {
       emit("onNote", `Could not list the models: ${e.message}`, true);
@@ -2726,15 +2728,15 @@ function createAgent(def) {
     emit("onSetupDone", c);
   }
 
-  function preferredModel(models) {
-    let saved = null;
-    try { saved = localStorage.getItem("tres-model"); } catch (e) { /* ignore */ }
-    return models.includes(saved) ? saved : models[0] || null;
+  /** The model to start with: the agent's pick, else the first in the list. */
+  function pickModel(models) {
+    const m = def.pickModel ? def.pickModel(models) : null;
+    return models.includes(m) ? m : models[0] || null;
   }
 
+  /** The model chosen in the menu: kept with this chat (until New chat or closing the tab). */
   function setModel(m) {
     agent.model = m;
-    try { localStorage.setItem("tres-model", m); } catch (e) { /* ignore */ }
     save();
   }
 
@@ -2783,7 +2785,7 @@ function createAgent(def) {
     name: def.name, definition: def,
     enabled: false, adapter: null, model: null, models: [], history: [], busy: false, controller: null,
     token: null, health: null, uno: { ok: false }, llmConfigured: false, system: null, ui: null,
-    send, stop, newChat, useAdapter, boot, setModel, api, apiJson, runTool, runActs, validate, toolDefs, buildMessages,
+    send, stop, newChat, useAdapter, boot, setModel, pickModel, api, apiJson, runTool, runActs, validate, toolDefs, buildMessages,
     systemPrompt: instructions, skills: SKILLS,
     contextBlock: () => (def.contextBlock ? def.contextBlock() : ""),
     describeCall: (name, args) => (def.describeCall ? def.describeCall(name, args) : name),
@@ -2795,6 +2797,21 @@ function createAgent(def) {
   return agent;
 }
 window.createAgent = createAgent;
+
+/** The newest model whose id matches pattern, or null. The version is the first two numbers in the
+ *  id ("Claude Haiku 5.5" -> 5.5, "claude-haiku-4-5-20251001" -> 4.5, "claude-3-5-haiku" -> 3.5);
+ *  a date-like number (6+ digits) only breaks ties. */
+function newestModel(models, pattern) {
+  const key = id => {
+    const nums = (String(id).match(/\d+/g) || []).map(Number);
+    const version = nums.filter(n => n < 100000).slice(0, 2);
+    const date = Math.max(0, ...nums.filter(n => n >= 100000));
+    return [version[0] || 0, version[1] || 0, date];
+  };
+  const cmp = (a, b) => { const x = key(a), y = key(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; };
+  return (models || []).filter(m => pattern.test(m)).sort(cmp).pop() || null;
+}
+window.newestModel = newestModel;
 </script>
 <script>
 // ---- agents/graph_agent/tools.js ----
@@ -3041,6 +3058,7 @@ const graphAgent = (() => {
     onStop: () => agentQueue.interrupt(),           // stop the running animation too
     onNewChat: () => { seen.seq = eventLog.seq; },
     beforeTour: () => tresGraph.reset(),
+    pickModel: models => newestModel(models, /haiku/i),   // start on the newest Haiku: quick and cheap
     transcriptMeta: () => ({ uno_version: GRAPH.meta.uno_version, uno_commit: GRAPH.meta.uno_commit }),
   };
 })();
