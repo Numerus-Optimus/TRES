@@ -1,0 +1,440 @@
+"""The order of a pool's solves: numbered versions in priority.d/, selectors, ranking.
+
+Each version of the order is a file priority.d/NNNNNN.json, created exclusively (one writer
+wins each number; plans/run_queue.md, decision Q14). The highest valid number is the current
+order. A change made as an *operation* (first, park, unpark, pause, ...) is re-applied on top
+of a newer version if another writer got there first; a *whole-file replacement* (a hand edit,
+an order import) made from an older version is refused.
+
+A version:
+  {"format": 1, "version": 9, "based_on": 8,
+   "by": {"user", "via", "time", "change"},
+   "pause": false, "stop": false, "pause_since": null,
+   "first": "first/<sha1>.csv" | null,    # explicit per-solve order, run before every tier
+   "tiers": [{"name": ..., <selectors>}, ...],
+   "park":  [{<selectors>}, ...]}
+
+Selectors (AND between keys, OR inside a list):
+  solves: [solve ids]       tags: [tags]
+  problems: {names, set (problem-set JSON), min_vars, max_vars, min_cons, max_cons}
+  configs:  {ids, labels, preset, where: {option: value | [values]}}
+  settings: {uno, time_limit, threads, repeat}
+
+Ranking key of a pending attempt: (0, position) if its solve is in `first`; else (1 + i, base)
+for the first tier i it matches; else (1 + len(tiers), base). The base rank goes problem by
+problem (hash of the seed and the problem), then by solve (hash of the seed and the solve id),
+so adding work never reorders what was already there (decision Q1). Stdlib only.
+"""
+from __future__ import annotations
+
+import copy
+import csv
+import getpass
+import hashlib
+import io
+import json
+from pathlib import Path
+
+from .pool import Pool, PoolError, create_exclusive, iso, stable_rank, write_atomic
+from .problem_sets import load_problem_set, nl_size, problem_hash
+from .search_space import effective_ingredients
+
+FORMAT = 1
+EMPTY = {"format": FORMAT, "version": 0, "based_on": None, "by": None, "pause": False,
+         "stop": False, "pause_since": None, "first": None, "tiers": [], "park": []}
+SELECTOR_KEYS = {"name", "solves", "tags", "problems", "configs", "settings"}
+PROBLEM_KEYS = {"names", "set", "min_vars", "max_vars", "min_cons", "max_cons"}
+CONFIG_KEYS = {"ids", "labels", "preset", "where"}
+SETTING_KEYS = {"uno", "time_limit", "threads", "repeat"}
+
+
+def _as_list(v):
+    return v if isinstance(v, list) else [v]
+
+
+def validate(version: dict, pool: Pool | None = None) -> list[str]:
+    """Problems with a version dict (empty list = valid)."""
+    errs = []
+    extra = set(version) - set(EMPTY)
+    if extra:
+        errs.append(f"unknown keys: {sorted(extra)}")
+    for field in ("tiers", "park"):
+        if not isinstance(version.get(field, []), list):
+            errs.append(f"{field} must be a list")
+            continue
+        for i, sel in enumerate(version.get(field, [])):
+            errs += [f"{field}[{i}]: {e}" for e in validate_selector(sel)]
+    first = version.get("first")
+    if first is not None:
+        if not (isinstance(first, str) and first.startswith("first/") and first.endswith(".csv")):
+            errs.append("first must be 'first/<sha1>.csv' or null")
+        elif pool is not None and not pool.path("priority.d", first).is_file():
+            errs.append(f"first list {first} is missing")
+    for b in ("pause", "stop"):
+        if not isinstance(version.get(b, False), bool):
+            errs.append(f"{b} must be true or false")
+    return errs
+
+
+def validate_selector(sel: dict) -> list[str]:
+    if not isinstance(sel, dict):
+        return ["a selector must be an object"]
+    errs = []
+    extra = set(sel) - SELECTOR_KEYS
+    if extra:
+        errs.append(f"unknown selector keys {sorted(extra)}")
+    for key, allowed in (("problems", PROBLEM_KEYS), ("configs", CONFIG_KEYS),
+                         ("settings", SETTING_KEYS)):
+        sub = sel.get(key)
+        if sub is None:
+            continue
+        if not isinstance(sub, dict):
+            errs.append(f"{key} must be an object")
+        elif set(sub) - allowed:
+            errs.append(f"unknown {key} keys {sorted(set(sub) - allowed)}")
+    if isinstance(sel.get("problems"), dict) and sel["problems"].get("set"):
+        try:
+            load_problem_set(sel["problems"]["set"])
+        except (OSError, ValueError) as exc:
+            errs.append(f"problems.set: {exc}")
+    return errs
+
+
+# --------------------------------------------------------------------------- #
+# Versions
+# --------------------------------------------------------------------------- #
+class Priority:
+    def __init__(self, pool: Pool):
+        self.pool = pool
+        self.dir = pool.path("priority.d")
+
+    def version_files(self) -> list[tuple[int, Path]]:
+        out = []
+        for f in self.dir.glob("*.json"):
+            if f.stem.isdigit():
+                out.append((int(f.stem), f))
+        return sorted(out)
+
+    def load(self, n: int) -> dict:
+        return json.loads(self.dir.joinpath(f"{n:06d}.json").read_text())
+
+    def current(self, errors: list | None = None) -> dict:
+        """The highest-numbered valid version (EMPTY if none). Invalid ones are skipped and
+        reported in `errors`."""
+        for n, f in reversed(self.version_files()):
+            try:
+                v = json.loads(f.read_text())
+            except (OSError, ValueError) as exc:
+                if errors is not None:
+                    errors.append(f"version {n}: unreadable ({exc})")
+                continue
+            problems = validate(v, self.pool)
+            if problems:
+                if errors is not None:
+                    errors.append(f"version {n}: " + "; ".join(problems))
+                continue
+            return v
+        return copy.deepcopy(EMPTY)
+
+    def latest_number(self) -> int:
+        files = self.version_files()
+        return files[-1][0] if files else 0
+
+    def _publish(self, new: dict, base_n: int, via: str, change: str) -> bool:
+        new = dict(new)
+        new.update({"format": FORMAT, "version": base_n + 1, "based_on": base_n,
+                    "by": {"user": getpass.getuser(), "via": via, "time": iso(), "change": change}})
+        errs = validate(new, self.pool)
+        if errs:
+            raise PoolError("invalid order: " + "; ".join(errs))
+        return create_exclusive(self.dir / f"{base_n + 1:06d}.json", json.dumps(new, indent=1) + "\n")
+
+    def apply(self, op, *, via: str, change: str, tries: int = 20) -> dict:
+        """Apply an operation (current dict -> new dict) as the next version; on a conflict
+        re-read and re-apply. Returns the version written."""
+        for _ in range(tries):
+            base_n = self.latest_number()
+            cur = self.current()
+            new = op(copy.deepcopy(cur))
+            if self._publish(new, base_n, via, change):
+                return self.load(base_n + 1)
+        raise PoolError("could not write a new version of the order (too many concurrent writers)")
+
+    def replace(self, new: dict, *, based_on: int | None = None, via: str, change: str,
+                force: bool = False) -> dict:
+        """Write a whole new order. Refused if the order changed since `based_on`."""
+        base_n = self.latest_number()
+        if not force and based_on is not None and based_on != base_n:
+            since = [h for h in self.history() if h["version"] > based_on]
+            lines = [f"version {h['version']} by {h['via']} at {h['time']}: {h['change']}" for h in since]
+            raise PoolError("the order changed since you started (version "
+                            f"{based_on} -> {base_n}):\n  " + "\n  ".join(lines))
+        body = {k: new.get(k, EMPTY[k]) for k in ("pause", "stop", "pause_since", "first", "tiers", "park")}
+        if not self._publish(body, base_n, via, change):
+            raise PoolError("someone else wrote a new version at the same moment; read it and retry")
+        return self.load(base_n + 1)
+
+    def history(self) -> list[dict]:
+        out = []
+        for n, f in self.version_files():
+            try:
+                v = json.loads(f.read_text())
+                by = v.get("by") or {}
+                out.append({"version": n, "user": by.get("user"), "via": by.get("via"),
+                            "time": by.get("time"), "change": by.get("change"),
+                            "valid": not validate(v, self.pool)})
+            except (OSError, ValueError):
+                out.append({"version": n, "valid": False, "change": "unreadable"})
+        return out
+
+    # ---- first lists ----
+    def store_first(self, solve_ids: list[str]) -> str:
+        text = "solve\n" + "".join(f"{s}\n" for s in solve_ids)
+        sha = hashlib.sha1(text.encode()).hexdigest()
+        rel = f"first/{sha}.csv"
+        path = self.dir / rel
+        if not path.exists():
+            write_atomic(path, text)
+        return rel
+
+    def read_first(self, rel: str | None) -> list[str]:
+        if not rel:
+            return []
+        try:
+            text = (self.dir / rel).read_text()
+        except OSError:
+            return []
+        rows = list(csv.reader(io.StringIO(text)))
+        return [r[0] for r in rows[1:] if r]
+
+
+# --------------------------------------------------------------------------- #
+# Operations (current dict -> new dict)
+# --------------------------------------------------------------------------- #
+def op_first(sel: dict, name: str | None = None):
+    def op(v):
+        tier = {k: val for k, val in sel.items() if k != "name"}
+        if name:
+            tier["name"] = name
+        v["tiers"] = [tier] + v.get("tiers", [])
+        return v
+    return op
+
+
+def op_park(sel: dict):
+    def op(v):
+        if sel not in v.get("park", []):
+            v["park"] = v.get("park", []) + [sel]
+        return v
+    return op
+
+
+def op_unpark(sel: dict | None):
+    def op(v):
+        v["park"] = [] if sel is None else [p for p in v.get("park", []) if p != sel]
+        return v
+    return op
+
+
+def op_pause(v):
+    v["pause"] = True
+    v["pause_since"] = iso()
+    return v
+
+
+def op_unpause(v):
+    v["pause"] = False
+    v["stop"] = False
+    v["pause_since"] = None
+    return v
+
+
+def op_stop(v):
+    v["stop"] = True
+    return v
+
+
+def op_clear(v):
+    v["tiers"], v["park"], v["first"] = [], [], None
+    return v
+
+
+def op_set_first(rel: str | None):
+    def op(v):
+        v["first"] = rel
+        return v
+    return op
+
+
+def chain(*ops):
+    def op(v):
+        for o in ops:
+            v = o(v)
+        return v
+    return op
+
+
+# --------------------------------------------------------------------------- #
+# Matching and ranking
+# --------------------------------------------------------------------------- #
+class Matcher:
+    """Selector matching over a pool's Work, with per-problem facts cached."""
+
+    def __init__(self, work):
+        self.work = work
+        self._sizes: dict = {}
+        self._sets: dict = {}
+        self._eff: dict = {}
+
+    def size(self, sha):
+        if sha not in self._sizes:
+            from .utils import REPO_ROOT
+            rec = self.work.problems[sha]
+            self._sizes[sha] = nl_size(REPO_ROOT / rec["paths"][0]) if rec["paths"] else (None, None)
+        return self._sizes[sha]
+
+    def set_hashes(self, spec):
+        if spec not in self._sets:
+            hashes = set()
+            for p in load_problem_set(spec):
+                if Path(p).is_file():
+                    hashes.add(problem_hash(p))
+            self._sets[spec] = hashes
+        return self._sets[spec]
+
+    def effective(self, cid):
+        if cid not in self._eff:
+            self._eff[cid] = {k: str(v) for k, v in
+                              effective_ingredients(self.work.configs[cid]["options"]).items()}
+        return self._eff[cid]
+
+    def matches(self, sel: dict, sid: str) -> bool:
+        s = self.work.solves[sid]
+        if "solves" in sel and sid not in _as_list(sel["solves"]):
+            return False
+        if "tags" in sel and not (s["tags"] & set(_as_list(sel["tags"]))):
+            return False
+        pr = sel.get("problems")
+        if pr:
+            rec = self.work.problems[s["problem"]]
+            if "names" in pr and not (rec["names"] & set(_as_list(pr["names"]))):
+                return False
+            if "set" in pr and s["problem"] not in self.set_hashes(pr["set"]):
+                return False
+            nv, nc = self.size(s["problem"])
+            for key, val, lo in (("min_vars", nv, True), ("max_vars", nv, False),
+                                 ("min_cons", nc, True), ("max_cons", nc, False)):
+                if key in pr:
+                    if val is None or (val < pr[key] if lo else val > pr[key]):
+                        return False
+        co = sel.get("configs")
+        if co:
+            c = self.work.configs[s["config"]]
+            if "ids" in co and s["config"] not in _as_list(co["ids"]):
+                return False
+            if "labels" in co and c["label"] not in _as_list(co["labels"]):
+                return False
+            if "preset" in co and c.get("preset_match") not in _as_list(co["preset"]):
+                return False
+            if "where" in co:
+                eff = self.effective(s["config"])
+                for k, want in co["where"].items():
+                    if eff.get(k) not in [str(w) for w in _as_list(want)]:
+                        return False
+        se = sel.get("settings")
+        if se:
+            st = self.work.settings[s["settings"]]
+            for k in ("uno", "threads"):
+                if k in se and str(st[k]) not in [str(x) for x in _as_list(se[k])]:
+                    return False
+            if "time_limit" in se and float(st["time_limit"]) not in [float(x) for x in _as_list(se["time_limit"])]:
+                return False
+            if "repeat" in se and s["repeat"] not in [int(x) for x in _as_list(se["repeat"])]:
+                return False
+        return True
+
+
+class Ranking:
+    """The dispatch order of a pool's pending attempts under one version of the order."""
+
+    def __init__(self, work, version: dict, seed: int, first_ids: list[str]):
+        self.work, self.version, self.seed = work, version, seed
+        self.matcher = Matcher(work)
+        self.first_pos = {sid: i for i, sid in enumerate(first_ids)}
+        self.tiers = version.get("tiers", [])
+        self.park = version.get("park", [])
+        self._cache: dict = {}
+
+    def base(self, sid: str) -> tuple:
+        s = self.work.solves[sid]
+        return (stable_rank(self.seed, "problem", s["problem"]),
+                stable_rank(self.seed, "solve", sid), s["repeat"])
+
+    def parked(self, sid: str) -> bool:
+        return any(self.matcher.matches(p, sid) for p in self.park)
+
+    def tier(self, sid: str) -> int | None:
+        if sid in self.first_pos:
+            return 0
+        for i, t in enumerate(self.tiers):
+            if self.matcher.matches(t, sid):
+                return 1 + i
+        return 1 + len(self.tiers)
+
+    def key(self, attempt: str) -> tuple:
+        k = self._cache.get(attempt)
+        if k is None:
+            sid, rnd = self.work.attempts[attempt]
+            if sid in self.first_pos:
+                k = (0, self.first_pos[sid], 0, 0, rnd)
+            else:
+                k = (self.tier(sid), *self.base(sid), rnd)
+            self._cache[attempt] = k
+        return k
+
+    def tier_name(self, attempt: str) -> str:
+        t = self.key(attempt)[0]
+        if t == 0:
+            return "first"
+        if t <= len(self.tiers):
+            return self.tiers[t - 1].get("name") or f"tier {t}"
+        return "base order"
+
+    def order(self, attempts) -> list[str]:
+        return sorted(attempts, key=self.key)
+
+
+def selector_from_args(*, solves=None, tags=None, problems=None, problem_set=None,
+                       configs=None, labels=None, preset=None, where=None, settings=None,
+                       min_vars=None, max_vars=None, min_cons=None, max_cons=None) -> dict:
+    """Build a selector from CLI-style arguments (None = not given)."""
+    sel: dict = {}
+    if solves:
+        sel["solves"] = list(solves)
+    if tags:
+        sel["tags"] = list(tags)
+    pr = {}
+    if problems:
+        pr["names"] = list(problems)
+    if problem_set:
+        pr["set"] = problem_set
+    for k, v in (("min_vars", min_vars), ("max_vars", max_vars), ("min_cons", min_cons),
+                 ("max_cons", max_cons)):
+        if v is not None:
+            pr[k] = int(v)
+    if pr:
+        sel["problems"] = pr
+    co = {}
+    if configs:
+        co["ids"] = list(configs)
+    if labels:
+        co["labels"] = list(labels)
+    if preset:
+        co["preset"] = list(preset)
+    if where:
+        co["where"] = dict(where)
+    if co:
+        sel["configs"] = co
+    if settings:
+        sel["settings"] = dict(settings)
+    return sel

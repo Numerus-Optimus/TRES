@@ -1,0 +1,800 @@
+#!/usr/bin/env python3
+"""The solve pool: independent solves, added at any time and reordered while runners work.
+
+A pool is a directory (see plans/run_queue.md, "The pool on disk"):
+
+  pool.json                    written once by `pool init`: format, name, seed, created
+  uno.d/<label>.json           UNO version label -> binary and build id (one file per label)
+  cpu.json                     the CPU model, fixed by the first runner (created exclusively)
+  requests.d/<stamp>-<host>-<pid>.json   one file per `pool add`, never changed
+  priority.d/NNNNNN.json       the order, one numbered file per version (tres.core.priority)
+  claims/<problem>.claim       who works on which problem (several nodes, tres.core.claims)
+  results.d/<node>.<job>.csv   one row per finished solve, one file per runner
+  logs.d/<node>.<job>.log.gz   every solve's full UNO output (gzip member per solve) + .idx
+  live.d/<node>.<job>/slot-NN.log   the output of the solve running in each core slot
+  status.d/<node>.<job>.json   what each runner is doing (rewritten every poll)
+  events.d/<node>.<job>.jsonl  each runner's state changes (started, idle, exited, ...)
+  log.d/<node>.<job>.jsonl     the priority versions each runner applied
+  reports/<name>/<stamp>/      rankings over selections of finished solves (tres.core.report)
+
+One writer per file: requests are written once, priority versions are created exclusively,
+and every runner writes only its own files. Stdlib only.
+"""
+from __future__ import annotations
+
+import csv
+import getpass
+import gzip
+import hashlib
+import io
+import json
+import os
+import random
+import re
+import socket
+import sys
+import tarfile
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .problem_sets import load_problem_set, problem_hash
+from .search_space import deferred_relation, match_preset, short_label
+from .solving import RESULT_FIELDS, config_errors
+from .uno_runner import DEFAULT_TIME_LIMIT, uno_build_id, uno_version
+from .utils import REPO_ROOT, project_path
+
+POOL_FORMAT = 1
+DIRS = ("uno.d", "requests.d", "priority.d", "priority.d/first", "claims", "results.d",
+        "logs.d", "live.d", "status.d", "events.d", "log.d", "reports", "drain.d")
+ID_COLUMNS = ["attempt", "solve", "round", "repeat", "problem", "problem_sha", "config_id",
+              "uno_build", "time_limit", "threads", "cpu_model", "core_kind", "node", "job",
+              "started", "finished", "tres_commit", "tres_dirty"]
+RESULT_COLUMNS = ID_COLUMNS + RESULT_FIELDS
+
+
+class PoolError(Exception):
+    """A pool operation refused, with a message for the user."""
+
+
+# --------------------------------------------------------------------------- #
+# Small helpers
+# --------------------------------------------------------------------------- #
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso(t: datetime | None = None) -> str:
+    return (t or utc_now()).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def round_stamp(t: datetime | None = None) -> str:
+    """A round's name: the request's date and time in UTC, e.g. 20261205_104207."""
+    return (t or utc_now()).strftime("%Y%m%d_%H%M%S")
+
+
+def node_name() -> str:
+    """This machine's short name (TRES_NODE_NAME overrides it, for tests)."""
+    return os.environ.get("TRES_NODE_NAME") or socket.gethostname().split(".")[0]
+
+
+def job_name() -> str:
+    """The PBS job id, else this process (pid<N>); safe as part of a file name."""
+    job = os.environ.get("PBS_JOBID") or f"pid{os.getpid()}"
+    return re.sub(r"[^A-Za-z0-9_.\[\]-]", "_", job.split(".")[0] if "[" not in job else job)
+
+
+def runner_key(node: str | None = None, job: str | None = None) -> str:
+    return f"{node or node_name()}.{job or job_name()}"
+
+
+def write_atomic(path: Path, text: str, mode: int | None = None) -> None:
+    """Write a whole file through a temporary file and a rename (readers never see half)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def create_exclusive(path: Path, text: str) -> bool:
+    """Publish a whole file only if nothing exists at `path` (False if it does).
+
+    Written to a temporary file first, then hard-linked into place: link() fails if the
+    target exists, so exactly one writer wins and readers never see a partial file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        try:
+            os.link(tmp, path)
+            return True
+        except FileExistsError:
+            return False
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def stable_rank(seed: int, *parts) -> int:
+    """A deterministic 64-bit rank from the pool's seed and some identifiers."""
+    h = hashlib.sha1(("\x1f".join([str(seed), *map(str, parts)])).encode()).digest()
+    return int.from_bytes(h[:8], "big")
+
+
+def config_id(options: dict) -> str:
+    """Stable 12-hex id of a config (sha1 of its canonical JSON), as run_batch's."""
+    return hashlib.sha1(json.dumps(options, sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+
+def config_label(options: dict, given: str | None = None) -> str:
+    if given:
+        return given
+    base = short_label(options) or (options.get("preset") if "preset" in options else None)
+    extra = {k: v for k, v in options.items()
+             if k != "preset" and not (short_label(options) and k in _ingredient_keys())}
+    if base and extra and not short_label(options):
+        return base + " " + " ".join(f"{k}={v}" for k, v in sorted(extra.items()))
+    if base and short_label(options):
+        return base + "".join(f" {k}={v}" for k, v in sorted(extra.items()))
+    return base or config_id(options)
+
+
+def _ingredient_keys():
+    from .search_space import ingredients
+    return set(ingredients())
+
+
+def cpu_model() -> str:
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name"):
+                return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return "unknown"
+
+
+def git_state() -> tuple[str, str]:
+    """(TRES commit, hash of uncommitted changes or '') of the checkout this code runs from."""
+    import subprocess
+    try:
+        git = ["git", "-C", str(REPO_ROOT)]
+        commit = subprocess.run(git + ["rev-parse", "HEAD"],
+                                capture_output=True, text=True, timeout=10).stdout.strip()
+        h = hashlib.sha1(subprocess.run(git + ["diff", "HEAD"], capture_output=True,
+                                        timeout=20).stdout)
+        untracked = subprocess.run(git + ["ls-files", "--others", "--exclude-standard", "--",
+                                          "tres", "agents"],
+                                   capture_output=True, text=True, timeout=20).stdout.split()
+        for f in sorted(untracked):          # new code not committed yet counts as a change
+            try:
+                h.update(f.encode() + (REPO_ROOT / f).read_bytes())
+            except OSError:
+                pass
+        dirty = h.hexdigest()[:12] if (untracked or h.digest() != hashlib.sha1(b"").digest()) else ""
+        return commit or "unknown", dirty
+    except (OSError, subprocess.SubprocessError):
+        return "unknown", ""
+
+
+# --------------------------------------------------------------------------- #
+# The pool
+# --------------------------------------------------------------------------- #
+class Pool:
+    """A pool directory. Cheap to create; every method reads the files it needs."""
+
+    def __init__(self, root):
+        self.root = Path(root).expanduser().resolve()
+
+    # ---- layout ----
+    def path(self, *parts) -> Path:
+        return self.root.joinpath(*parts)
+
+    @property
+    def exists(self) -> bool:
+        return self.path("pool.json").is_file()
+
+    def require(self) -> "Pool":
+        if not self.exists:
+            raise PoolError(f"{self.root} is not a pool (no pool.json); create it with `pool init`")
+        meta = self.meta()
+        if int(meta.get("format", 0)) != POOL_FORMAT:
+            raise PoolError(f"{self.root} has pool format {meta.get('format')}; this TRES reads "
+                            f"format {POOL_FORMAT}")
+        return self
+
+    def meta(self) -> dict:
+        return json.loads(self.path("pool.json").read_text())
+
+    @property
+    def seed(self) -> int:
+        return int(self.meta()["seed"])
+
+    # ---- creation ----
+    @classmethod
+    def init(cls, root, *, uno_bin=None, label=None, seed=None, name=None) -> "Pool":
+        pool = cls(root)
+        if pool.exists:
+            raise PoolError(f"{pool.root} is already a pool")
+        if pool.root.exists() and any(pool.root.iterdir()):
+            raise PoolError(f"{pool.root} exists and is not empty")
+        for d in DIRS:
+            pool.path(d).mkdir(parents=True, exist_ok=True)
+        meta = {"format": POOL_FORMAT, "name": name or pool.root.name,
+                "seed": int(seed if seed is not None else random.SystemRandom().randrange(2**31)),
+                "created": iso(), "by": getpass.getuser()}
+        write_atomic(pool.path("pool.json"), json.dumps(meta, indent=1) + "\n")
+        if uno_bin:
+            pool.add_uno(uno_bin, label)
+        return pool
+
+    # ---- UNO bindings ----
+    def uno_bindings(self) -> dict:
+        out = {}
+        for f in sorted(self.path("uno.d").glob("*.json")):
+            try:
+                out[f.stem] = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+        return out
+
+    def add_uno(self, uno_bin, label=None) -> dict:
+        binary = Path(uno_bin).expanduser().resolve()
+        if not (binary.is_file() and os.access(binary, os.X_OK)):
+            raise PoolError(f"not an executable: {binary}")
+        version = uno_version(str(binary))
+        if not version:
+            raise PoolError(f"{binary} did not report a UNO version")
+        label = label or version
+        if not re.fullmatch(r"[A-Za-z0-9_.@+-]+", label):
+            raise PoolError(f"bad UNO label {label!r}")
+        rec = {"label": label, "version": version, "bin": str(binary),
+               "build": uno_build_id(str(binary)), "added": iso()}
+        existing = self.uno_bindings().get(label)
+        if existing:
+            if existing["build"] == rec["build"]:
+                return existing
+            raise PoolError(f"UNO {label} is already linked to build {existing['build']} "
+                            f"({existing['bin']}); a rebuilt UNO needs another label "
+                            f"(its solves are new solves)")
+        if not create_exclusive(self.path("uno.d", f"{label}.json"), json.dumps(rec, indent=1) + "\n"):
+            return self.add_uno(uno_bin, label)
+        return rec
+
+    def uno(self, label) -> dict:
+        b = self.uno_bindings().get(label)
+        if not b:
+            raise PoolError(f"UNO {label!r} is not linked in this pool; `pool uno --add PATH`")
+        return b
+
+    # ---- CPU model ----
+    def cpu(self) -> dict | None:
+        try:
+            return json.loads(self.path("cpu.json").read_text())
+        except (OSError, ValueError):
+            return None
+
+    def claim_cpu(self, model: str, kind: str) -> dict:
+        """Fix the pool's CPU model (first runner), or return the one already fixed."""
+        rec = {"model": model, "core_kind": kind, "fixed_by": runner_key(), "time": iso()}
+        create_exclusive(self.path("cpu.json"), json.dumps(rec, indent=1) + "\n")
+        return self.cpu() or rec
+
+    # ---- requests ----
+    def request_files(self) -> list[Path]:
+        return sorted(self.path("requests.d").glob("*.json"))
+
+    def add_request(self, problems, configs, *, uno_label=None, time_limit=DEFAULT_TIME_LIMIT,
+                    threads=1, repeats=1, tags=(), again=False, include_deferred=False,
+                    fixed_options=None, by=None, check_only=False) -> dict:
+        """Write one request: problems x configs with one set of settings.
+
+        `problems` are .nl paths (or a problem-set JSON path), `configs` a list of
+        (label | None, options). Fixed options are merged into every config. Returns a summary
+        with the request id, counts and warnings."""
+        self.require()
+        bindings = self.uno_bindings()
+        if not bindings:
+            raise PoolError("no UNO linked in this pool; `pool uno --add PATH`")
+        uno_label = uno_label or (sorted(bindings)[0] if len(bindings) == 1 else None)
+        if uno_label is None:
+            raise PoolError(f"several UNO versions are linked ({', '.join(bindings)}); "
+                            f"choose one with --uno")
+        binding = self.uno(uno_label)
+        if isinstance(problems, (str, Path)):
+            problems = load_problem_set(problems)
+        fixed = dict(fixed_options or {})
+        entries, skipped = [], []
+        seen = set()
+        for label, opts in configs:
+            opts = {**opts, **fixed}
+            cid = config_id(opts)
+            if cid in seen:
+                continue
+            seen.add(cid)
+            rel = deferred_relation(opts)
+            if rel and not include_deferred:
+                skipped.append(config_label(opts, label))
+                continue
+            entries.append({"id": cid, "label": config_label(opts, label), "options": opts,
+                            "preset_match": match_preset(opts), "deferred": rel})
+        errors = config_errors(entries, {}, binding["version"])
+        if errors:
+            raise PoolError("invalid configuration(s):\n  " + "\n  ".join(errors))
+        if not entries:
+            raise PoolError("no configuration left to run (all deferred?)")
+        if int(threads) < 1 or int(repeats) < 1 or float(time_limit) <= 0:
+            raise PoolError("threads and repeats must be >= 1 and the time limit > 0")
+        probs = []
+        for p in problems:
+            p = Path(p)
+            if not p.is_file():
+                raise PoolError(f"problem file not found: {p}")
+            probs.append({"path": project_path(p), "name": p.stem, "sha1": problem_hash(p)})
+        warnings, rounds = self._changed_problem_warnings(probs)
+        now = utc_now()
+        rnd, n = round_stamp(now), 2
+        while rnd in rounds:                  # two requests in the same second: _2, _3, ...
+            rnd, n = f"{round_stamp(now)}_{n}", n + 1
+        req = {"format": POOL_FORMAT, "created": iso(now), "round": rnd,
+               "again": bool(again), "tags": sorted(set(tags)), "by": by or getpass.getuser(),
+               "problems": probs,
+               "configs": {e["id"]: {k: e[k] for k in ("label", "options", "preset_match")}
+                           for e in entries},
+               "settings": {"uno": uno_label, "time_limit": float(time_limit),
+                            "threads": int(threads)},
+               "repeats": int(repeats)}
+        before = self.work() if not check_only else None
+        rid = f"{now.strftime('%Y%m%dT%H%M%S%fZ')}-{node_name()}-{os.getpid()}"
+        req["id"] = rid
+        if check_only:
+            return {"id": None, "solves": len(probs) * len(entries) * int(repeats),
+                    "skipped_deferred": skipped, "warnings": warnings}
+        write_atomic(self.path("requests.d", f"{rid}.json"), json.dumps(req, indent=1) + "\n")
+        after = self.work()
+        return {"id": rid, "solves": len(probs) * len(entries) * int(repeats),
+                "new_attempts": len(after.attempts) - len(before.attempts),
+                "skipped_deferred": skipped, "warnings": warnings}
+
+    def _changed_problem_warnings(self, probs) -> tuple[list[str], set]:
+        """Warnings when a problem's file changed since earlier requests named it, and the
+        rounds already used."""
+        earlier: dict = {}
+        rounds = set()
+        for f in self.request_files():
+            try:
+                req = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            rounds.add(req.get("round"))
+            for p in req.get("problems", []):
+                earlier.setdefault(p["path"], set()).add(p["sha1"])
+        out = []
+        for p in probs:
+            old = earlier.get(p["path"], set()) - {p["sha1"]}
+            if old:
+                out.append(f"{p['name']} changed since its last solves: earlier results for "
+                           f"{p['path']} will not count for the current file")
+        return out, rounds
+
+    def work(self) -> "Work":
+        return Work(self)
+
+    # ---- results ----
+    def results_files(self) -> list[Path]:
+        return sorted(self.path("results.d").glob("*.csv"))
+
+    # ---- export / import of work ----
+    def export_work(self, out) -> dict:
+        """A bundle of this pool's requests, current order and seed (never results)."""
+        from .priority import Priority
+        self.require()
+        out = Path(out)
+        prio = Priority(self)
+        cur = prio.current()
+        with tarfile.open(out, "w:gz") as tar:
+            manifest = {"format": POOL_FORMAT, "seed": self.seed, "from": self.meta()["name"],
+                        "exported": iso(), "priority": cur}
+            data = json.dumps(manifest, indent=1).encode()
+            ti = tarfile.TarInfo("manifest.json")
+            ti.size = len(data)
+            tar.addfile(ti, io.BytesIO(data))
+            for f in self.request_files():
+                tar.add(f, arcname=f"requests.d/{f.name}")
+            for f in sorted(self.path("priority.d", "first").glob("*.csv")):
+                tar.add(f, arcname=f"first/{f.name}")
+        return {"bundle": str(out), "requests": len(self.request_files())}
+
+    def import_work(self, bundle) -> dict:
+        """Add a bundle's requests (checked against this machine's UNO and problem files) and
+        its order as a new priority version."""
+        from .priority import Priority
+        self.require()
+        report = {"requests": 0, "already": 0, "problems_missing": [], "problems_changed": []}
+        with tarfile.open(bundle, "r:gz") as tar:
+            names = tar.getnames()
+            manifest = json.loads(tar.extractfile("manifest.json").read())
+            if int(manifest.get("format", 0)) != POOL_FORMAT:
+                raise PoolError("the bundle has another pool format")
+            reqs = []
+            for n in names:
+                if n.startswith("requests.d/") and n.endswith(".json"):
+                    reqs.append((Path(n).name, json.loads(tar.extractfile(n).read())))
+            bindings = self.uno_bindings()
+            for _, req in reqs:
+                label = req["settings"]["uno"]
+                if label not in bindings:
+                    raise PoolError(f"the bundle needs UNO {label!r}; link it first "
+                                    f"(`pool uno --add PATH --label {label}`)")
+                errs = config_errors([{"label": c["label"], "options": c["options"]}
+                                      for c in req["configs"].values()], {},
+                                     bindings[label]["version"])
+                if errs:
+                    raise PoolError("invalid configuration(s) here:\n  " + "\n  ".join(errs))
+                for p in req["problems"]:
+                    f = REPO_ROOT / p["path"]
+                    if not f.is_file():
+                        report["problems_missing"].append(p["path"])
+                    elif problem_hash(f) != p["sha1"]:
+                        report["problems_changed"].append(p["path"])
+            if report["problems_missing"] or report["problems_changed"]:
+                report["problems_missing"] = sorted(set(report["problems_missing"]))
+                report["problems_changed"] = sorted(set(report["problems_changed"]))
+                raise PoolError("problem files missing or different here:\n  "
+                                + "\n  ".join([f"missing: {p}" for p in report["problems_missing"][:20]]
+                                              + [f"different: {p}" for p in report["problems_changed"][:20]]))
+            for fname, req in reqs:
+                target = self.path("requests.d", fname)
+                if target.exists():
+                    report["already"] += 1
+                    continue
+                write_atomic(target, json.dumps(req, indent=1) + "\n")
+                report["requests"] += 1
+            for n in names:
+                if n.startswith("first/") and n.endswith(".csv"):
+                    target = self.path("priority.d", "first", Path(n).name)
+                    if not target.exists():
+                        write_atomic(target, tar.extractfile(n).read().decode())
+        if manifest.get("priority"):
+            Priority(self).replace(manifest["priority"], via="import-work",
+                                   change=f"order imported from {manifest.get('from')}",
+                                   force=True)
+        return report
+
+    # ---- import of a run_batch run directory ----
+    def import_run(self, run_dir) -> dict:
+        """Bring an old `tres.core.run_batch` run directory into the pool: one request (tagged
+        with the run's name) and its solves as results."""
+        self.require()
+        run_dir = Path(run_dir)
+        meta = json.loads((run_dir / "run.json").read_text())
+        build = meta["uno"]["build"]
+        label = next((k for k, b in self.uno_bindings().items() if b["build"] == build), None)
+        if label is None:
+            raise PoolError(f"the run used UNO build {build}; link that binary in this pool first")
+        configs = [(c["label"], c["options"]) for c in meta["configs"] if not c.get("deferred")]
+        fixed = {k: v for k, v in meta.get("fixed_options", {}).items()}
+        problems = [REPO_ROOT / p for p in meta["problem_set"]["problems"]]
+        summary = self.add_request(problems, configs, uno_label=label,
+                                   time_limit=meta["time_limit"], threads=1, repeats=1,
+                                   tags=[run_dir.name], fixed_options=fixed,
+                                   by=f"pool import {run_dir}")
+        work = self.work()
+        by_key = {}
+        for a, (sid, rnd) in work.attempts.items():
+            s = work.solves[sid]
+            by_key[(work.problems[s["problem"]]["name"], s["config_orig"])] = (a, sid, rnd, s)
+        writer = ResultWriter(self, node="import", job=re.sub(r"[^A-Za-z0-9_.-]", "_", run_dir.name))
+        n = 0
+        with open(run_dir / "solves.csv", newline="") as fh:
+            for r in csv.DictReader(fh):
+                cid_new = config_id({**next(c["options"] for c in meta["configs"]
+                                          if c["id"] == r["config_id"]), **fixed})
+                hit = by_key.get((r["problem"], cid_new))
+                if not hit:
+                    continue
+                a, sid, rnd, s = hit
+                row = {k: r.get(k, "") for k in RESULT_FIELDS}
+                row.update(self._id_fields(work, a, node="import", job=writer.job,
+                                           started="", finished=meta.get("updated", ""),
+                                           cpu=("imported", "unknown"), commit=(meta.get("git", {}).get("commit") or "", "")))
+                writer.write(row)
+                n += 1
+        writer.close()
+        summary["imported_rows"] = n
+        return summary
+
+    def _id_fields(self, work, attempt, *, node, job, started, finished, cpu, commit) -> dict:
+        sid, rnd = work.attempts[attempt]
+        s = work.solves[sid]
+        st = work.settings[s["settings"]]
+        return {"attempt": attempt, "solve": sid, "round": rnd, "repeat": s["repeat"],
+                "problem": work.problems[s["problem"]]["name"], "problem_sha": s["problem"],
+                "config_id": s["config"], "uno_build": st["build"],
+                "time_limit": st["time_limit"], "threads": st["threads"],
+                "cpu_model": cpu[0], "core_kind": cpu[1], "node": node, "job": job,
+                "started": started, "finished": finished,
+                "tres_commit": commit[0], "tres_dirty": commit[1]}
+
+
+# --------------------------------------------------------------------------- #
+# The expanded view: requests -> solves -> attempts; results -> done
+# --------------------------------------------------------------------------- #
+class Work:
+    """Every solve requested in a pool, its rounds and attempts, and which are done.
+
+    A solve = problem (content hash) x config (options) x settings (UNO build, time limit,
+    threads) x repeat index. A round is the date-time stamp of the request that started it;
+    a normal request joins a solve's latest round, `--again` starts a new one. An attempt is a
+    (solve, round) pair; it is done when a results row names it."""
+
+    def __init__(self, pool: Pool, *, read_results: bool = True):
+        self.pool = pool
+        self.problems: dict = {}      # sha -> {"sha", "name", "paths": [..], "names": set()}
+        self.configs: dict = {}       # cid -> {"label", "options", "preset_match"}
+        self.settings: dict = {}      # key -> {"uno", "build", "time_limit", "threads"}
+        self.solves: dict = {}        # sid -> {...}
+        self.attempts: dict = {}      # "sid@round" -> (sid, round)
+        self.done: dict = {}          # attempt -> first row
+        self.duplicates: dict = {}    # attempt -> extra row count
+        self.request_ids: list = []
+        self.errors: list = []
+        self._offsets: dict = {}
+        self._headers: dict = {}
+        self._bindings = pool.uno_bindings()
+        self.load_requests()
+        if read_results:
+            self.read_results()
+
+    # ---- requests ----
+    def load_requests(self) -> int:
+        """Read request files not seen yet; return how many were new."""
+        new = 0
+        for f in self.pool.request_files():
+            if f.stem in self.request_ids:
+                continue
+            try:
+                req = json.loads(f.read_text())
+            except (OSError, ValueError) as exc:
+                self.errors.append(f"unreadable request {f.name}: {exc}")
+                continue
+            self.request_ids.append(f.stem)
+            self._expand(req)
+            new += 1
+        return new
+
+    def _expand(self, req: dict) -> None:
+        st = req["settings"]
+        binding = self._bindings.get(st["uno"])
+        if binding is None:
+            self._bindings = self.pool.uno_bindings()
+            binding = self._bindings.get(st["uno"])
+        build = binding["build"] if binding else f"unlinked:{st['uno']}"
+        skey = f"{build}|{float(st['time_limit']):g}|{int(st['threads'])}"
+        self.settings.setdefault(skey, {"uno": st["uno"], "build": build,
+                                        "time_limit": float(st["time_limit"]),
+                                        "threads": int(st["threads"])})
+        for cid, c in req["configs"].items():
+            self.configs.setdefault(cid, c)
+        tags = set(req.get("tags", []))
+        for p in req["problems"]:
+            rec = self.problems.setdefault(p["sha1"], {"sha": p["sha1"], "name": p["name"],
+                                                       "paths": [], "names": set()})
+            if p["path"] not in rec["paths"]:
+                rec["paths"].append(p["path"])
+            rec["names"].add(p["name"])
+            for cid, c in req["configs"].items():
+                canon = json.dumps(c["options"], sort_keys=True, default=str)
+                for r in range(int(req.get("repeats", 1))):
+                    sid = hashlib.sha1(json.dumps(
+                        {"p": p["sha1"], "o": canon, "s": skey, "r": r}, sort_keys=True
+                    ).encode()).hexdigest()[:16]
+                    s = self.solves.get(sid)
+                    if s is None:
+                        s = self.solves[sid] = {"id": sid, "problem": p["sha1"], "config": cid,
+                                                "config_orig": cid, "settings": skey,
+                                                "repeat": r, "tags": set(), "rounds": [],
+                                                "requests": []}
+                        s["rounds"].append(req["round"])
+                        self.attempts[f"{sid}@{req['round']}"] = (sid, req["round"])
+                    elif req.get("again") and req["round"] not in s["rounds"]:
+                        s["rounds"].append(req["round"])
+                        self.attempts[f"{sid}@{req['round']}"] = (sid, req["round"])
+                    s["tags"] |= tags
+                    s["requests"].append(req["id"])
+
+    # ---- results ----
+    def read_results(self) -> list[dict]:
+        """Read rows added to any results file since the last call; return them."""
+        new_rows = []
+        for f in self.pool.results_files():
+            off = self._offsets.get(f, 0)
+            try:
+                size = f.stat().st_size
+                if size <= off:
+                    continue
+                with open(f, "rb") as fh:
+                    fh.seek(off)
+                    chunk = fh.read(size - off)
+            except OSError:
+                continue
+            end = chunk.rfind(b"\n")
+            if end < 0:
+                continue
+            text = chunk[:end + 1].decode("utf-8", "replace")
+            self._offsets[f] = off + end + 1
+            rows = list(csv.reader(io.StringIO(text)))
+            if f not in self._headers:
+                if not rows:
+                    continue
+                self._headers[f] = rows[0]
+                rows = rows[1:]
+            header = self._headers[f]
+            for vals in rows:
+                if len(vals) != len(header):
+                    continue
+                row = dict(zip(header, vals))
+                a = row.get("attempt")
+                if not a:
+                    continue
+                if a in self.done:
+                    self.duplicates[a] = self.duplicates.get(a, 0) + 1
+                else:
+                    self.done[a] = row
+                new_rows.append(row)
+        return new_rows
+
+    def pending(self) -> list[str]:
+        return [a for a in self.attempts if a not in self.done]
+
+
+# --------------------------------------------------------------------------- #
+# Writers a runner owns
+# --------------------------------------------------------------------------- #
+class ResultWriter:
+    """Appends rows to results.d/<node>.<job>.csv, flushing each one."""
+
+    def __init__(self, pool: Pool, node=None, job=None):
+        self.node, self.job = node or node_name(), job or job_name()
+        self.path = pool.path("results.d", f"{self.node}.{self.job}.csv")
+        new = not self.path.exists()
+        self.fh = open(self.path, "a", newline="")
+        self.writer = csv.DictWriter(self.fh, fieldnames=RESULT_COLUMNS, extrasaction="ignore")
+        if new:
+            self.writer.writeheader()
+            self.fh.flush()
+
+    def write(self, row: dict) -> None:
+        from .solving import fmt
+        self.writer.writerow({k: fmt(row.get(k)) for k in RESULT_COLUMNS})
+        self.fh.flush()
+
+    def close(self) -> None:
+        self.fh.close()
+
+
+class LogArchive:
+    """Every solve's full output: one gzip member per solve in logs.d/<runner>.log.gz, and an
+    index line (attempt, offset, length, status) in logs.d/<runner>.idx."""
+
+    def __init__(self, pool: Pool, node=None, job=None):
+        key = runner_key(node, job)
+        self.gz = pool.path("logs.d", f"{key}.log.gz")
+        self.idx = pool.path("logs.d", f"{key}.idx")
+
+    def append(self, attempt: str, text: str, status: str = "finished") -> None:
+        data = gzip.compress(text.encode("utf-8", "replace"))
+        with open(self.gz, "ab") as fh:
+            off = fh.seek(0, os.SEEK_END)
+            fh.write(data)
+            fh.flush()
+        with open(self.idx, "a") as fh:
+            fh.write(f"{attempt}\t{off}\t{len(data)}\t{status}\n")
+            fh.flush()
+
+    @staticmethod
+    def find(pool: Pool, attempt_prefix: str) -> list[tuple[str, str, str]]:
+        """(attempt, status, text) of every archived output whose attempt starts with the prefix."""
+        out = []
+        for idx in sorted(pool.path("logs.d").glob("*.idx")):
+            gz = idx.with_suffix(".log.gz")
+            for line in idx.read_text().splitlines():
+                parts = line.split("\t")
+                if len(parts) != 4 or not parts[0].startswith(attempt_prefix):
+                    continue
+                with open(gz, "rb") as fh:
+                    fh.seek(int(parts[1]))
+                    out.append((parts[0], parts[3],
+                                gzip.decompress(fh.read(int(parts[2]))).decode("utf-8", "replace")))
+        return out
+
+
+class LiveSlot:
+    """live.d/<runner>/slot-NN.log: the output of the solve running in one core slot."""
+
+    def __init__(self, pool: Pool, slot: int, node=None, job=None, flush_every: float = 1.0):
+        self.path = pool.path("live.d", runner_key(node, job), f"slot-{slot:03d}.log")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.flush_every = flush_every
+        self.fh = None
+        self._last = 0.0
+
+    def start(self, header: str) -> None:
+        if self.fh:
+            self.fh.close()
+        self.fh = open(self.path, "w")
+        self.fh.write(header.rstrip("\n") + "\n")
+        self.fh.flush()
+        self._last = time.monotonic()
+
+    def write(self, line: str) -> None:
+        if not self.fh:
+            return
+        self.fh.write(line)
+        now = time.monotonic()
+        if now - self._last >= self.flush_every:
+            self.fh.flush()
+            self._last = now
+
+    def finish(self, status: str) -> None:
+        if self.fh:
+            self.fh.write(f"# --- {status} {iso()}\n")
+            self.fh.close()
+            self.fh = None
+
+
+def append_event(pool: Pool, event: str, node=None, job=None, **detail) -> None:
+    path = pool.path("events.d", f"{runner_key(node, job)}.jsonl")
+    rec = {"time": iso(), "node": node or node_name(), "job": job or job_name(),
+           "event": event, **detail}
+    with open(path, "a") as fh:
+        fh.write(json.dumps(rec) + "\n")
+
+
+def read_events(pool: Pool, since: str | None = None) -> list[dict]:
+    out = []
+    for f in sorted(pool.path("events.d").glob("*.jsonl")):
+        for line in f.read_text().splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if since is None or rec.get("time", "") > since:
+                out.append(rec)
+    return sorted(out, key=lambda r: r.get("time", ""))
+
+
+def read_statuses(pool: Pool) -> list[dict]:
+    out = []
+    for f in sorted(pool.path("status.d").glob("*.json")):
+        try:
+            st = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        try:
+            age = time.time() - f.stat().st_mtime
+        except OSError:
+            age = None
+        st["age_s"] = age
+        out.append(st)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# CLI: python -m tres.core.pool <command>
+# --------------------------------------------------------------------------- #
+def main(argv=None) -> int:
+    from .pool_cli import main as cli_main
+    return cli_main(argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

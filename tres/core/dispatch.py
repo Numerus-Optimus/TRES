@@ -1,0 +1,490 @@
+"""The pool runner: keeps the cores busy with the best-ranked pending solves.
+
+  python -m tres.core.pool run POOL [--cores N] [--poll 5] [--shared] ...
+
+Only the solves that are running have been handed out; everything else waits in a ranked list
+that is rebuilt whenever new requests, results or a new version of the order appear (checked
+every --poll seconds, or at once on SIGUSR1). A running solve is never interrupted by a change
+of order. See plans/run_queue.md ("Running").
+
+Signals: SIGUSR1 rereads everything now; SIGTERM (a PBS walltime, qdel) kills the running solves,
+archives their partial output, releases claims and exits (their attempts stay pending); Ctrl-C
+stops starting solves, waits for the running ones and exits.
+
+Every module this runner uses is imported here, at start-up, so editing or pushing the code
+while it runs cannot change it half-way. Stdlib only.
+"""
+from __future__ import annotations
+
+import collections
+import json
+import os
+import signal
+import sys
+import threading
+import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from pathlib import Path
+
+from . import claims as claims_mod
+from .pool import (LiveSlot, LogArchive, Pool, PoolError, ResultWriter, append_event, cpu_model,
+                   git_state, iso, job_name, node_name, runner_key, write_atomic)
+from .priority import Priority, Ranking
+from .problem_sets import problem_hash
+from .solving import result_fields, split_preset
+from .uno_runner import kill_running, run_uno, uno_build_id
+from .utils import REPO_ROOT
+
+PER_SOLVE_ENV = {"OPENBLAS_NUM_THREADS": "1", "OMP_CANCELLATION": "TRUE"}
+
+
+# --------------------------------------------------------------------------- #
+# Cores and pinning
+# --------------------------------------------------------------------------- #
+def _cpu_list(text: str) -> list[int]:
+    out = []
+    for part in text.strip().split(","):
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-")
+            out += list(range(int(a), int(b) + 1))
+        else:
+            out.append(int(part))
+    return out
+
+
+def core_layout() -> tuple[list[list[int]], str]:
+    """Physical cores this process may use, each as its logical CPUs, and the kind of CPU:
+    'hybrid' (performance cores only are returned) or 'uniform'."""
+    allowed = set(os.sched_getaffinity(0))
+    sysfs = Path("/sys/devices/system/cpu")
+    groups: dict = {}
+    for cpu in sorted(allowed):
+        sib = None
+        for name in ("core_cpus_list", "thread_siblings_list"):
+            try:
+                sib = (sysfs / f"cpu{cpu}" / "topology" / name).read_text().strip()
+                break
+            except OSError:
+                continue
+        groups.setdefault(sib or str(cpu), []).append(cpu)
+    cores = [sorted(c) for c in groups.values()]
+    try:
+        perf = set(_cpu_list(Path("/sys/devices/cpu_core/cpus").read_text()))
+    except OSError:
+        perf = set()
+    if perf:
+        cores = [c for c in cores if c[0] in perf] or cores
+        return sorted(cores), "hybrid"
+    return sorted(cores), "uniform"
+
+
+def default_cores(layout=None) -> int:
+    cores, kind = layout or core_layout()
+    return len(cores) if kind == "hybrid" else max(1, len(cores) - 1)
+
+
+# --------------------------------------------------------------------------- #
+# The runner
+# --------------------------------------------------------------------------- #
+class Runner:
+    def __init__(self, pool: Pool, *, cores: int | None = None, poll: float = 5.0,
+                 idle_exit: float = 0.0, pause_limit: float = 900.0,
+                 max_solves: int | None = None, pin: bool = True, shared: bool = False,
+                 claim_opts: dict | None = None, verbose: bool = True):
+        self.pool = pool.require()
+        self.layout = core_layout()
+        self.cores = int(cores) if cores else default_cores(self.layout)
+        self.poll, self.idle_exit, self.pause_limit = float(poll), float(idle_exit), float(pause_limit)
+        self.max_solves, self.pin, self.verbose = max_solves, pin, verbose
+        self.node, self.job = node_name(), job_name()
+        self.key = runner_key(self.node, self.job)
+        self.claims = (claims_mod.FileClaims(pool, self.node, self.job, **(claim_opts or {}))
+                       if shared else claims_mod.NullClaims())
+        self.prio = Priority(pool)
+        self.reload = threading.Event()
+        self.terminating = False
+        self.interrupted = False
+        self.started = 0
+        self.done_times: collections.deque = collections.deque(maxlen=10000)
+        self.running: dict = {}          # future -> info
+        self.free_slots = list(range(self.cores))
+        self.slots = {i: LiveSlot(pool, i, self.node, self.job) for i in range(self.cores)}
+        self.blocked: dict = {}          # problem sha or settings key -> reason
+        self.paths: dict = {}            # problem sha -> Path on this machine
+        self.version: dict = {}
+        self.ranking = None
+        self.order: list = []
+        self.by_problem: dict = {}
+        self.errors: list = []
+        self.last_state = None
+        self.exit_reason = None
+
+    # ---- output ----
+    def say(self, msg: str) -> None:
+        if self.verbose:
+            print(f"[{iso()}] {msg}", flush=True)
+
+    def event(self, name: str, **detail) -> None:
+        append_event(self.pool, name, self.node, self.job, **detail)
+        self.say(f"{name} {json.dumps(detail) if detail else ''}".rstrip())
+
+    # ---- checks at start ----
+    def check_machine(self) -> None:
+        model, kind = cpu_model(), self.layout[1]
+        fixed = self.pool.cpu()
+        if fixed is None:
+            fixed = self.pool.claim_cpu(model, kind)
+        if fixed["model"] != model:
+            raise PoolError(f"this pool runs on {fixed['model']!r}; this machine is {model!r} "
+                            f"(one CPU model per pool)")
+        self.cpu = (model, "performance" if kind == "hybrid" else "uniform")
+        self.binaries = {}
+        for label, b in self.pool.uno_bindings().items():
+            try:
+                ok = uno_build_id(b["bin"]) == b["build"]
+            except OSError:
+                ok = False
+            self.binaries[label] = b["bin"] if ok else None
+
+    # ---- state ----
+    def refresh(self, force: bool = False) -> bool:
+        """Read new requests, results and order; rebuild the ranking if anything changed."""
+        changed = self.work.load_requests() > 0
+        changed |= bool(self.work.read_results())
+        errs: list = []
+        version = self.prio.current(errs)
+        if errs != self.errors:
+            self.errors = errs
+            if errs:
+                self.event("priority-error", errors=errs[:3])
+        if version.get("version") != self.version.get("version"):
+            self.version = version
+            changed = True
+            with open(self.pool.path("log.d", f"{self.key}.jsonl"), "a") as fh:
+                fh.write(json.dumps({"time": iso(), "version": version.get("version"),
+                                     "change": (version.get("by") or {}).get("change")}) + "\n")
+        if changed or force or self.ranking is None:
+            first = self.prio.read_first(self.version.get("first"))
+            self.ranking = Ranking(self.work, self.version, self.pool.seed, first)
+            running = {i["attempt"] for i in self.running.values()}
+            self.order = [a for a in self.ranking.order(self.work.pending()) if a not in running]
+            self.by_problem = collections.defaultdict(set)
+            for a in self.order:
+                self.by_problem[self.work.solves[self.work.attempts[a][0]]["problem"]].add(a)
+        return changed
+
+    def pending_here(self, sha: str) -> bool:
+        """Whether problem `sha` still has a pending, unparked attempt not yet started."""
+        for a in self.by_problem.get(sha, ()):
+            if a not in self.work.done and not self.ranking.parked(self.work.attempts[a][0]):
+                return True
+        return False
+
+    def problem_path(self, sha: str):
+        if sha not in self.paths:
+            self.paths[sha] = None
+            for rel in self.work.problems[sha]["paths"]:
+                p = REPO_ROOT / rel
+                try:
+                    if p.is_file() and problem_hash(p) == sha:
+                        self.paths[sha] = p
+                        break
+                except OSError:
+                    continue
+            if self.paths[sha] is None:
+                self.blocked[sha] = (f"no file here matches problem {self.work.problems[sha]['name']} "
+                                     f"({', '.join(self.work.problems[sha]['paths'][:2])})")
+        return self.paths[sha]
+
+    def runnable(self, attempt: str) -> bool:
+        sid, _ = self.work.attempts[attempt]
+        s = self.work.solves[sid]
+        st = self.work.settings[s["settings"]]
+        if not self.binaries.get(st["uno"]):
+            self.blocked[st["uno"]] = (f"UNO {st['uno']} is not linked here or its binary "
+                                       f"changed (build {st['build']})")
+            return False
+        if self.ranking.parked(sid):
+            return False
+        return self.problem_path(s["problem"]) is not None
+
+    # ---- starting a solve ----
+    def start(self, attempt: str) -> bool:
+        sid = self.work.attempts[attempt][0]
+        s = self.work.solves[sid]
+        st = self.work.settings[s["settings"]]
+        need = max(1, int(st["threads"]))
+        if len(self.free_slots) < need:
+            return False
+        slots = [self.free_slots.pop(0) for _ in range(need)]
+        cpus = set()
+        for i in slots:
+            if i < len(self.layout[0]):
+                cpus.add(self.layout[0][i][0])
+        cfg = self.work.configs[s["config"]]
+        preset, opts = split_preset(cfg["options"])
+        live = self.slots[slots[0]]
+        prob = self.work.problems[s["problem"]]
+        live.start(f"# attempt {attempt} problem {prob['name']} config {cfg['label']} "
+                   f"threads {need} node {self.node} job {self.job} started {iso()}")
+        lines: list = []
+
+        def on_line(line):
+            lines.append(line)
+            live.write(line)
+
+        def on_start(pid):
+            if self.pin and cpus:
+                os.sched_setaffinity(pid, cpus)
+
+        env = {**PER_SOLVE_ENV, "OMP_NUM_THREADS": str(need)}
+        path = self.problem_path(s["problem"])
+        binary = self.binaries[st["uno"]]
+        info = {"attempt": attempt, "slots": slots, "started": iso(), "t0": time.time(),
+                "lines": lines, "problem": prob["name"], "sha": s["problem"],
+                "config": cfg["label"], "tier": self.ranking.tier_name(attempt)}
+
+        def job():
+            return run_uno(path, options=opts, preset=preset, uno_bin=binary,
+                           time_limit=st["time_limit"], env=env, on_line=on_line,
+                           on_start=on_start, capture_stdout=True)
+
+        fut = self.executor.submit(job)
+        self.running[fut] = info
+        self.started += 1
+        self.claims.note_start(s["problem"])
+        return True
+
+    def fill(self) -> None:
+        """Start the best-ranked runnable attempts on the free cores. A second pass, only when
+        the first started nothing, may take over problems other runners hold but neglect."""
+        started = self._fill(idle_ok=False)
+        if not started and self.free_slots and not self.running:
+            self._fill(idle_ok=True)
+
+    def _fill(self, idle_ok: bool) -> int:
+        n = 0
+        i = 0
+        while self.free_slots and i < len(self.order):
+            if self.max_solves is not None and self.started >= self.max_solves:
+                break
+            a = self.order[i]
+            if a in self.work.done or not self.runnable(a):
+                i += 1
+                continue
+            sha = self.work.solves[self.work.attempts[a][0]]["problem"]
+            if not self.claims.can_run(sha, self, idle_ok=idle_ok):
+                i += 1
+                continue
+            if not self.start(a):
+                break                      # strict order: wait for enough free cores
+            self.order.pop(i)
+            self.by_problem.get(sha, set()).discard(a)
+            n += 1
+        return n
+
+    # ---- results ----
+    def finish(self, fut) -> None:
+        info = self.running.pop(fut)
+        for i in info["slots"]:
+            self.free_slots.append(i)
+        self.free_slots.sort()
+        live = self.slots[info["slots"][0]]
+        attempt = info["attempt"]
+        try:
+            res = fut.result()
+        except Exception as exc:          # an internal error: record nothing, keep pending
+            live.finish(f"error {exc}")
+            self.event("solve-error", attempt=attempt, error=str(exc)[:200])
+            return
+        text = "$ " + " ".join(res.cmd or []) + "\n\n" + (res.stdout or "".join(info["lines"]))
+        if self.terminating:
+            self.archive.append(attempt, text, "interrupted")
+            live.finish("interrupted")
+            return
+        row = result_fields(res)
+        row.update(self.pool._id_fields(self.work, attempt, node=self.node, job=self.job,
+                                        started=info["started"], finished=iso(), cpu=self.cpu,
+                                        commit=self.commit))
+        self.writer.write(row)
+        self.archive.append(attempt, text, "finished")
+        live.finish(row["category"])
+        self.work.done[attempt] = row
+        self.done_times.append(time.time())
+        self.claims.after_solve(info["sha"], self)
+
+    # ---- status ----
+    def counts(self) -> dict:
+        pending = self.work.pending()
+        running = {i["attempt"] for i in self.running.values()}
+        parked = by_tier = 0
+        tiers: dict = {}
+        for a in pending:
+            if a in running:
+                continue
+            sid = self.work.attempts[a][0]
+            if self.ranking.parked(sid):
+                parked += 1
+                continue
+            name = self.ranking.tier_name(a)
+            tiers[name] = tiers.get(name, 0) + 1
+            by_tier += 1
+        return {"attempts": len(self.work.attempts), "done": len(self.work.done),
+                "running": len(running), "pending": by_tier, "parked": parked,
+                "pending_by_tier": tiers, "duplicates": sum(self.work.duplicates.values())}
+
+    def write_status(self, state: str) -> None:
+        now = time.time()
+        recent = [t for t in self.done_times if now - t <= 600]
+        rate = len(recent) / (min(600.0, now - self.t_start) / 60.0) if recent and now > self.t_start else 0.0
+        counts = self.counts()
+        eta = (counts["pending"] / rate * 60.0) if rate > 0 else None
+        st = {"runner": self.key, "node": self.node, "job": self.job, "pid": os.getpid(),
+              "started": self.started_iso, "time": iso(), "state": state, "cores": self.cores,
+              "cpu": {"model": self.cpu[0], "core_kind": self.cpu[1]},
+              "tres_commit": self.commit[0], "tres_dirty": self.commit[1],
+              "running": [{k: i[k] for k in ("attempt", "problem", "config", "tier", "started", "slots")}
+                          for i in self.running.values()],
+              "counts": counts, "rate_per_min": round(rate, 2),
+              "eta_s": round(eta) if eta is not None else None,
+              "priority": {"version": self.version.get("version"), "errors": self.errors},
+              "blocked": dict(list(self.blocked.items())[:20]),
+              "claims": self.claims.status()}
+        write_atomic(self.pool.path("status.d", f"{self.key}.json"), json.dumps(st, indent=1) + "\n")
+        if state != self.last_state:
+            self.last_state = state
+
+    # ---- signals ----
+    def _on_usr1(self, *_):
+        self.reload.set()
+
+    def _on_term(self, *_):
+        self.terminating = True
+        self.reload.set()
+
+    def _on_int(self, *_):
+        self.interrupted = True
+        self.reload.set()
+
+    # ---- main loop ----
+    def run(self) -> int:
+        self.check_machine()
+        self.commit = git_state()
+        self.t_start = time.time()
+        self.started_iso = iso()
+        self.work = self.pool.work()
+        self.writer = ResultWriter(self.pool, self.node, self.job)
+        self.archive = LogArchive(self.pool, self.node, self.job)
+        signal.signal(signal.SIGUSR1, self._on_usr1)
+        signal.signal(signal.SIGTERM, self._on_term)
+        signal.signal(signal.SIGINT, self._on_int)
+        self.executor = ThreadPoolExecutor(max_workers=self.cores)
+        self.event("started", cores=self.cores, pid=os.getpid(), cpu=self.cpu[0],
+                   shared=not isinstance(self.claims, claims_mod.NullClaims),
+                   tres_commit=self.commit[0][:12])
+        idle_since = None
+        last_refresh = 0.0
+        code = 0
+        try:
+            while True:
+                now = time.time()
+                if self.reload.is_set() or now - last_refresh >= self.poll:
+                    self.reload.clear()
+                    self.refresh()
+                    last_refresh = now
+                if self.terminating:
+                    self.exit_reason = "sigterm"
+                    break
+                self.claims.tick(self)
+                v = self.version
+                stopping = bool(v.get("stop")) or self.interrupted or self.claims.draining(self)
+                paused = bool(v.get("pause"))
+                max_reached = self.max_solves is not None and self.started >= self.max_solves
+                if not (stopping or paused or max_reached):
+                    self.fill()
+                if not self.running:
+                    if stopping:
+                        self.exit_reason = ("stop" if v.get("stop") else
+                                            "interrupted" if self.interrupted else "drain")
+                        break
+                    if max_reached:
+                        self.exit_reason = "max-solves"
+                        break
+                    if paused:
+                        since = v.get("pause_since") or self.started_iso
+                        if idle_since is None:
+                            idle_since = now
+                            self.event("paused", since=since)
+                        if now - idle_since >= self.pause_limit:
+                            self.exit_reason = "paused too long"
+                            break
+                    else:
+                        # nothing running and nothing started: check again with a fresh read
+                        self.refresh(force=True)
+                        self.fill()
+                        if not self.running:
+                            reason = self.idle_reason()
+                            if idle_since is None:
+                                idle_since = now
+                                self.event("idle", reason=reason)
+                            if now - idle_since >= self.idle_exit:
+                                self.exit_reason = f"nothing runnable: {reason}"
+                                break
+                        else:
+                            idle_since = None
+                else:
+                    if idle_since is not None:
+                        self.event("busy")
+                    idle_since = None
+                self.write_status("paused" if paused else "stopping" if stopping else
+                                  "idle" if not self.running else "running")
+                if self.running:
+                    done, _ = wait(list(self.running), timeout=min(self.poll, 1.0),
+                                   return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        self.finish(fut)
+                else:
+                    self.reload.wait(timeout=min(self.poll, 1.0))
+        except PoolError as exc:
+            self.event("error", error=str(exc))
+            code = 2
+            self.exit_reason = "error"
+        finally:
+            if self.terminating:
+                kill_running()
+            for fut in list(self.running):
+                try:
+                    fut.result(timeout=30)
+                except Exception:
+                    pass
+                self.finish(fut)
+            self.executor.shutdown(wait=True)
+            self.claims.release_all(self)
+            self.writer.close()
+            try:
+                self.write_status("exited")
+            except Exception:
+                pass
+            self.event("exited", reason=self.exit_reason, solves_started=self.started)
+        return code
+
+    def idle_reason(self) -> str:
+        pending = self.work.pending()
+        if not pending:
+            return "all done"
+        if self.blocked:
+            return "blocked: " + "; ".join(list(self.blocked.values())[:3])
+        parked = sum(1 for a in pending if self.ranking.parked(self.work.attempts[a][0]))
+        if parked == len(pending):
+            return f"only parked solves left ({parked})"
+        return self.claims.idle_reason(self) or "nothing this runner can start"
+
+
+def run_pool(pool_dir, **kw) -> int:
+    return Runner(Pool(pool_dir), **kw).run()
+
+
+if __name__ == "__main__":
+    sys.exit(run_pool(sys.argv[1]))
