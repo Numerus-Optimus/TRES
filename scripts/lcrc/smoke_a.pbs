@@ -15,4 +15,6 @@ cd "${TRES_CHECKOUT:-$HOME/TRES}"
 module load miniforge3/25.3.0
 bash scripts/lcrc/check_uno.sh "$HOME/opt/uno/2.9.3-3b35ade3-improv/bin/uno_ampl" problems/HS_model \
   --ref scripts/lcrc/uno_reference
+# What XALT adds per solve (the user's choice: measure first, then decide), ~1 minute
+python3 scripts/lcrc/xalt_timing.py "$HOME/opt/uno/2.9.3-3b35ade3-improv/bin/uno_ampl" problems/HS_model 5
 exec python3 -m tres.core.pool run "$POOL" --cores "${TRES_CORES:-127}" ${TRES_RUN_ARGS:-}
