@@ -93,6 +93,30 @@ header.app-bar {
 }
 .card:hover, .card:focus-visible { border-color: var(--ink-2); }
 .card span { color: var(--ink-2); }
+/* Mission Control (js/mission_control.js) */
+.home-inner.wide { max-width: 1280px; }
+.mc h3 { margin: 18px 0 6px; font-size: 14px; }
+.mc table { border-collapse: collapse; width: 100%; font-size: 12px; }
+.mc th, .mc td { text-align: left; padding: 3px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.mc th { color: var(--ink-2); font-weight: 600; }
+.mc tr.clickable { cursor: pointer; }
+.mc tr.clickable:hover { background: var(--surface-1); }
+.mc-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+.mc-head button, .mc-form button { border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px;
+  background: var(--surface-1); color: var(--ink-1); cursor: pointer; }
+.mc-banner { border: 1px solid var(--border); border-left: 4px solid #d9822b; border-radius: 6px;
+  padding: 8px 12px; margin: 8px 0; background: var(--surface-1); }
+.mc-banner ul { margin: 4px 0 6px 18px; padding: 0; }
+.mc-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+.mc-form input, .mc-form select, .mc-form textarea { border: 1px solid var(--border); border-radius: 6px;
+  padding: 3px 6px; background: var(--page); color: var(--ink-1); font: inherit; font-size: 12px; }
+.mc-form textarea { width: 100%; min-height: 40px; }
+.mc pre { max-height: 360px; overflow: auto; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 6px; padding: 8px; font-size: 11px; white-space: pre-wrap; }
+.mc-livehead { display: flex; justify-content: space-between; align-items: center; }
+.mc .bad { color: #c0392b; }
+.mc .linkish { background: none; border: 0; padding: 0; color: var(--ink-1); text-decoration: underline; cursor: pointer; }
+.mc ol, .mc ul#mc-reports { font-size: 12px; margin: 4px 0 4px 18px; padding: 0; }
 /* the graph tab: its own bar, then the graph and the side panel */
 .graph-tab { display: flex; flex-direction: column; }
 .graph-tab[hidden] { display: none; }
@@ -371,9 +395,47 @@ aside.side {
   </header>
   <div class="tab-views">
     <section class="tab-view home" data-tab-view="home" aria-label="Mission Control">
-      <div class="home-inner">
+      <div class="home-inner wide">
         <h2>Mission Control</h2>
-        <p class="muted">The home of TRES: benchmark runs, rankings and agents will appear here.</p>
+        <div id="mc" class="mc">
+          <p id="mc-nopool" class="muted" hidden>No pool here: start the helper with
+            <code>python -m tres.ui.serve --pool DIR</code> to watch and steer a pool of solves.</p>
+          <div id="mc-banner" class="mc-banner" hidden></div>
+          <div id="mc-pool" hidden>
+            <div class="mc-head"><span id="mc-summary"></span>
+              <button type="button" id="mc-refresh">Refresh</button>
+              <button type="button" id="mc-alerts">Desktop alerts</button>
+              <span id="mc-note" class="muted"></span></div>
+            <h3>Runners</h3><table id="mc-runners"></table>
+            <h3>Running solves <span class="muted">(click one to watch its output)</span></h3>
+            <table id="mc-running"></table>
+            <div id="mc-livebox" hidden>
+              <div class="mc-livehead"><strong id="mc-livetitle"></strong>
+                <button type="button" id="mc-liveclose">Close</button></div>
+              <pre id="mc-live"></pre></div>
+            <h3>Order</h3><div id="mc-order"></div>
+            <div class="mc-form">
+              <input id="mc-tags" placeholder="tags" size="14"><input id="mc-names" placeholder="problems" size="14">
+              <select id="mc-sel-set"></select>
+              <input id="mc-labels" placeholder="config labels" size="16"><input id="mc-where" placeholder="option=value" size="18">
+              <button type="button" data-mc-op="first">First</button><button type="button" data-mc-op="park">Park</button>
+              <button type="button" data-mc-op="unpark">Unpark</button><button type="button" data-mc-op="pause">Pause</button>
+              <button type="button" data-mc-op="unpause">Unpause</button><button type="button" data-mc-op="stop">Stop</button>
+              <button type="button" data-mc-op="clear">Clear order</button></div>
+            <h3>Next up</h3><table id="mc-next"></table>
+            <h3>Add work</h3>
+            <div class="mc-form">
+              <select id="mc-add-set"></select><input id="mc-add-tag" placeholder="tag" size="12">
+              <label>time limit <input id="mc-add-tl" type="number" value="20" min="1" style="width:60px"></label>
+              <label>threads <input id="mc-add-threads" type="number" value="1" min="1" style="width:46px"></label>
+              <label>repeats <input id="mc-add-repeats" type="number" value="1" min="1" style="width:46px"></label>
+              <label><input id="mc-add-again" type="checkbox"> again</label>
+              <textarea id="mc-add-configs" placeholder='all, or a JSON list of configs, e.g. [{"preset":"ipopt"},{"preset":"filtersqp"}]'></textarea>
+              <button type="button" id="mc-add">Add</button></div>
+            <h3>Reports</h3><ul id="mc-reports"></ul><pre id="mc-report" hidden></pre>
+            <h3>History of the order</h3><ol id="mc-history"></ol>
+          </div>
+        </div>
         <div class="cards">
           <button type="button" class="card" data-goto="graph">
             <strong>UNO option dependencies</strong>
@@ -499,6 +561,7 @@ aside.side {
 <script src="../../agents/graph_agent/tools.js"></script>
 <script src="js/chat_ui.js"></script>
 <script src="js/shell.js"></script>
+<script src="js/mission_control.js"></script>
 <script>
 "use strict";
 // Start: build the graph tab (drawn even while hidden), open the tab the URL names, turn the chat on.

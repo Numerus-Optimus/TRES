@@ -33,12 +33,18 @@ from __future__ import annotations
 
 import argparse
 import hmac
+import http.client
 import json
 import os
 import re
 import secrets
+import signal
+import socket
+import socketserver
 import subprocess
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -276,11 +282,18 @@ class Config:
     key_from_env: bool = False
     tres: UnoRepo | None = None                    # TRES's own code (default: this checkout at HEAD)
     hosts: set = field(default_factory=set)
+    public_port: int | None = None                 # the port the browser uses (an ssh forward)
+    pool: str | None = None                        # the pool Mission Control shows
 
     def __post_init__(self):
-        self.hosts = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
+        port = self.public_port or self.port
+        self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
         if self.tres is None:
             self.tres = TresRepo()
+        self.pool_api = None
+        if self.pool:
+            from tres.ui.pool_api import PoolApi
+            self.pool_api = PoolApi(self.pool)
 
     @property
     def origins(self) -> set:
@@ -363,6 +376,7 @@ class Handler(BaseHTTPRequestHandler):
         uno, llm = self.cfg.uno, self.cfg.llm
         if method == "GET" and path == "/api/health":
             out = {"ok": True, "uno": uno.info(), "tres": self.cfg.tres.info(), "page_stale": page_is_stale(),
+                   "pool": self.cfg.pool_api.root if self.cfg.pool_api else None,
                    "llm": {"configured": llm.configured, "has_base": bool(llm.base), "has_key": bool(llm.key),
                            "disabled": self.cfg.llm_disabled}}
             if llm.configured and q.get("check_llm"):
@@ -386,6 +400,12 @@ class Handler(BaseHTTPRequestHandler):
             elif method != "GET":
                 raise ApiError(405, "GET or POST")
             return self._json(200, self._llm_config())
+        if path.startswith("/api/pool/"):
+            if self.cfg.pool_api is None:
+                raise ApiError(404, "this server shows no pool (start it with --pool DIR)")
+            body = self._body_json(256 * 1024) if method == "POST" else None
+            status, out = self.cfg.pool_api.handle(method, path[len("/api/pool/"):], q, body)
+            return self._json(status, out)
         if path.startswith("/api/llm/"):
             if self.cfg.llm_disabled:
                 raise ApiError(503, "the model API is off (the helper was started with --no-llm)")
@@ -493,11 +513,129 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, f.read_bytes(), ctype, extra)
 
 
-def make_server(cfg: Config, handler=Handler) -> ThreadingHTTPServer:
-    httpd = ThreadingHTTPServer(("127.0.0.1", cfg.port), handler)
-    httpd.daemon_threads = True
+class UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    """The helper on a Unix socket: on a login node shared by many users, a socket file in a
+    directory only its owner can open admits only them (plans: Mission Control, decision Q13)."""
+    daemon_threads = True
+
+
+def default_socket() -> Path:
+    """/tmp/tres-<uid>/mc.sock: node-local, not the shared home (sockets on GPFS are unreliable)."""
+    return Path(f"/tmp/tres-{os.getuid()}") / "mc.sock"
+
+
+def _socket_in_use(path: Path) -> bool:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(str(path))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def make_server(cfg: Config, handler=Handler, socket_path=None):
+    if socket_path:
+        path = Path(socket_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(path.parent, 0o700)
+        if path.exists():
+            if _socket_in_use(path):
+                raise OSError(f"another helper already listens on {path}")
+            path.unlink()
+        httpd = UnixHTTPServer(str(path), handler)
+        os.chmod(path, 0o600)
+    else:
+        httpd = ThreadingHTTPServer(("127.0.0.1", cfg.port), handler)
+        httpd.daemon_threads = True
     httpd.cfg = cfg
     return httpd
+
+
+# --------------------------------------------------------------------------- #
+# Running in the background: --ensure / --restart / --stop / --status
+# --------------------------------------------------------------------------- #
+def state_files() -> dict:
+    """~/.tres/mc.<host>.{pid,log,token}: ordinary files, so they may live in the shared home."""
+    d = Path.home() / ".tres"
+    host = socket.gethostname().split(".")[0]
+    return {"dir": d, "pid": d / f"mc.{host}.pid", "log": d / f"mc.{host}.log",
+            "token": d / f"mc.{host}.token"}
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _running_pid() -> int | None:
+    f = state_files()["pid"]
+    try:
+        pid = int(f.read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    return pid if _alive(pid) else None
+
+
+def _health(sock: Path, token: str, public_port: int) -> bool:
+    class Conn(http.client.HTTPConnection):
+        def connect(self):
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.sock.settimeout(5)
+            self.sock.connect(str(sock))
+    try:
+        c = Conn("localhost", timeout=5)
+        c.request("GET", "/api/health", headers={"Host": f"127.0.0.1:{public_port}",
+                                                 "X-TRES-Token": token})
+        return c.getresponse().status == 200
+    except OSError:
+        return False
+
+
+def stop_background(wait: float = 10.0) -> bool:
+    pid = _running_pid()
+    if pid is None:
+        return False
+    os.kill(pid, signal.SIGTERM)
+    t0 = time.time()
+    while _alive(pid) and time.time() - t0 < wait:
+        time.sleep(0.1)
+    state_files()["pid"].unlink(missing_ok=True)
+    return True
+
+
+def ensure_background(argv: list, sock: Path, public_port: int) -> int:
+    """Start the helper in the background unless it is already running; print the link."""
+    f = state_files()
+    pid = _running_pid()
+    token = f["token"].read_text().strip() if f["token"].is_file() else ""
+    if pid and token and _health(sock, token, public_port):
+        print(f"Mission Control is running (pid {pid}): http://127.0.0.1:{public_port}/?token={token}")
+        return 0
+    if pid:
+        stop_background()
+    f["dir"].mkdir(parents=True, exist_ok=True)
+    os.chmod(f["dir"], 0o700)
+    child = [a for a in argv if a not in ("--ensure", "--restart")] + ["--background-child"]
+    with open(f["log"], "a") as log:
+        proc = subprocess.Popen([sys.executable, "-m", "tres.ui.serve", *child], stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=log, start_new_session=True, cwd=str(REPO_ROOT))
+    t0 = time.time()
+    while time.time() - t0 < 20:
+        token = f["token"].read_text().strip() if f["token"].is_file() else ""
+        if token and _health(sock, token, public_port):
+            print(f"Mission Control started (pid {proc.pid}): http://127.0.0.1:{public_port}/?token={token}")
+            print(f"  log: {f['log']}")
+            return 0
+        if proc.poll() is not None:
+            break
+        time.sleep(0.2)
+    print(f"error: Mission Control did not start; see {f['log']}", file=sys.stderr)
+    return 1
 
 
 def main(argv=None) -> int:
@@ -510,21 +648,61 @@ def main(argv=None) -> int:
     ap.add_argument("--open", action="store_true",
                     help="also open the page in the default browser (by default it only prints the link)")
     ap.add_argument("--quiet", action="store_true", help="no request log")
+    ap.add_argument("--socket", nargs="?", const=str(default_socket()), metavar="PATH",
+                    help="listen on a Unix socket (default /tmp/tres-<uid>/mc.sock) instead of a port")
+    ap.add_argument("--public-port", type=int, default=8800,
+                    help="with --socket: the port your browser uses through the ssh forward")
+    ap.add_argument("--pool", help="the pool Mission Control shows (default: TRES_POOL or pool_dir)")
+    ap.add_argument("--ensure", action="store_true",
+                    help="with --socket: start in the background unless already running")
+    ap.add_argument("--restart", action="store_true", help="stop the background helper, then --ensure")
+    ap.add_argument("--stop", action="store_true", help="stop the background helper")
+    ap.add_argument("--background-child", action="store_true", help=argparse.SUPPRESS)
+    raw = list(sys.argv[1:] if argv is None else argv)
     args = ap.parse_args(argv)
+    if args.stop:
+        print("stopped" if stop_background() else "not running")
+        return 0
+    if args.ensure or args.restart:
+        if not args.socket:
+            print("error: --ensure and --restart need --socket", file=sys.stderr)
+            return 2
+        if args.restart:
+            stop_background()
+        if "--socket" in raw and (raw.index("--socket") + 1 >= len(raw) or raw[raw.index("--socket") + 1].startswith("--")):
+            raw.insert(raw.index("--socket") + 1, args.socket)
+        return ensure_background(raw, Path(args.socket), args.public_port)
 
     cat = load_catalog()
     uno = UnoRepo(args.uno or settings.uno_src(), args.commit or uno_commit(cat))
     llm = ModelApi(None, None) if args.no_llm else ModelApi(settings.resolve_base(settings.llm_base_url()),
                                                             settings.llm_key())
+    pool = args.pool or settings.pool_dir()
     cfg = Config(token=secrets.token_urlsafe(24), port=args.port, uno=uno, llm=llm, quiet=args.quiet,
-                 llm_disabled=args.no_llm, key_from_env=bool(llm.key))
+                 llm_disabled=args.no_llm, key_from_env=bool(llm.key),
+                 public_port=args.public_port if args.socket else None, pool=pool)
     try:
-        httpd = make_server(cfg)
+        httpd = make_server(cfg, socket_path=args.socket)
     except OSError as e:
-        print(f"error: cannot listen on 127.0.0.1:{args.port} ({e}); try --port", file=sys.stderr)
+        where = args.socket or f"127.0.0.1:{args.port}"
+        print(f"error: cannot listen on {where} ({e})" + ("" if args.socket else "; try --port"),
+              file=sys.stderr)
         return 1
-    url = f"http://127.0.0.1:{args.port}/?token={cfg.token}"
-    print(f"TRES front end: {url}")
+    if args.background_child:
+        f = state_files()
+        f["dir"].mkdir(parents=True, exist_ok=True)
+        f["pid"].write_text(f"{os.getpid()}\n")
+        fd = os.open(f["token"], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(cfg.token + "\n")
+
+        def _term(*_):
+            threading.Thread(target=httpd.shutdown, daemon=True).start()
+        signal.signal(signal.SIGTERM, _term)
+    port = args.public_port if args.socket else args.port
+    url = f"http://127.0.0.1:{port}/?token={cfg.token}"
+    print(f"TRES front end: {url}" + (f"  (listening on {args.socket})" if args.socket else ""))
+    print(f"  pool: {pool or 'none (Mission Control shows no pool; --pool DIR)'}")
     print(f"  UNO source: {f'{uno.path} at {uno.sha[:8]}' if uno.ok else 'not available: ' + str(uno.error)}")
     print(f"  TRES code for the agent: {f'committed files at {cfg.tres.sha[:8]}' if cfg.tres.ok else cfg.tres.error}")
     print("  model API: " + ("off (--no-llm)" if args.no_llm else
@@ -543,6 +721,10 @@ def main(argv=None) -> int:
         pass
     finally:
         httpd.server_close()
+        if args.socket:
+            Path(args.socket).unlink(missing_ok=True)
+        if args.background_child:
+            state_files()["pid"].unlink(missing_ok=True)
     return 0
 
 
