@@ -3,13 +3,17 @@
 
   gpfs_check.py DIR ROLE        (ROLE 1 or 2, e.g. $PBS_ARRAY_INDEX; both started together)
 
-Both roles meet at the next whole 20 seconds, then:
+Both roles meet first (each writes ready-ROLE and waits for the other's; role 1 then names a
+start time 3 s ahead, which both wait for), so the race below really is one. Then:
 1. race: each tries to create the same 200 files exclusively (as tres.core.pool.create_exclusive
    does: write a temporary file, then link it into place) and to rename the same 200 files away
    (as a claim takeover does); afterwards every file must have exactly one winner;
 2. visibility: role 1 appends a timestamped line every 0.1 s for 20 s; role 2 reads the file and
    records how late each line arrives (the delay a live log or a status file has between nodes).
 Writes DIR/race-ROLE.json and DIR/visibility.json; role 2 prints the verdict once both are done.
+"raced" says whether both roles won some files: if one won everything, they did not overlap
+and the race shows nothing (job B on Improv, 2026-12-05: the first version met at "the next
+whole 20 s" by each node's own start time, and the two ran 20 s apart).
 Stdlib only.
 """
 import json
@@ -36,6 +40,28 @@ def create_exclusive(path: Path, text: str) -> bool:
         os.unlink(tmp)
 
 
+def wait_file(path: Path, timeout: float = 900.0) -> None:
+    t0 = time.time()
+    while not path.exists():
+        if time.time() - t0 > timeout:
+            raise SystemExit(f"gave up waiting for {path}")
+        time.sleep(0.05)
+
+
+def meet(d: Path, role: str) -> None:
+    """Both roles are ready; then both start at the time role 1 names, 3 s ahead."""
+    (d / f"ready-{role}").write_text(f"{time.time():.3f}\n")
+    wait_file(d / f"ready-{'2' if role == '1' else '1'}")
+    start_f = d / "start"
+    if role == "1":
+        tmp = d / ".start.tmp"
+        tmp.write_text(f"{time.time() + 3:.3f}\n")
+        os.rename(tmp, start_f)
+    else:
+        wait_file(start_f)
+    time.sleep(max(0.0, float(start_f.read_text()) - time.time()))
+
+
 def main(d, role) -> int:
     d = Path(d)
     (d / "race").mkdir(parents=True, exist_ok=True)
@@ -43,8 +69,7 @@ def main(d, role) -> int:
     if role == "1":
         for i in range(N):
             (d / "ren" / f"r{i}").write_text("x")
-    start = (int(time.time()) // 20 + 1) * 20 + (20 if role == "1" else 20)
-    time.sleep(max(0, start - time.time()))
+    meet(d, role)
     wins, renames = [], []
     for i in range(N):
         if create_exclusive(d / "race" / f"c{i}.claim", f"{role}\n"):
@@ -88,6 +113,7 @@ def main(d, role) -> int:
     both_ren = set(a["renames"]) & set(b["renames"])
     delays.sort()
     res = {"exclusive_create_ok": not both_won and not none_won,
+           "raced": bool(a["wins"]) and bool(b["wins"]),
            "split": [len(a["wins"]), len(b["wins"])], "both_won": sorted(both_won)[:10],
            "rename_ok": not both_ren and len(set(a["renames"]) | set(b["renames"])) == N,
            "lines_seen": seen,
