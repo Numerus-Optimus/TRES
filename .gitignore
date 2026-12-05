@@ -72,3 +72,7 @@ plans/
 
 # Local settings for the graph agent's helper (the model API's address): never published
 tres/ui/settings.local.json*
+
+# Solve pools made on this machine (tres.core.run, `pool init`): local test pools, never
+# committed; published reports go to results/ (plans: decision Q10, Q12).
+pools/
