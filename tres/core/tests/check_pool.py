@@ -1,0 +1,366 @@
+"""Checks of the solve pool, Phase 1 (one runner): python -m tres.ui.tests.run --only pool
+
+Uses tres/core/tests/fake_uno_ampl.py and generated .nl stand-ins, so no UNO and no problem
+files are needed. Covers plans/run_queue.md, "Verification", Phase 1.
+"""
+from __future__ import annotations
+
+import csv
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from tres.core.pool import LogArchive, Pool, PoolError, read_events, read_statuses
+from tres.core.priority import (Priority, Ranking, op_first, op_park, op_pause, op_stop, op_unpark,
+                                op_unpause)
+from tres.core.report import build_report
+from tres.ui.tests.common import Checks, main_for
+
+FAKE = Path(__file__).with_name("fake_uno_ampl.py")
+REPO = Path(__file__).resolve().parents[3]
+CFGS = [(None, {"preset": "ipopt"}), (None, {"preset": "filtersqp"}),
+        (None, {"preset": "ipopt", "linear_solver": "MA57"})]
+
+
+def make_problems(d: Path, names) -> list[Path]:
+    d.mkdir(parents=True, exist_ok=True)
+    out = []
+    for i, n in enumerate(names):
+        f = d / f"{n}.nl"
+        f.write_text(f"g3 0 1 0\t# problem {n}_tmp\n {3 + i} {i % 3} 1 0 0\t# vars, constraints\n"
+                     f"body of {n}\n")
+        out.append(f)
+    return out
+
+
+def fake_bin(d: Path) -> Path:
+    d.mkdir(parents=True, exist_ok=True)
+    b = d / "uno_ampl"
+    shutil.copy(FAKE, b)
+    b.chmod(0o755)
+    return b
+
+
+def cli(*args, env=None, timeout=120) -> subprocess.CompletedProcess:
+    e = {**os.environ, **(env or {})}
+    return subprocess.run([sys.executable, "-m", "tres.core.pool", *map(str, args)], cwd=REPO,
+                          capture_output=True, text=True, env=e, timeout=timeout)
+
+
+def start_runner(pool, *args, env=None) -> subprocess.Popen:
+    e = {**os.environ, **(env or {})}
+    return subprocess.Popen([sys.executable, "-m", "tres.core.pool", "run", str(pool), "--quiet",
+                             *map(str, args)], cwd=REPO, env=e, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True)
+
+
+def wait_for(pred, timeout=20.0, step=0.1) -> bool:
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if pred():
+            return True
+        time.sleep(step)
+    return False
+
+
+def rows(pool: Pool) -> list[dict]:
+    out = []
+    for f in pool.results_files():
+        with open(f, newline="") as fh:
+            out += list(csv.DictReader(fh))
+    return out
+
+
+def run(ctx) -> Checks:
+    c = Checks("pool")
+    with tempfile.TemporaryDirectory(prefix="tres-pool-") as tmp:
+        tmp = Path(tmp)
+        binp = fake_bin(tmp)
+        probs = make_problems(tmp / "probs", ["pa", "pb", "pc", "pd", "pe"])
+
+        # ---- init, add, run, report ----
+        pool = Pool.init(tmp / "p1", uno_bin=binp, seed=3)
+        s = pool.add_request(probs, CFGS, tags=["t1"])
+        c("add: 5 problems x 3 configs = 15 attempts", s["new_attempts"] == 15, s)
+        s2 = pool.add_request(probs, CFGS[:1], tags=["t2"])
+        w = pool.work()
+        c("the same solve requested twice runs once", s2["new_attempts"] == 0 and len(w.attempts) == 15)
+        c("... and carries both tags", any(x["tags"] == {"t1", "t2"} for x in w.solves.values()))
+        r = cli("run", pool.root, "--cores", 3, "--poll", 0.2, "--quiet")
+        rs = rows(pool)
+        c("run: every attempt done, one row each", r.returncode == 0 and len(rs) == 15
+          and len({x["attempt"] for x in rs}) == 15, r.stdout[-300:] + r.stderr[-300:])
+        c("rows record node, job, times, CPU, TRES commit", all(
+            x["node"] and x["job"] and x["started"] and x["finished"] and x["cpu_model"]
+            and x["tres_commit"] for x in rs))
+        logs = LogArchive.find(pool, rs[0]["attempt"])
+        c("every solve's output is archived", logs and "Optimization status" in logs[0][2]
+          and len(LogArchive.find(pool, "")) == 15)
+        c("one thread per solve, OpenMP cancellation on", "OMP_NUM_THREADS=1 OMP_CANCELLATION=TRUE"
+          in logs[0][2])
+        ev = [e["event"] for e in read_events(pool)]
+        c("events: started, idle, exited", ev[:1] == ["started"] and ev[-1] == "exited", ev)
+        st = read_statuses(pool)
+        c("status written, state exited", st and st[0]["state"] == "exited")
+        rep = build_report(pool, "r1", {"tags": ["t1"]})
+        md = Path(rep["report"], "ranking.md").read_text()
+        c("report: both solve and cpu columns, a common-problems ranking",
+          "Cum solve time" in md and "Cum cpu time" in md and "every configuration has finished" in md)
+        rep2 = build_report(pool, "r1", reuse=True)
+        c("refreshing a report writes a new dated folder", rep2["report"] != rep["report"])
+
+        # ---- order: tiers, first list, base order stable ----
+        pool2 = Pool.init(tmp / "p2", uno_bin=binp, seed=5)
+        pool2.add_request(probs, CFGS, tags=["a"])
+        prio = Priority(pool2)
+        w2 = pool2.work()
+        before = Ranking(w2, prio.current(), pool2.seed, []).order(w2.pending())
+        pool2.add_request(make_problems(tmp / "probs2", ["pz"]), CFGS, tags=["b"])
+        w2b = pool2.work()
+        after = [a for a in Ranking(w2b, prio.current(), pool2.seed, []).order(w2b.pending()) if a in before]
+        c("adding work never reorders existing solves", after == before)
+        names = [w2.problems[w2.solves[w2.attempts[a][0]]["problem"]]["name"] for a in before]
+        c("base order goes problem by problem", all(names[i] == names[i + 1] or names[i] not in names[i + 2:]
+                                                     for i in range(len(names) - 1)), names)
+        prio.apply(op_first({"tags": ["b"]}, "b first"), via="check", change="first b")
+        prio.apply(op_park({"configs": {"labels": ["filtersqp"]}}), via="check", change="park")
+        cur = prio.current()
+        rk = Ranking(w2b, cur, pool2.seed, prio.read_first(cur.get("first")))
+        order = [a for a in rk.order(w2b.pending()) if not rk.parked(w2b.attempts[a][0])]
+        tags_order = [w2b.solves[w2b.attempts[a][0]]["tags"] for a in order]
+        c("a tier puts its solves first", all("b" in t for t in tags_order[:2]) and "b" not in tags_order[-1])
+        c("parked solves are left out", not any(w2b.configs[w2b.solves[w2b.attempts[a][0]]["config"]]["label"]
+                                                == "filtersqp" for a in order))
+        r = cli("order", "export", pool2.root, "--out", tmp / "order.csv")
+        lines = (tmp / "order.csv").read_text().splitlines()
+        want = [ln.split(",")[0] for ln in lines[2:]][::-1]
+        (tmp / "order2.csv").write_text(lines[0] + "\nsolve\n" + "\n".join(want) + "\n")
+        r = cli("order", "import", pool2.root, tmp / "order2.csv")
+        cur = prio.current()
+        rk = Ranking(w2b, cur, pool2.seed, prio.read_first(cur.get("first")))
+        got = []
+        for a in rk.order(w2b.pending()):
+            sid = w2b.attempts[a][0]
+            if sid not in got and not rk.parked(sid):
+                got.append(sid)
+        c("order export, edit, import gives exactly that order", got[:len(want)] == want, r.stderr)
+        prio.apply(op_unpark({"configs": {"labels": ["filtersqp"]}}), via="check", change="unpark")
+        r = cli("order", "import", pool2.root, tmp / "order2.csv")
+        c("a stale order import is refused, with what changed", r.returncode == 2
+          and "changed since" in r.stderr, r.stderr[-200:])
+
+        # ---- versions: concurrent writers, invalid version ----
+        errs = []
+
+        def writer(i):
+            try:
+                prio.apply(op_first({"tags": [f"w{i}"]}), via="check", change=f"w{i}")
+            except Exception as exc:          # noqa: BLE001
+                errs.append(exc)
+        threads = [threading.Thread(target=writer, args=(i,)) for i in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        tiers = {t["tags"][0] for t in prio.current()["tiers"] if "tags" in t}
+        nums = [n for n, _ in prio.version_files()]
+        c("8 concurrent writers: every change kept, versions contiguous",
+          not errs and all(f"w{i}" in tiers for i in range(8)) and nums == list(range(1, len(nums) + 1)),
+          (errs, tiers))
+        bad = pool2.path("priority.d", f"{nums[-1] + 1:06d}.json")
+        bad.write_text('{"tiers": "not a list"}')
+        e2: list = []
+        v = prio.current(e2)
+        c("an invalid version is skipped, the error reported", v["version"] == nums[-1] and e2)
+        bad.unlink()
+
+        # ---- live output, SIGUSR1, pause, stop, SIGTERM ----
+        pool3 = Pool.init(tmp / "p3", uno_bin=binp, seed=9)
+        pool3.add_request(make_problems(tmp / "probs3", [f"s{i}" for i in range(6)]), CFGS, tags=["slow"])
+        env = {"FAKE_UNO_SLEEP": "0.15", "TRES_NODE_NAME": "nodeA"}
+        proc = start_runner(pool3.root, "--cores", 2, "--poll", 30, env=env)
+        live = lambda: [f for f in pool3.path("live.d").glob("*/slot-*.log")
+                        if f.read_text().count(" OPT ") >= 2 and "# ---" not in f.read_text()]
+        c("live: a running solve's lines appear in its slot file", wait_for(lambda: bool(live()), 15))
+        r = cli("running", pool3.root)
+        c("pool running lists the running solves", r.returncode == 0 and "slot-" in r.stdout, r.stderr)
+        Priority(pool3).apply(op_first({"problems": {"names": ["s5"]}}), via="check", change="s5 first")
+        proc.send_signal(signal.SIGUSR1)
+        logf = lambda: list(pool3.path("log.d").glob("*.jsonl"))
+        c("SIGUSR1: the new order is applied at once (poll is 30 s)",
+          wait_for(lambda: any('"version": 1' in f.read_text() for f in logf()), 5))
+        Priority(pool3).apply(op_pause, via="check", change="pause")
+        proc.send_signal(signal.SIGUSR1)
+        c("pause: the runner stops starting solves", wait_for(
+            lambda: any(s.get("state") == "paused" for s in read_statuses(pool3)), 15))
+        Priority(pool3).apply(op_unpause, via="check", change="unpause")
+        proc.send_signal(signal.SIGUSR1)
+        wait_for(lambda: any(s.get("state") == "running" for s in read_statuses(pool3)), 10)
+        time.sleep(0.5)
+        proc.send_signal(signal.SIGTERM)
+        try:
+            proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        ev = read_events(pool3)
+        c("SIGTERM: the runner exits, reason recorded", ev[-1]["event"] == "exited"
+          and ev[-1].get("reason") == "sigterm", ev[-1:])
+        idx = "".join(f.read_text() for f in pool3.path("logs.d").glob("*.idx"))
+        c("SIGTERM: partial output archived as interrupted", "\tinterrupted" in idx)
+        rs3 = rows(pool3)
+        c("SIGTERM: only whole rows, no duplicates", len(rs3) == len({x["attempt"] for x in rs3}))
+        orphans = subprocess.run(["pgrep", "-f", str(binp)], capture_output=True, text=True).stdout.split()
+        c("SIGTERM: no uno_ampl left running", not orphans, orphans)
+        first5 = [x for x in rs3 if x["problem"] == "s5"]
+        c("the order change reached the runner (s5 solved early)", len(first5) >= 1)
+        r = cli("run", pool3.root, "--cores", 4, "--poll", 0.2, "--quiet",
+                env={"TRES_NODE_NAME": "nodeA"})
+        rs3 = rows(pool3)
+        c("a new runner finishes the rest, nothing twice", r.returncode == 0 and len(rs3) == 18
+          and len({x["attempt"] for x in rs3}) == 18, (len(rs3), r.stderr[-300:]))
+        Priority(pool3).apply(op_stop, via="check", change="stop")
+        pool3.add_request(make_problems(tmp / "probs3b", ["t0"]), CFGS, tags=["more"])
+        r = cli("run", pool3.root, "--poll", 0.2, "--quiet")
+        c("stop: a runner exits without starting anything",
+          read_events(pool3)[-1].get("reason") == "stop" and len(rows(pool3)) == 18)
+        Priority(pool3).apply(op_unpause, via="check", change="unpause")
+        r = cli("run", pool3.root, "--max-solves", 1, "--poll", 0.2, "--quiet")
+        c("--max-solves stops after N solves", len(rows(pool3)) == 19
+          and read_events(pool3)[-1].get("reason") == "max-solves")
+        Priority(pool3).apply(op_park({"tags": ["more"]}), via="check", change="park more")
+        r = cli("run", pool3.root, "--poll", 0.2, "--quiet")
+        reason = read_events(pool3)[-1].get("reason", "")
+        c("nothing runnable: exits at once, saying only parked solves are left",
+          "only parked" in reason, reason)
+        t0 = time.time()
+        r = cli("run", pool3.root, "--poll", 0.2, "--idle-exit", 1.5, "--quiet")
+        c("--idle-exit waits before leaving", time.time() - t0 >= 1.4)
+
+        # ---- threads, problem identity, binaries, CPU model ----
+        pool4 = Pool.init(tmp / "p4", uno_bin=binp, seed=1)
+        pool4.add_request(probs[:1], CFGS[:1], tags=["th"], threads=2)
+        cli("run", pool4.root, "--cores", 4, "--poll", 0.2, "--quiet")
+        txt = LogArchive.find(pool4, "")[0][2]
+        c("a 2-thread request gets OMP_NUM_THREADS=2", "OMP_NUM_THREADS=2" in txt)
+        copy = tmp / "elsewhere" / "pa.nl"
+        copy.parent.mkdir()
+        shutil.copy(probs[0], copy)
+        s = pool4.add_request([copy], CFGS[:1], tags=["th"], threads=2)
+        c("the same file under another path is the same problem", s["new_attempts"] == 0)
+        txt0 = probs[1].read_text()
+        probs[1].write_text("g3 0 1 0\t# problem other_name\n" + txt0.split("\n", 1)[1])
+        s = pool4.add_request([probs[1]], CFGS[:1], tags=["x"])
+        c("a file differing only in header comments is the same problem", not s["warnings"])
+        pool4.add_request([probs[2]], CFGS[:1], tags=["y"])
+        probs[2].write_text(probs[2].read_text() + "changed\n")
+        s = pool4.add_request([probs[2]], CFGS[:1], tags=["y"])
+        c("a changed file is a new problem, with a warning", s["new_attempts"] == 1 and s["warnings"])
+        probs[3].unlink()
+        pool4.add_request([probs[4]], CFGS[:1], tags=["z"])
+        # make one request point at a file that is gone
+        pool4.add_request([probs[0]], CFGS[1:2], tags=["gone"])
+        moved = tmp / "moved.nl"
+        shutil.move(probs[0], moved)
+        r = cli("run", pool4.root, "--poll", 0.2, "--quiet")
+        st = read_statuses(pool4)
+        blocked = " ".join(" ".join(s.get("blocked", {}).values()) for s in st)
+        c("a missing problem file blocks its solves, with the reason", "no file here matches" in blocked,
+          blocked[:200])
+        shutil.move(moved, probs[0])
+        cpu = json.loads(pool4.path("cpu.json").read_text())
+        pool4.path("cpu.json").write_text(json.dumps({**cpu, "model": "Some Other CPU"}))
+        r = cli("run", pool4.root, "--poll", 0.2, "--quiet")
+        c("a runner on another CPU model refuses", r.returncode == 2 and "one CPU model per pool"
+          in (r.stdout + r.stderr), r.stderr[-200:])
+        pool4.path("cpu.json").write_text(json.dumps(cpu))
+        with open(binp, "a") as fh:
+            fh.write("\n# changed\n")
+        pool4.add_request([probs[4]], CFGS[2:], tags=["z2"])
+        r = cli("run", pool4.root, "--poll", 0.2, "--quiet")
+        blocked = " ".join(" ".join(s.get("blocked", {}).values()) for s in read_statuses(pool4))
+        c("a binary with another build blocks its solves", "binary changed" in blocked, blocked[:200])
+
+        # ---- reports: comparability, split, cutoff, rounds, repeats, duplicates ----
+        bin2 = fake_bin(tmp / "b2")
+        pool5 = Pool.init(tmp / "p5", uno_bin=bin2, seed=2)
+        ps5 = make_problems(tmp / "probs5", ["q1", "q2", "q3"])
+        pool5.add_request(ps5, CFGS[:2], tags=["base"], time_limit=20)
+        pool5.add_request(ps5, CFGS[:2], tags=["long"], time_limit=60)
+        cli("run", pool5.root, "--cores", 4, "--poll", 0.2, "--quiet")
+        try:
+            build_report(pool5, "mix", None)
+            c("a report mixing time limits is refused", False)
+        except PoolError as exc:
+            c("a report mixing time limits is refused, listing the groups", "time limit 60" in str(exc))
+        res = build_report(pool5, "mix", None, split=True)
+        c("--split ranks each group", len(res["groups"]) == 2)
+        res = build_report(pool5, "cut", {"tags": ["long"]}, cutoff=1e-9)
+        md = Path(res["report"], "ranking.md").read_text()
+        c("--cutoff counts slower solves as timeouts", "cutoff" in md and " / 3 / " in md)
+        pool5.add_request(ps5, CFGS[:2], tags=["base"], time_limit=20, again=True)
+        w5 = pool5.work()
+        c("--again starts a new round for done solves", len(w5.pending()) == 6)
+        cli("run", pool5.root, "--cores", 4, "--poll", 0.2, "--quiet")
+        res = build_report(pool5, "rounds", {"tags": ["base"]}, round_mode="all")
+        sel = json.loads(Path(res["report"], "selection.json").read_text())
+        c("--round all combines both rounds", sel["counts"]["rows_used"] == 6)
+        f = pool5.results_files()[0]
+        lines = f.read_text().splitlines()
+        tl_col = lines[0].split(",").index("time_limit")
+        base_row = next(ln for ln in lines[1:] if ln.split(",")[tl_col] == "20.0")
+        with open(f, "a") as fh:
+            fh.write(base_row + "\n")
+        res = build_report(pool5, "dups", {"tags": ["base"]})
+        sel = json.loads(Path(res["report"], "selection.json").read_text())
+        c("a duplicate row is ignored and counted", sel["counts"]["duplicates"] >= 1)
+        pool5.add_request(ps5[:1], CFGS[:1], tags=["rep"], repeats=3, time_limit=30)
+        cli("run", pool5.root, "--cores", 4, "--poll", 0.2, "--quiet")
+        res = build_report(pool5, "rep", {"tags": ["rep"]}, repeats="median")
+        sel = json.loads(Path(res["report"], "selection.json").read_text())
+        c("repeats are separate solves, combined into one row", sel["counts"]["solves_selected"] == 3
+          and sel["counts"]["rows_used"] == 1)
+
+        # ---- export / import of work; import of a run_batch run ----
+        bundle = tmp / "work.tar.gz"
+        pool2.export_work(bundle)
+        pool6 = Pool.init(tmp / "p6", uno_bin=binp, seed=11)
+        try:
+            pool6.import_work(bundle)
+            c("import-work refuses when problem files are missing or different here", False)
+        except PoolError as exc:
+            c("import-work refuses when problem files are missing or different here",
+              "missing" in str(exc) and "pd.nl" in str(exc))
+        pool8 = Pool.init(tmp / "p8", uno_bin=binp, seed=8)
+        pool8.add_request(make_problems(tmp / "probs8", ["u1", "u2"]), CFGS, tags=["a"])
+        pool8.add_request(make_problems(tmp / "probs8b", ["u3"]), CFGS, tags=["b"])
+        Priority(pool8).apply(op_first({"tags": ["b"]}), via="check", change="b first")
+        bundle = tmp / "work8.tar.gz"
+        pool8.export_work(bundle)
+        rep6 = pool6.import_work(bundle)
+        w6 = pool6.work()
+        c("import-work brings requests and the order, not results",
+          rep6["requests"] == 2 and not w6.done and Priority(pool6).current()["tiers"])
+        rb = tmp / "rb"
+        setfile = tmp / "set.json"
+        setfile.write_text(json.dumps([str(p) for p in ps5]))
+        cfgfile = tmp / "cfg.json"
+        cfgfile.write_text(json.dumps([o for _, o in CFGS[:2]]))
+        r = subprocess.run([sys.executable, "-m", "tres.core.run_batch", "--problems", str(setfile),
+                            "--configs", str(cfgfile), "--out", str(rb), "--uno-bin", str(bin2),
+                            "--quiet"], cwd=REPO, capture_output=True, text=True)
+        pool7 = Pool.init(tmp / "p7", uno_bin=bin2, seed=4)
+        res = pool7.import_run(rb)
+        c("pool import brings a run_batch run in", r.returncode == 0 and res["imported_rows"] == 6
+          and not pool7.work().pending(), (r.stderr[-200:], res))
+    return c
+
+
+if __name__ == "__main__":
+    main_for(run)
