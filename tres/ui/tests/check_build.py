@@ -111,7 +111,7 @@ def run(ctx) -> Checks:
                 st3, ps = api("GET", "/api/pools")
                 mine = next((x for x in ps["pools"] if x["path"] == str(pool.root)), {})
                 c("parked attempts counted: the status and the pool list (live, not a runner's last snapshot)", st == st2 == st3 == 200
-                  and ov["status"]["parked"] == 4 and ov["status"]["pending"] >= 4 and mine.get("parked") == 4
+                  and ov["status"]["parked"] == 4 and ov["status"]["pending"] + 4 + ov["status"]["done"] == ov["status"]["attempts"] and mine.get("parked") == 4
                   and mine.get("pending") == ov["status"]["pending"] and mine.get("shared") is False, (ov["status"].get("parked"), mine))
                 from tres.ui.pool_api import PoolApi
                 pb = PoolApi(str(pool.root), {"account": "x", "queue": "debug"})

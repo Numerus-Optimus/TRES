@@ -64,7 +64,7 @@ const tresAgentDef = (() => {
   function compactOverview(o, r) {
     const s = o.status || {}, p = s.priority || {};
     return {
-      pool: tres.refText(r), name: s.name, path: s.pool, attempts: s.attempts, done: s.done, pending: s.pending,
+      pool: tres.refText(r), name: s.name, path: s.pool, attempts: s.attempts, done: s.done, pending: s.pending, parked: s.parked,
       outcomes: o.outcomes, runners_alive: s.alive,
       runners: (s.runners || []).map(x => ({ runner: x.runner, state: x.silent ? "not updating" : x.state,
         running: (x.running || []).length, cores: x.cores, rate_per_min: x.rate_per_min })),
@@ -86,7 +86,7 @@ const tresAgentDef = (() => {
       obj({}), async () => {
         const d = await tres.pools.list();
         return { chosen: tres.refText(tres.pools.current()), pools: d.pools.map(x => ({ pool: tres.refText(x.ref), name: x.name,
-          state: x.state, runners_alive: x.alive, done: x.done, pending: x.pending, path: x.path })) };
+          state: x.state, runners_alive: x.alive, done: x.done, pending: x.pending, parked: x.parked, path: x.path })) };
       }),
     tool("pool_overview", "pools.overview", "read",
       "What Mission Control shows for a pool: progress, outcome counts, runners, its order (tiers, parked, pause, stop), its requests with their progress, the running solves, what runs next, recent events, saved reports.",
@@ -266,7 +266,7 @@ const tresAgentDef = (() => {
       const info = tres.poolInfo(r) || {};
       const p = (s && s.priority) || {};
       lines.push(`Chosen pool: ${info.name || r.key} (${tres.refText(r)}), ${info.state || "state unknown"}`
-        + (s ? `; ${s.done} of ${s.attempts} solves done, ${s.pending} to go; ${s.alive} runner(s) alive; order version ${p.version || 0}`
+        + (s ? `; ${s.done} of ${s.attempts} solves done, ${s.pending} to go${s.parked ? `, ${s.parked} parked` : ""}; ${s.alive} runner(s) alive; order version ${p.version || 0}`
           + `${p.pause ? ", PAUSED" : ""}${p.stop ? ", STOP" : ""}` : ""));
       const others = tres.state.pools.filter(x => !tres.sameRef(x.ref, r));
       if (others.length) lines.push(`Other pools: ${others.slice(0, 6).map(x => `${x.name} (${tres.refText(x.ref)}, ${x.state})`).join("; ")}`);

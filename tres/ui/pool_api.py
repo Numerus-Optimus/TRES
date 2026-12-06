@@ -314,15 +314,16 @@ class PoolApi:
 
     # ---- reading ----
     def counts(self) -> dict:
-        """Done, pending and parked (pending attempts whose solve is parked), from the cached view."""
+        """Done, pending (to run: not done, not parked) and parked (not done, its solve parked), from
+        the cached view; as a runner's own counts say them."""
         with self._lock:
             v = self.view()
             w, rk = self._work, v["rk"]
             if "parked" not in v:                 # once per view (requests and order version)
                 v["parked"] = [a for a in v["order"] if rk.parked(w.attempts[a][0])]
             done = w.done
-            return {"done": len(done), "pending": len(w.attempts) - len(done),
-                    "parked": sum(1 for a in v["parked"] if a not in done)}
+            parked = sum(1 for a in v["parked"] if a not in done)
+            return {"done": len(done), "pending": len(w.attempts) - len(done) - parked, "parked": parked}
 
     def get_status(self, q):
         v = self.view()
