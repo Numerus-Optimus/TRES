@@ -195,12 +195,35 @@ const tres = (() => {
   };
 
   // ---- Build: problems x configurations x settings -> a pool ----
+  /** The configs for a machine whose helper runs older TRES (no "config-options"): the older
+   *  matrix/fixed shape when the spec fits it (the six ingredients, other rows single-valued, no
+   *  ranges, nothing merged); otherwise say to update it. */
+  function configsFor(r, configs) {
+    const m = state.machines.find(x => x.name === (r || {}).machine);
+    if (!m || (m.features || []).includes("config-options") || !configs || typeof configs !== "object" || Array.isArray(configs)
+        || !("options" in configs)) return configs;
+    const ings = ["constraint_relaxation_strategy", "inequality_handling_method", "hessian_model", "inertia_correction_strategy",
+      "globalization_mechanism", "globalization_strategy"];
+    const o = configs.options || {}, fixed = {}, matrix = {};
+    const bad = () => { throw new Error(`${r.machine}'s helper runs older TRES: it builds only the six ingredients and fixed options (push the code there first)`); };
+    if (Object.keys(configs.inactive || {}).length) bad();
+    for (const [k, v] of Object.entries(o)) {
+      if (v.range) bad();
+      if (ings.includes(k)) matrix[k] = v.values;
+      else if (Array.isArray(v.values) && v.values.length === 1) fixed[k] = String(v.values[0]);
+      else bad();
+    }
+    if (configs.product !== false && !ings.every(k => k in matrix)) bad();
+    return { matrix: configs.product === false ? null : matrix, fixed, presets: configs.presets || [], list: configs.list || [],
+      include_deferred: !!configs.include_deferred };
+  }
+
   /** A Build spec ({problems, configs, settings}) as the body of POST add. */
   function addBody(spec) {
     const p = (spec && spec.problems) || {}, st = (spec && spec.settings) || {};
     const problems = Array.isArray(p.paths) ? { paths: p.paths } : Array.isArray(p.names) ? { set: p.set, names: p.names }
       : p.filters ? { set: p.set, filters: p.filters } : { set: p.set };
-    return { problems, configs: (spec && spec.configs) || "all", time_limit: st.time_limit ?? 20, threads: st.threads ?? 1,
+    return { problems, configs: configsFor(state.pool, (spec && spec.configs) || "all"), time_limit: st.time_limit ?? 20, threads: st.threads ?? 1,
       repeats: st.repeats ?? 1, again: !!st.again, tag: st.tag || "" };
   }
   const form = () => (window.tresBuild ? tresBuild.spec() : null);
@@ -264,24 +287,47 @@ const tres = (() => {
         log("selection", { value: "deleted", name }, via);
         return d;
       }),
-    showOnGraph: command("build", "show_on_graph", "Show the options the form's configurations set (the ingredients, presets, fixed options) on the option graph.",
-      async ({ spec } = {}, { via = "page" } = {}) => {
+    vary: command("build", "vary", "Add UNO options to Build's configurations as rows to vary (discrete: every value; numeric: its default, ready for a range), or {option: values or a range}; remove takes rows out. Opens Build's Configurations there (for a person).",
+      async ({ options = [], remove = [] } = {}, { via = "page" } = {}) => {
+        const list = Array.isArray(options) ? options : Object.entries(options).map(([k, v]) => ({ [k]: v }));
+        const d = await tresBuild.vary(list, via, { remove });
+        log("build-vary", { added: d.added, refused: d.refused.map(x => x.option), removed: d.removed }, via);
+        return d;
+      }),
+    showOnGraph: command("build", "show_on_graph", "Show the configurations on the option graph: the rows' options highlighted, each labelled with how many values it takes (×N); or, with option, that option focused, so the panel shows when UNO reads it (why it is ignored).",
+      async ({ spec, option } = {}, { via = "page" } = {}) => {
+        if (option) {
+          if (!byId.has(option)) throw new Error(`${option} is not on the graph`);
+          if (via === "agent") return tresGraph.focus(option);
+          tresShell.show("graph", { via: "build" });
+          setFocus(option, { center: true, via: "build" });
+          logEvent("build-why", { option }, { actor: "user" });
+          return { ok: true, focus: option };
+        }
+        if (window.tresBuild) await tresBuild.ensure();
         const sp = spec || (await build.form());
-        const c = (sp && sp.configs) || {};
-        const fixed = typeof c.fixed === "string" ? c.fixed.split("\n").map(l => l.split("=")[0].trim()).filter(Boolean) : Object.keys(c.fixed || {});
-        const ids = [...(c.matrix !== null ? Object.keys((tresBuild.B.library.space || {}).ingredients || {}) : []),
-          ...((c.presets || []).length ? ["preset"] : []), ...fixed].filter(id => byId.has(id));
+        const c = window.tresBuild ? tresBuild.normalizeConfigs((sp && sp.configs) || "all") : ((sp && sp.configs) || {});
+        const labels = {};
+        for (const [k, v] of Object.entries(c.options || {})) {        // how many values each row takes
+          if (!byId.has(k)) continue;
+          const meta = window.tresBuild ? tresBuild.optMeta(k) : null;
+          const n = v.range ? Number(v.n) : v.values === "all" ? ((meta && meta.values) || []).length : (v.values || []).length;
+          labels[k] = n ? `×${n}` : "";
+        }
+        if ((c.presets || []).length && byId.has("preset")) labels.preset = `×${c.presets.length}`;
+        const ids = Object.keys(labels).slice(0, 40);
         if (!ids.length) throw new Error("no option of the form is on the graph");
-        if (via === "agent") return tresGraph.highlight(ids, { mode: "only" });
+        const lab = Object.fromEntries(ids.filter(id => labels[id]).map(id => [id, labels[id]]));
+        if (via === "agent") return tresGraph.highlight(ids, Object.assign({ mode: "only" }, Object.keys(lab).length ? { labels: lab } : {}));
         tresShell.show("graph", { via: "build" });                 // a person's click: their own highlight
         const gs = window.tresPage.state;                          // the graph's state (not window.tres's)
         gs.focus = null;
-        gs.highlight = { ids, mode: "only", labels: null };
+        gs.highlight = { ids, mode: "only", labels: Object.keys(lab).length ? lab : null };
         revealNodes(ids);
         logEvent("build-graph", { ids }, { actor: "user" });
         writeHash();
         update({ layout: "settle" });
-        return { ok: true, ids };
+        return { ok: true, ids, labels: lab };
       }),
   };
 

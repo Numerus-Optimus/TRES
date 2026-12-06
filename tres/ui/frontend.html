@@ -171,6 +171,27 @@ body.q-dragging, body.q-dragging * { cursor: grabbing !important; }
   background: var(--page); color: var(--ink-2); cursor: pointer; }
 .b-chip.on { background: var(--ink-1); color: var(--page); border-color: var(--ink-1); }
 .b-presets { display: flex; gap: 14px; }
+.b-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 14px; align-items: start; }
+.b-col { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; background: var(--page); }
+.b-col h3 { margin: 4px 0 6px; }
+#b-opt-list td { font-size: 12px; padding: 2px 6px; }
+#b-opt-list tr.off td { color: var(--ink-2); }
+#b-opt-list tr.in td:nth-child(2) { font-weight: 600; }
+.b-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.b-orow { border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; background: var(--surface-1); }
+.b-orow.flash { box-shadow: 0 0 0 2px var(--ink-1); }
+.b-orow .b-ohead { display: flex; gap: 8px; align-items: center; }
+.b-orow .b-oname { font-weight: 600; }
+.b-orow .b-kind { font-size: 11px; color: var(--ink-2); border: 1px solid var(--border); border-radius: 10px; padding: 0 7px; }
+.b-orow .b-nvals { margin-left: auto; font-size: 12px; color: var(--ink-2); }
+.b-orow .b-vals { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 4px; font-size: 12px; }
+.b-orow .b-err { color: #c0392b; font-size: 12px; }
+.b-orow input.b-list { width: 220px; }
+.b-orow input.b-lo, .b-orow input.b-hi { width: 80px; }
+.b-orow input.b-n { width: 48px; }
+.b-inactive { margin: 8px 0; padding: 6px 10px; border: 1px solid var(--border); border-left: 4px solid #d9822b; border-radius: 6px; }
+.b-inactive li { margin: 4px 0; }
+.b-inactive button, .b-inactive label { margin-left: 6px; font-size: 12px; }
 .build-form textarea { width: 100%; }
 .b-sep { flex: 1; }
 .b-bar { position: sticky; bottom: 0; display: flex; justify-content: space-between; align-items: center; gap: 12px;
@@ -224,7 +245,7 @@ body.q-dragging, body.q-dragging * { cursor: grabbing !important; }
   width: 230px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px;
   background: var(--surface-1); color: var(--ink-1); font: inherit;
 }
-.controls button, .panel button.link {
+.controls button, .panel button.link, .panel button.vary {
   font: inherit; color: var(--ink-1); background: var(--surface-1); cursor: pointer;
   border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px;
 }
@@ -297,7 +318,7 @@ svg.has-focus .link.down { stroke: var(--focus-down); stroke-opacity: 0.9; strok
 .node.selected .label { font-weight: 700; display: block; }
 svg.has-focus .link.between { stroke: var(--ink-1); stroke-opacity: 0.85; stroke-width: 1.8px; }
 .arrow-between { fill: var(--ink-1); }
-.badge circle { fill: var(--ink-1); stroke: var(--surface-1); stroke-width: 1.5px; }
+.badge circle, .badge rect { fill: var(--ink-1); stroke: var(--surface-1); stroke-width: 1.5px; }
 .badge text { fill: var(--surface-1); font-size: 9.5px; font-weight: 700; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
 .note { pointer-events: none; }
 .note rect { fill: var(--surface-1); stroke: var(--ink-2); stroke-width: 1px; }
@@ -605,11 +626,28 @@ aside.side {
             <div class="b-scroll"><table id="b-problems"></table></div>
           </div>
           <div data-b-view="configs" hidden>
-            <label><input id="b-usematrix" type="checkbox" checked> combinations of the six ingredients (click a value to drop or add it)</label>
-            <div id="b-matrix" class="b-matrix"></div>
-            <h3>Presets</h3><div id="b-presets" class="b-presets"></div>
-            <h3>Fixed options <span class="muted">(every configuration; one key=value per line)</span></h3>
-            <textarea id="b-fixed" rows="3" placeholder="linear_solver=MA57"></textarea>
+            <div class="b-cols">
+              <section class="b-col" aria-label="UNO options">
+                <h3>UNO options <span class="muted" id="b-opt-shown"></span></h3>
+                <div class="mc-form">
+                  <input id="b-opt-search" type="search" size="22" placeholder="search options" aria-label="Search the options">
+                  <select id="b-opt-group" aria-label="Which options"></select>
+                  <label><input id="b-opt-settable" type="checkbox" checked> only those Build can vary</label></div>
+                <div class="b-scroll"><table id="b-opt-list"></table></div>
+                <div class="mc-head"><button type="button" id="b-opt-add" class="b-primary">Add ▸</button>
+                  <span class="muted">tick options, then Add: they become rows on the right</span></div>
+              </section>
+              <section class="b-col" aria-label="Building with">
+                <h3>Building with <span class="muted">(every combination of these values)</span></h3>
+                <label><input id="b-combine" type="checkbox" checked> combine the rows into every combination</label>
+                <div id="b-rows" class="b-rows"></div>
+              </section>
+            </div>
+            <div id="b-inactive" class="b-inactive" hidden></div>
+            <div id="b-warn" class="muted" hidden></div>
+            <h3>Presets <span class="muted">(each a configuration of its own, with the non-ingredient rows)</span></h3>
+            <div id="b-presets" class="b-presets"></div>
+            <div id="b-list-note" class="muted" hidden></div>
             <div class="mc-head"><label><input id="b-include-deferred" type="checkbox"> include deferred combinations</label>
               <strong id="b-ncfg"></strong><button type="button" id="b-graph">Show on the graph</button></div>
           </div>

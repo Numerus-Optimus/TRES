@@ -1,6 +1,6 @@
 ---
 name: build
-description: Making new work for a pool on the Build tab: choosing problems (sets, names, sizes), UNO configurations (the ingredient matrix, presets, fixed options), run settings, saved selections, a dry run with an estimate, adding the work, creating a pool. Load it before any of these.
+description: Making new work for a pool on the Build tab: choosing problems (sets, names, sizes), UNO configurations (any UNO option as rows of values or ranges, presets, options UNO would ignore), run settings, saved selections, a dry run with an estimate, adding the work, creating a pool. Load it before any of these.
 load: on_demand
 ---
 # Building work
@@ -11,12 +11,31 @@ New work is **problems × configurations × settings**, added to a pool as one r
   = UNO's 425-problem benchmark, cute_all = 727 CUTE problems), narrowed by `names` or `filters`
   (size: `n_min`/`n_max` variables, `m_min`/`m_max` constraints; `constrained`; CUTE `class`;
   `uno_subset`). `problem_list` shows what a set holds.
-- **Configurations**: the `matrix` of the six ingredients (`config_space`): `"all"` is every
-  combination (240; UNO 2.9.3 refuses the 60 with interior_point + TR, so 180 run and the deferred
-  ones are left out unless `include_deferred`), or `{ingredient: [values]}` to narrow some
-  (ingredients left out keep every value); `presets` add UNO's presets; `fixed` sets options in
-  every configuration (e.g. `{"linear_solver": "MA57"}`); `list` adds configurations as option
-  objects. Set `matrix` to null to use only presets or a list.
+- **Configurations**: **rows** of UNO options (`options`). Each row has its values, and the rows
+  multiply into every combination.
+  - **Which options:** `config_space` with `query`, `kind` or `group` lists the options Build can
+    vary. Output, input, `preset`, free text, single-valued options and `time_limit` are not
+    varied.
+  - **A row's values:**
+    - `"all"`: a discrete option's every value;
+    - a list (one value = fixed in every configuration);
+    - for numeric options, `{"range": [lo, hi], "n": points, "scale": "linear" | "log"}` (log needs
+      both ends > 0; integers are rounded).
+  - **The default** is the six ingredients with `"all"`: 240 combinations; UNO 2.9.3 refuses the
+    60 with interior_point + TR, so 180 run and the deferred ones are left out unless
+    `include_deferred`.
+  - **`options` replaces every row**: to add one, give all the rows, or use `build_vary` (the
+    graph's "Vary in Build").
+  - **`presets`:** each preset is a configuration of its own, combined with the non-ingredient rows.
+  - **`product: false`:** the rows go only with the presets.
+  - **`list`:** adds configurations as given.
+  - **Limits:** at most 10,000 configurations and 500,000 solves in one request.
+  - **Options UNO would ignore:** the dry run's `inactive` names options UNO ignores in some
+    configurations (e.g. TR_radius with a line search), how many, and how many are duplicates in
+    effect. Say so. Show why with `show_build_on_graph` and its `option`. Let the user decide:
+    keep all (default), merge the duplicates (`inactive: {option: "merge"}`), or remove the row.
+    UNO's enforced constraints refuse bad values (e.g. TR_radius = -1 with a trust region): the
+    dry run's errors say which.
 - **Settings**: `time_limit` seconds per solve, `threads` per solve, `repeats`, `again` (solve what
   is done once more, in a new round), and a `tag` (needed to add).
 

@@ -30,8 +30,12 @@ T.main(async () => {
     && /Improv node hours/.test($("b-dry").textContent)), $("b-dry").textContent);
 
   d.querySelector('[data-b-sub="configs"]').click();
-  T.check("six ingredient rows of values", d.querySelectorAll("#b-matrix .b-row").length === 6 && d.querySelectorAll("#b-matrix .b-chip.on").length === 17);
-  d.querySelector('#b-matrix .b-chip[data-ing="hessian_model"][data-value="zero"]').click();
+  T.check("two columns: every UNO option on the left; on the right six ingredient rows, every value on",
+    await until(() => d.querySelectorAll("#b-rows .b-orow").length === 6) && d.querySelectorAll("#b-rows .b-chip.on").length === 17
+    && d.querySelectorAll("#b-opt-list tr[data-option]").length > 100, [d.querySelectorAll("#b-rows .b-orow").length, d.querySelectorAll("#b-opt-list tr[data-option]").length]);
+  T.check("each row says its type and how many values", /ingredient/.test(d.querySelector('.b-orow[data-option="hessian_model"]').textContent)
+    && /5 values/.test(d.querySelector('.b-orow[data-option="hessian_model"]').textContent));
+  d.querySelector('#b-rows .b-chip[data-option="hessian_model"][data-value="zero"]').click();
   T.check("dropping a value narrows the combinations", /^144 configurations/.test($("b-ncfg").textContent) && $("b-n-configs").textContent === "144", $("b-ncfg").textContent);
   d.querySelector('#b-presets input[data-preset="ipopt"]').click();
   T.check("a preset adds one", $("b-n-configs").textContent === "145", $("b-n-configs").textContent);
@@ -106,6 +110,82 @@ T.main(async () => {
   T.check("show on the graph: the ingredients and the preset, highlighted, as the user's", await until(() => !d.querySelector('[data-tab-view="graph"]').hidden
     && w.tresPage.state.highlight && w.tresPage.state.highlight.ids.includes("hessian_model") && w.tresPage.state.highlight.ids.includes("preset"))
     && w.tresPage.eventLog.items.some(e => e.type === "build-graph" && e.actor === "user"), w.tresPage.state.highlight);
+  T.check("…each labelled with how many values (×N)", w.tresPage.state.highlight.labels.hessian_model === "×4"
+    && w.tresPage.state.highlight.labels.preset === "×1", w.tresPage.state.highlight.labels);
+
+  // ---- any UNO option (plans/build_options.md) ----
+  w.tresShell.show("build");
+  d.querySelector('[data-b-sub="configs"]').click();
+  const sp = await w.tres.build.space({});
+  const optRows = () => [...d.querySelectorAll("#b-opt-list tr[data-option]")];
+  $("b-opt-settable").checked = false;
+  $("b-opt-settable").dispatchEvent(new w.Event("change"));
+  T.check("the left column lists every option (140) when not only the variable ones", optRows().length === 140, optRows().length);
+  const logger = d.querySelector('#b-opt-list input[data-option="logger"]');
+  T.check("…an output option is listed but cannot be added, with why", logger && logger.disabled && /prints/.test(logger.closest("tr").title));
+  $("b-opt-group").value = "group:Filter method";
+  $("b-opt-group").dispatchEvent(new w.Event("change"));
+  T.check("…a catalogue group", optRows().length === Object.values(sp.options).filter(m => m.group === "Filter method").length && optRows().length > 3, optRows().length);
+  $("b-opt-group").value = "";
+  $("b-opt-group").dispatchEvent(new w.Event("change"));
+  $("b-opt-search").value = "TR_radius";
+  $("b-opt-search").dispatchEvent(new w.Event("input"));
+  T.check("…a search", optRows().every(r => /TR_radius/.test(r.dataset.option)) && optRows().length >= 1, optRows().map(r => r.dataset.option));
+  d.querySelector('#b-opt-list input[data-option="TR_radius"]').click();
+  $("b-opt-add").click();
+  T.check("Add: TR_radius becomes a row, a double with its default (the count unchanged)", await until(() => w.tresBuild.hasRow("TR_radius"))
+    && /double/.test(d.querySelector('.b-orow[data-option="TR_radius"]').textContent) && $("b-n-configs").textContent === "145",
+    $("b-n-configs").textContent);
+  const trRow = () => d.querySelector('.b-orow[data-option="TR_radius"]');
+  trRow().querySelector(".b-mode").value = "range";
+  trRow().querySelector(".b-mode").dispatchEvent(new w.Event("change"));
+  const setv = (cls, v) => { const x = trRow().querySelector(cls); x.value = v; x.dispatchEvent(new w.Event("change")); };
+  setv(".b-lo", "1"); setv(".b-hi", "100"); setv(".b-n", "3"); setv(".b-scale", "log");
+  T.check("a log range 1 to 100 in 3 points: 1, 10, 100; 435 configurations", /1, 10, 100/.test(trRow().textContent)
+    && $("b-n-configs").textContent === "435", [trRow().textContent, $("b-n-configs").textContent]);
+  T.check("the dry run warns: UNO ignores TR_radius in 291 (a line search), 194 duplicates", await until(() => !$("b-inactive").hidden
+    && /TR_radius is not read in 291 of 435/.test($("b-inactive").textContent) && /194 of them duplicate/.test($("b-inactive").textContent)),
+    $("b-inactive").textContent);
+  d.querySelector('#b-inactive input[data-option="TR_radius"][value="merge"]').click();
+  T.check("merge duplicates: 241 configurations", await until(() => /^241 configurations/.test($("b-ncfg").textContent)
+    && /194 duplicates merged/.test($("b-ncfg").textContent)), $("b-ncfg").textContent);
+  [...d.querySelectorAll("#b-inactive button")].find(b => /Why/.test(b.textContent)).click();
+  T.check("why: the graph, TR_radius focused (its panel says when UNO reads it)", await until(() => !d.querySelector('[data-tab-view="graph"]').hidden
+    && w.tresPage.state.focus === "TR_radius") && w.tresPage.eventLog.items.some(e => e.type === "build-why"), w.tresPage.state.focus);
+  w.tresGraph.focus("LS_backtracking_ratio");
+  await until(() => w.tresPage.state.focus === "LS_backtracking_ratio");
+  const vary = () => d.querySelector("#panel button.vary");
+  T.check("a node's panel offers Vary in Build", await until(() => vary() && /Vary in Build/.test(vary().textContent)));
+  vary().click();
+  T.check("Vary in Build: Build's Configurations open, with the row, as the user's", await until(() => !d.querySelector('[data-tab-view="build"]').hidden
+    && !d.querySelector('[data-b-view="configs"]').hidden && w.tresBuild.hasRow("LS_backtracking_ratio"))
+    && w.tresPage.eventLog.items.some(e => e.type === "build-vary" && e.actor === "user"));
+  w.tresGraph.highlight(["filter_beta", "funnel_beta"], { mode: "only" });
+  await until(() => w.tresPage.state.highlight && w.tresPage.state.highlight.ids.length === 2);
+  T.check("the highlighted options: Vary these in Build", await until(() => vary() && /Vary these/.test(vary().textContent)));
+  vary().click();
+  T.check("…both become rows", await until(() => w.tresBuild.hasRow("filter_beta") && w.tresBuild.hasRow("funnel_beta")));
+
+  await w.tres.api("/api/selections", { method: "POST", body: { name: "legacy", spec: { problems: { set: "problems/sets/hs_model_all.json", paths: null },
+    configs: { matrix: { hessian_model: ["exact"], globalization_mechanism: ["LS"] }, presets: ["ipopt"], fixed: "linear_solver=MA57" },
+    settings: { time_limit: 5, tag: "legacy" } } } });
+  await w.tres.build.load({ name: "legacy" });
+  T.check("a selection saved in the older shape loads as rows: the same 25 configurations", await until(() => $("b-n-configs").textContent === "25")
+    && w.tresBuild.hasRow("linear_solver") && JSON.stringify(w.tresBuild.B.spec.configs.options.linear_solver) === '{"values":["MA57"]}',
+    [$("b-n-configs").textContent, w.tresBuild.B.spec.configs.options]);
+  const table = [[{ kind: "double" }, 1e-8, "1e-08"], [{ kind: "double" }, "1e-3", "0.001"], [{ kind: "double" }, 1e10, "10000000000"],
+    [{ kind: "double" }, "1E+16", "1e+16"], [{ kind: "double" }, 0.0001, "0.0001"], [{ kind: "double" }, "-0", "0"], [{ kind: "double" }, "2.50", "2.5"],
+    [{ kind: "double" }, "inf", "inf"], [{ kind: "integer" }, "7", "7"], [{ kind: "integer" }, 2.5, "3"], [{ kind: "integer" }, "-2.5", "-2"],
+    [{ kind: "boolean", values: ["true", "false"] }, true, "true"]];
+  const got = table.map(([m, v]) => w.tresBuild.canonValue("x", m, v));
+  T.check("values written as the server writes them (the same table)", JSON.stringify(got) === JSON.stringify(table.map(x => x[2])), got);
+  const pts = w.tresBuild.rangePoints("x", { kind: "double" }, { range: ["1e-8", "1e-4"], n: 5, scale: "log" });
+  T.check("…and ranges", JSON.stringify(pts) === JSON.stringify(["1e-08", "1e-07", "1e-06", "1e-05", "0.0001"]), pts);
+  const differ = Object.entries(sp.options).filter(([n, m]) => {
+    const node = w.tresPage.byId.get(n) || {};
+    return w.tresBuild.settableRule(n, { kind: node.kind, role: node.role, availability: node.availability }, sp.uno_version).ok !== m.settable;
+  }).map(([n]) => n);
+  T.check("which options can be varied: the page's rule and the server's agree", !differ.length, differ);
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
 });
 </script></body></html>

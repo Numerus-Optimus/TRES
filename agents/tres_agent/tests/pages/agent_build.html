@@ -28,7 +28,7 @@ T.main(async () => {
   const fake = w.fakeAdapter([
     { content: "", tool_calls: [{ name: "use_skill", arguments: { name: "build" } }] },
     { content: "", tool_calls: [{ name: "build_fill", arguments: { problems: { set: "problems/sets/hs_model_all.json", names: ["hs071", "hs001"] },
-      configs: { matrix: null, presets: ["ipopt"] }, settings: { tag: "agent-build", time_limit: 10 } } }] },
+      configs: { options: {}, presets: ["ipopt"] }, settings: { tag: "agent-build", time_limit: 10 } } }] },
     { content: "", tool_calls: [{ name: "build_preview", arguments: {} }] },
     { content: "", tool_calls: [{ name: "build_add", arguments: {} }, { name: "build_add", arguments: { to: "stage" } }] },
     { content: "Added 2 solves." },
@@ -55,7 +55,7 @@ T.main(async () => {
 
   // the form's options on the option graph, from the chat
   const fake2 = w.fakeAdapter([
-    { content: "", tool_calls: [{ name: "build_fill", arguments: { configs: { matrix: { hessian_model: "all", globalization_mechanism: "all" }, presets: ["ipopt"] } } }] },
+    { content: "", tool_calls: [{ name: "build_fill", arguments: { configs: { options: { hessian_model: "all", globalization_mechanism: "all" }, presets: ["ipopt"] } } }] },
     { content: "", tool_calls: [{ name: "show_build_on_graph", arguments: {} }] },
     { content: "These are the options your configurations set." },
   ]);
@@ -64,8 +64,31 @@ T.main(async () => {
   d.getElementById("chat-form").requestSubmit();
   T.check("the second turn ends", await waitIdle());
   const hl = w.tresGraph.view().highlight;
-  T.check("the Build form's options highlighted on the graph (the ingredients and the preset)", hl && ["preset", "hessian_model", "globalization_mechanism"]
-    .every(id => hl.ids.includes(id)), hl);
+  T.check("the Build form's options highlighted on the graph (its rows and the preset), labelled with their number of values",
+    hl && ["preset", "hessian_model", "globalization_mechanism"].every(id => hl.ids.includes(id))
+    && hl.labels && hl.labels.hessian_model === "×5" && hl.labels.globalization_mechanism === "×2" && hl.labels.preset === "×1", hl);
+
+  // a row added (the graph's "Vary in Build", from the chat), the options UNO would ignore, and why
+  const fake3 = w.fakeAdapter([
+    { content: "", tool_calls: [{ name: "config_space", arguments: { query: "TR_radius" } },
+      { name: "build_vary", arguments: { options: [{ TR_radius: { range: [1, 100], n: 3, scale: "log" } }] } }] },
+    { content: "", tool_calls: [{ name: "build_preview", arguments: {} }] },
+    { content: "", tool_calls: [{ name: "show_build_on_graph", arguments: { option: "TR_radius" } }] },
+    { content: "TR_radius is not read with a line search: those configurations are duplicates." },
+  ]);
+  A().useAdapter(fake3, "fake-model");
+  d.getElementById("chat-input").value = "also vary TR_radius from 1 to 100, log, 3 points";
+  d.getElementById("chat-form").requestSubmit();
+  T.check("the third turn ends", await waitIdle());
+  const r1 = fake3.calls[1].messages.filter(m => m.role === "tool").slice(-2).map(m => JSON.parse(m.content));
+  T.check("config_space finds TR_radius (numeric, its default); build_vary adds it as a row", r1[0].options && r1[0].options[0].name === "TR_radius"
+    && r1[0].options[0].kind === "double" && r1[1].added.includes("TR_radius") && w.tresBuild.hasRow("TR_radius"), r1);
+  const r2 = JSON.parse(fake3.calls[2].messages.filter(m => m.role === "tool").at(-1).content);
+  const tr = (r2.inactive || []).find(x => x.option === "TR_radius");
+  T.check("the preview says UNO ignores TR_radius in the line-search configurations (and the ipopt ones)", tr && tr.configs > 0
+    && tr.duplicates > 0 && tr.reason === "not read", r2.inactive);
+  T.check("why, on the graph: TR_radius focused", w.tresGraph.view().focus === "TR_radius", w.tresGraph.view().focus);
+  T.check("logged as the agent's", w.tresPage.eventLog.items.some(e => e.type === "build-vary" && e.actor === "agent"));
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
 });
 </script></body></html>

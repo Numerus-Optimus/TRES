@@ -29,7 +29,7 @@ const tresBuild = (() => {
     const d = B.library.defaults || {};
     return {
       problems: { set: (d.problems || {}).set || null, paths: null },      // paths: null = every problem of the set
-      configs: { matrix: "all", presets: [], fixed: "", include_deferred: false, list: [] },
+      configs: normalizeConfigs(d.configs || "all"),
       settings: Object.assign({ time_limit: 20, threads: 1, repeats: 1, again: false, tag: "" }, d.settings || {}),
     };
   }
@@ -107,59 +107,336 @@ const tresBuild = (() => {
     $("b-set").value = set;
   }
 
-  // ---- configurations ----
-  function matrixValues(ing) {
-    const m = B.spec.configs.matrix;
-    if (m === null) return [];
-    if (m === "all" || !m || m[ing] === undefined || m[ing] === "all") return B.library.space.ingredients[ing].slice();
-    return m[ing].slice();
+  // ---- configurations (plans/build_options.md): any UNO option, as rows of values ----
+  const INGS = () => Object.keys((B.library.space || {}).ingredients || {});
+  const KIND_CLS = { ingredient: "ingredient", solver: "discrete", categorical: "discrete", boolean: "discrete", string: "discrete",
+    double: "numeric", integer: "numeric" };
+  const NOT_VARIED = { output: "an output option: it changes what UNO prints, which the runner reads", input: "an input option (a file of options)",
+    interface_only: "the preset: see Presets", dead_in_build: "has no effect in this UNO build", single_value: "has a single value" };
+  const NUM_RE = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$|^[+-]?inf$/i;
+
+  /** An option's catalogue facts: the helper's (space.options), else the graph's node. */
+  function optMeta(name) {
+    const sp = B.library.space;
+    if (sp && sp.options && sp.options[name]) return Object.assign({ name }, sp.options[name]);
+    const n = typeof byId !== "undefined" ? byId.get(name) : null;
+    if (!n || n.type !== "option") return null;
+    return { name, kind: n.kind, values: n.values || null, default: n.default, group: n.group, role: n.role, availability: n.availability };
   }
 
-  function deferredCount(combos) {
-    // the deferred rules are option-only ("all" of "option in"): count the combinations they catch
-    const rules = (B.library.space.deferred || []).map(r => (r.when && r.when.all) || []);
-    return combos.filter(c => rules.some(all => all.length && all.every(x => x.option && (x.in || []).includes(c[x.option])))).length;
+  /** Whether Build may vary an option, and why not (the same rule as library.settable). */
+  function settableRule(name, m, version) {
+    if (!m) return { ok: false, why: "not a UNO option" };
+    if (name === "time_limit") return { ok: false, why: "the time limit is set in Settings" };
+    if (m.kind === "string") return { ok: false, why: "free text (a path), not varied" };
+    if (NOT_VARIED[m.role]) return { ok: false, why: NOT_VARIED[m.role] };
+    if (version && m.availability && !m.availability.includes(version)) return { ok: false, why: `not in UNO ${version}` };
+    return { ok: true, why: null };
+  }
+  function settable(nodeOrName) {
+    const name = typeof nodeOrName === "string" ? nodeOrName : nodeOrName && nodeOrName.id;
+    const m = optMeta(name);
+    if (m && m.settable !== undefined) return { ok: !!m.settable, why: m.why || null };
+    const v = (B.library.space && B.library.space.uno_version) || (typeof GRAPH !== "undefined" && GRAPH.meta ? GRAPH.meta.uno_version : null);
+    return settableRule(name, m, v);
   }
 
+  /** A number written as configurations carry it (as Python's repr, less a trailing ".0"). */
+  function canonNumber(x) {
+    if (x === 0 || Object.is(x, -0)) return "0";
+    if (!isFinite(x)) return x > 0 ? "inf" : "-inf";
+    const [mant, ex] = x.toExponential().split("e");
+    const e = Number(ex), neg = mant.startsWith("-"), digits = mant.replace("-", "").replace(".", "");
+    let out;
+    if (e < -4 || e >= 16) {
+      out = (digits.length > 1 ? `${digits[0]}.${digits.slice(1)}` : digits) + `e${e < 0 ? "-" : "+"}${String(Math.abs(e)).padStart(2, "0")}`;
+    } else if (e < 0) {
+      out = "0." + "0".repeat(-e - 1) + digits;
+    } else if (digits.length <= e + 1) {
+      out = digits + "0".repeat(e + 1 - digits.length);
+    } else {
+      out = digits.slice(0, e + 1) + "." + digits.slice(e + 1);
+    }
+    return (neg ? "-" : "") + out;
+  }
+
+  /** One value of an option, checked; throws an Error with what is wrong. */
+  function canonValue(name, m, v, notes) {
+    if (m.kind === "double" || m.kind === "integer") {
+      let x;
+      if (typeof v === "number") x = v;
+      else { const t = String(v).trim(); if (!NUM_RE.test(t)) throw new Error(`${name}: ${JSON.stringify(v)} is not a number`); x = Number(t.replace(/^([+-]?)inf$/i, "$1Infinity")); }
+      if (Number.isNaN(x)) throw new Error(`${name}: not a number`);
+      if (m.kind === "integer") {
+        if (!isFinite(x)) throw new Error(`${name}: an integer, not ${v}`);
+        const i = Math.floor(x + 0.5);
+        if (i !== x && notes) notes.push(`${name}: ${v} rounded to ${i} (an integer option)`);
+        return String(i);
+      }
+      return canonNumber(x);
+    }
+    const t = typeof v === "boolean" ? String(v) : (typeof v === "number" && Number.isInteger(v) ? String(v) : String(v).trim());
+    if (m.values && !m.values.includes(t)) throw new Error(`${name}: unknown value ${JSON.stringify(t)}; one of ${m.values.join(", ")}`);
+    return t;
+  }
+
+  function rangePoints(name, m, spec, notes) {
+    const lim = ((B.library.space || {}).limits || {}).range_points || 100;
+    if (m.kind !== "double" && m.kind !== "integer") throw new Error(`${name}: a range is for numeric options`);
+    const [loS, hiS] = spec.range || [];
+    const lo = Number(canonValue(name, { kind: "double" }, loS)), hi = Number(canonValue(name, { kind: "double" }, hiS));
+    const n = Number(spec.n), scale = spec.scale || "linear";
+    if (!Number.isInteger(n) || n < 1 || n > lim) throw new Error(`${name}: 1 to ${lim} points, not ${spec.n}`);
+    if (lo > hi) throw new Error(`${name}: the range starts above its end`);
+    if (scale === "log" && (lo <= 0 || hi <= 0)) throw new Error(`${name}: a log range needs both ends > 0`);
+    if (!isFinite(lo) || !isFinite(hi)) throw new Error(`${name}: a range needs finite ends`);
+    let pts;
+    if (n === 1) pts = [lo];
+    else {
+      const mid = [];
+      for (let i = 1; i < n - 1; i++) {
+        const x = scale === "log" ? 10 ** (Math.log10(lo) + (Math.log10(hi) - Math.log10(lo)) * i / (n - 1)) : lo + (hi - lo) * i / (n - 1);
+        mid.push(Number(x.toPrecision(12)));
+      }
+      pts = [lo, ...mid, hi];
+    }
+    const out = [...new Set(pts.map(x => canonValue(name, m, x)))];
+    if (out.length < n && notes) notes.push(`${name}: ${n} points give ${out.length} distinct integers`);
+    return out;
+  }
+
+  /** A configs spec in its current shape (the older matrix/fixed shapes converted). */
+  function normalizeConfigs(c) {
+    const ings = INGS().length ? INGS() : ["constraint_relaxation_strategy", "inequality_handling_method", "hessian_model",
+      "inertia_correction_strategy", "globalization_mechanism", "globalization_strategy"];
+    const out = { options: {}, product: true, presets: [], list: [], include_deferred: false, inactive: {} };
+    if (c === "all" || c === undefined || c === null) { ings.forEach(k => { out.options[k] = { values: "all" }; }); return out; }
+    if (Array.isArray(c)) { out.list = c.slice(); return out; }
+    out.presets = (c.presets || []).slice();
+    out.list = (c.list || []).slice();
+    out.include_deferred = !!c.include_deferred;
+    Object.entries(c.inactive || {}).forEach(([k, v]) => { if (v === "merge") out.inactive[k] = "merge"; });
+    const spec = v => (v && typeof v === "object" && !Array.isArray(v) && ("values" in v || "range" in v)) ? JSON.parse(JSON.stringify(v))
+      : v === "all" ? { values: "all" } : Array.isArray(v) ? { values: v.slice() } : { values: [v] };
+    if ("matrix" in c || "fixed" in c) {
+      if (c.matrix === null || c.matrix === undefined) out.product = false;
+      else ings.forEach(k => { const v = c.matrix === "all" ? "all" : (c.matrix[k] === undefined ? "all" : c.matrix[k]); out.options[k] = { values: v }; });
+      const fixed = typeof c.fixed === "string" ? Object.fromEntries(c.fixed.split("\n").map(l => l.split("#")[0].trim()).filter(Boolean)
+        .map(l => { const i = l.indexOf("="); return [l.slice(0, i).trim(), l.slice(i + 1).trim()]; })) : (c.fixed || {});
+      if (Object.keys(fixed).length && out.list.length) out.list = out.list.map(x => Object.assign({}, x, fixed));
+      Object.entries(fixed).forEach(([k, v]) => { out.options[k] = { values: [String(v)] }; });
+      return out;
+    }
+    Object.entries(c.options || {}).forEach(([k, v]) => { out.options[k] = spec(v); });
+    if ("product" in c) out.product = !!c.product;
+    return out;
+  }
+
+  /** A row's values (canonical), or its errors. */
+  function rowValues(name) {
+    const m = optMeta(name), vs = B.spec.configs.options[name] || {}, notes = [];
+    try {
+      if (!m) throw new Error(`${name}: not a UNO option`);
+      if (vs.range) return { values: rangePoints(name, m, vs, notes), notes };
+      if (vs.values === "all" || vs.values === undefined) {
+        if (!m.values) throw new Error(`${name}: give its values (a list or a range)`);
+        return { values: m.values.slice(), notes };
+      }
+      if (!Array.isArray(vs.values) || !vs.values.length) throw new Error(`${name}: choose at least one value`);
+      return { values: [...new Set(vs.values.map(v => canonValue(name, m, v, notes)))], notes };
+    } catch (e) { return { values: [], error: String(e.message || e), notes }; }
+  }
+  const hasRow = name => !!(B.spec && B.spec.configs.options[name]);
+
+  /** The page's count: the product, less the deferred combinations, plus the presets (with the
+   *  non-ingredient rows) and the list; the helper's dry run gives the exact one. */
   function configCount() {
     const sp = B.library.space;
-    if (!sp) return { configs: 0, deferred: 0 };
-    let combos = [];
-    if (B.spec.configs.matrix !== null) {
-      combos = [{}];
-      for (const ing of Object.keys(sp.ingredients)) {
-        const vals = matrixValues(ing), next = [];
-        for (const c of combos) for (const v of vals) next.push(Object.assign({}, c, { [ing]: v }));
-        combos = next;
+    if (!sp || !B.spec) return { configs: 0, deferred: 0 };
+    const c = B.spec.configs, ings = new Set(INGS());
+    const rows = Object.keys(c.options).map(n => [n, rowValues(n).values]);
+    const prod = xs => xs.reduce((t, x) => t * x, 1);
+    let P = 0, D = 0;
+    if (c.product !== false && rows.length) {
+      P = prod(rows.map(([, v]) => v.length));
+      if (!c.include_deferred && P) {
+        const ingRows = rows.filter(([n]) => ings.has(n)), other = prod(rows.filter(([n]) => !ings.has(n)).map(([, v]) => v.length));
+        let combos = [{}];
+        for (const [n, vals] of ingRows) { const next = []; for (const x of combos) for (const v of vals) next.push(Object.assign({}, x, { [n]: v })); combos = next; }
+        const rules = (sp.deferred || []).map(r => (r.when && r.when.all) || []);
+        D = combos.filter(x => rules.some(all => all.length && all.every(y => y.option && y.option in x && (y.in || []).includes(x[y.option])))).length * other;
       }
     }
-    const deferred = B.spec.configs.include_deferred ? 0 : deferredCount(combos);
-    const n = combos.length - deferred + (B.spec.configs.presets || []).length + (B.spec.configs.list || []).length;
-    return { configs: n, deferred };
+    const side = prod(rows.filter(([n]) => !ings.has(n)).map(([, v]) => v.length));
+    return { configs: P - D + (c.presets || []).length * side + (c.list || []).length, deferred: D };
+  }
+
+  // ---- drawing the two columns ----
+  function renderOptions() {
+    const sp = B.library.space;
+    const t = $("b-opt-list");
+    t.replaceChildren();
+    const head = el("tr");
+    ["", "Option", "Kind", "Group", "Default"].forEach(h => head.append(el("th", h)));
+    t.append(head);
+    const q = $("b-opt-search").value.trim().toLowerCase(), g = $("b-opt-group").value, only = $("b-opt-settable").checked;
+    let shown = 0, total = 0;
+    for (const [name, m] of Object.entries(sp.options || {})) {
+      total++;
+      const cls = KIND_CLS[m.kind] || "discrete";
+      if (q && !name.toLowerCase().includes(q) && !(m.group || "").toLowerCase().includes(q)) continue;
+      if (g.startsWith("cls:") && cls !== g.slice(4)) continue;
+      if (g.startsWith("group:") && m.group !== g.slice(6)) continue;
+      if (only && !m.settable) continue;
+      shown++;
+      const tr = el("tr");
+      tr.dataset.option = name;
+      const cb = el("input");
+      cb.type = "checkbox";
+      cb.dataset.option = name;
+      cb.disabled = !m.settable || hasRow(name);
+      if (!m.settable) { tr.classList.add("off"); tr.title = m.why; }
+      if (hasRow(name)) { tr.classList.add("in"); tr.title = "in Building with"; }
+      const td = el("td");
+      td.append(cb);
+      tr.append(td, el("td", name), el("td", m.kind), el("td", m.group || ""), el("td", m.default ?? (m.values ? "(preset's)" : "")));
+      tr.addEventListener("dblclick", () => { if (m.settable && !hasRow(name)) vary([name], "page"); });
+      t.append(tr);
+    }
+    $("b-opt-shown").textContent = `(${fmt(shown)} of ${fmt(total)} shown)`;
+  }
+
+  function fillGroups() {
+    const s = $("b-opt-group");
+    if (s.options.length) return;
+    const add = (v, text, parent) => { const o = el("option", text); o.value = v; (parent || s).append(o); };
+    add("", "every option");
+    const k = el("optgroup"); k.label = "kind"; s.append(k);
+    add("cls:ingredient", "ingredients", k); add("cls:discrete", "discrete", k); add("cls:numeric", "numeric", k);
+    const gr = el("optgroup"); gr.label = "catalogue group"; s.append(gr);
+    [...new Set(Object.values(B.library.space.options || {}).map(m => m.group).filter(Boolean))].sort().forEach(x => add(`group:${x}`, x, gr));
+  }
+
+  function renderRows() {
+    const box = $("b-rows");
+    box.replaceChildren();
+    const c = B.spec.configs;
+    $("b-combine").checked = c.product !== false;
+    for (const name of Object.keys(c.options)) {
+      const m = optMeta(name) || { kind: "?" }, vs = c.options[name], rv = rowValues(name);
+      const row = el("div", null, "b-orow");
+      row.dataset.option = name;
+      const head = el("div", null, "b-ohead");
+      const nm = el("button", name, "b-oname b-link");
+      nm.type = "button";
+      nm.title = "Show it on the graph";
+      nm.addEventListener("click", () => tres.build.showOnGraph({ option: name }, { via: "page" }).catch(e => note(String(e.message || e), true)));
+      const rm = el("button", "×");
+      rm.type = "button";
+      rm.title = `Remove ${name}`;
+      rm.className = "b-link";
+      rm.addEventListener("click", () => { delete c.options[name]; delete c.inactive[name]; changed("page"); });
+      head.append(nm, el("span", m.kind, "b-kind"), el("span", rv.error ? "no values" : `${rv.values.length} value${rv.values.length === 1 ? "" : "s"}`, "b-nvals"), rm);
+      row.append(head);
+      const vals = el("div", null, "b-vals");
+      if (KIND_CLS[m.kind] !== "numeric") {
+        const on = new Set(rv.values);
+        for (const v of m.values || []) {
+          const chip = el("button", v, "b-chip" + (on.has(v) ? " on" : ""));
+          chip.type = "button";
+          chip.dataset.option = name;
+          chip.dataset.value = v;
+          chip.addEventListener("click", () => toggleValue(name, v, "page"));
+          vals.append(chip);
+        }
+      } else {
+        const mode = el("select", null, "b-mode");
+        [["list", "values"], ["range", "range"]].forEach(([v, t]) => { const o = el("option", t); o.value = v; mode.append(o); });
+        mode.value = vs.range ? "range" : "list";
+        mode.addEventListener("change", () => {
+          const cur = rowValues(name).values;
+          c.options[name] = mode.value === "range"
+            ? { range: [cur[0] ?? m.default ?? "1", cur[cur.length - 1] ?? m.default ?? "1"], n: Math.max(2, cur.length || 3), scale: "linear" }
+            : { values: cur.length ? cur : (m.default != null ? [m.default] : []) };
+          changed("page");
+        });
+        vals.append(mode);
+        if (vs.range) {
+          const inp = (cls, val, w) => { const x = el("input", null, cls); x.value = val; x.size = w; return x; };
+          const lo = inp("b-lo", vs.range[0], 8), hi = inp("b-hi", vs.range[1], 8), n = inp("b-n", vs.n, 3);
+          n.type = "number"; n.min = 1;
+          const sc = el("select", null, "b-scale");
+          ["linear", "log"].forEach(v => { const o = el("option", v); o.value = v; sc.append(o); });
+          sc.value = vs.scale || "linear";
+          const set = () => { c.options[name] = { range: [lo.value.trim(), hi.value.trim()], n: Number(n.value), scale: sc.value }; changed("page"); };
+          [lo, hi, n, sc].forEach(x => x.addEventListener("change", set));
+          vals.append(el("span", "from"), lo, el("span", "to"), hi, el("span", "in"), n, el("span", "points,"), sc);
+          if (!rv.error) vals.append(el("span", rv.values.join(", "), "b-points muted"));
+        } else {
+          const li = el("input", null, "b-list");
+          li.value = (Array.isArray(vs.values) ? vs.values : []).join(", ");
+          li.placeholder = "comma-separated, e.g. 1e-8, 1e-6";
+          li.addEventListener("change", () => { c.options[name] = { values: li.value.split(",").map(x => x.trim()).filter(Boolean) }; changed("page"); });
+          vals.append(li);
+        }
+      }
+      row.append(vals);
+      if (rv.error) row.append(el("div", rv.error, "b-err"));
+      (rv.notes || []).forEach(t => row.append(el("div", t, "muted")));
+      box.append(row);
+    }
+    if (!Object.keys(c.options).length) box.append(el("p", "No rows: add options from the left (or use only presets below).", "muted"));
+  }
+
+  function renderInactive() {
+    const box = $("b-inactive"), pv = B.preview;
+    box.replaceChildren();
+    const list = (pv && !pv.error && pv.inactive) || [];
+    box.hidden = !list.length;
+    if (!list.length) return;
+    box.append(el("strong", "UNO would ignore some options in some configurations:"));
+    const ul = el("ul");
+    for (const x of list) {
+      const li = el("li");
+      li.append(el("span", `${x.option} is ${x.reason === "no effect" ? "read but has no effect" : "not read"} in ${fmt(x.configs)} of `
+        + `${fmt(x.of)} configurations${x.when ? ` (it needs: ${x.when})` : ""}`
+        + (x.duplicates ? `: ${fmt(x.duplicates)} of them duplicate others in effect.` : ".")
+        + (x.decision === "merge" ? ` Merged: ${fmt(x.merged)} fewer.` : "")));
+      const why = el("button", "Why? show on the graph");
+      why.type = "button";
+      why.addEventListener("click", () => tres.build.showOnGraph({ option: x.option }, { via: "page" }).catch(e => note(String(e.message || e), true)));
+      li.append(why);
+      for (const [v, t] of [["keep", "keep all"], ["merge", "merge duplicates"]]) {
+        const lab = el("label");
+        const r = el("input");
+        r.type = "radio";
+        r.name = `b-inact-${x.option}`;
+        r.value = v;
+        r.dataset.option = x.option;
+        r.checked = (B.spec.configs.inactive[x.option] || "keep") === v;
+        r.addEventListener("change", () => {
+          if (v === "merge") B.spec.configs.inactive[x.option] = "merge"; else delete B.spec.configs.inactive[x.option];
+          changed("page");
+        });
+        lab.append(r, document.createTextNode(` ${t}`));
+        li.append(lab);
+      }
+      const rm = el("button", `remove ${x.option}`);
+      rm.type = "button";
+      rm.addEventListener("click", () => { delete B.spec.configs.options[x.option]; delete B.spec.configs.inactive[x.option]; changed("page"); });
+      li.append(rm);
+      ul.append(li);
+    }
+    box.append(ul);
   }
 
   function renderConfigs() {
     const sp = B.library.space;
     if (!sp) return;
-    const box = $("b-matrix");
-    box.replaceChildren();
-    const useMatrix = B.spec.configs.matrix !== null;
-    $("b-usematrix").checked = useMatrix;
-    for (const [ing, values] of Object.entries(sp.ingredients)) {
-      const row = el("div", null, "b-row");
-      row.append(el("span", ing, "b-ing"));
-      const on = new Set(matrixValues(ing));
-      for (const v of values) {
-        const chip = el("button", v, "b-chip" + (useMatrix && on.has(v) ? " on" : ""));
-        chip.type = "button";
-        chip.disabled = !useMatrix;
-        chip.dataset.ing = ing;
-        chip.dataset.value = v;
-        chip.addEventListener("click", () => toggleValue(ing, v, "page"));
-        row.append(chip);
-      }
-      box.append(row);
-    }
+    fillGroups();
+    renderOptions();
+    renderRows();
+    renderInactive();
     const pr = $("b-presets");
     pr.replaceChildren();
     for (const name of Object.keys(sp.presets).sort()) {
@@ -177,23 +454,56 @@ const tresBuild = (() => {
       lab.append(cb, document.createTextNode(` ${name}`));
       pr.append(lab);
     }
-    $("b-fixed").value = typeof B.spec.configs.fixed === "string" ? B.spec.configs.fixed
-      : Object.entries(B.spec.configs.fixed || {}).map(([k, v]) => `${k}=${v}`).join("\n");
+    const nl = (B.spec.configs.list || []).length;
+    $("b-list-note").hidden = !nl;
+    $("b-list-note").textContent = nl ? `and ${nl} configuration(s) given one by one (by the agent or a saved selection)` : "";
     $("b-include-deferred").checked = !!B.spec.configs.include_deferred;
-    const c = configCount();
-    $("b-ncfg").textContent = `${fmt(c.configs)} configuration${c.configs === 1 ? "" : "s"}`
-      + (c.deferred ? ` (${fmt(c.deferred)} deferred left out: UNO ${sp.uno_version} refuses them)` : "");
+    const pv = B.preview && !B.preview.error ? B.preview : null;
+    const cc = pv && pv.config_counts ? { configs: pv.config_counts.configs, deferred: pv.config_counts.deferred, merged: pv.config_counts.merged,
+      refused: pv.config_counts.refused } : configCount();
+    $("b-ncfg").textContent = `${fmt(cc.configs)} configuration${cc.configs === 1 ? "" : "s"}`
+      + (cc.deferred ? ` (${fmt(cc.deferred)} deferred left out: UNO ${sp.uno_version} refuses them)` : "")
+      + (cc.merged ? ` · ${fmt(cc.merged)} duplicates merged` : "") + (cc.refused ? ` · ${fmt(cc.refused)} refused` : "");
+    const warn = [...((pv && pv.config_warnings) || []), ...((pv && pv.errors) || [])];
+    $("b-warn").hidden = !warn.length;
+    $("b-warn").textContent = warn.length ? `Notes: ${warn.slice(0, 4).join("; ")}${warn.length > 4 ? "; …" : ""}` : "";
   }
 
-  function toggleValue(ing, v, via) {
-    const sp = B.library.space;
-    let m = B.spec.configs.matrix;
-    if (m === "all" || !m) m = Object.fromEntries(Object.keys(sp.ingredients).map(k => [k, "all"]));
-    const cur = new Set(m[ing] === "all" || m[ing] === undefined ? sp.ingredients[ing] : m[ing]);
+  function toggleValue(name, v, via) {
+    const m = optMeta(name), c = B.spec.configs;
+    const cur = new Set(rowValues(name).values);
     if (cur.has(v)) cur.delete(v); else cur.add(v);
-    m[ing] = cur.size === sp.ingredients[ing].length ? "all" : sp.ingredients[ing].filter(x => cur.has(x));
-    B.spec.configs.matrix = Object.values(m).every(x => x === "all") ? "all" : m;
+    c.options[name] = { values: cur.size === (m.values || []).length ? "all" : (m.values || []).filter(x => cur.has(x)) };
     changed(via);
+  }
+
+  /** Add options as rows (discrete: every value; numeric: the default), or show those already
+   *  there; then open Configurations at the first. Returns what happened. */
+  async function vary(names, via = "page", { remove = [] } = {}) {
+    await ensure();
+    const c = B.spec.configs, out = { added: [], already: [], refused: [], removed: [] };
+    for (const name of remove || []) if (c.options[name]) { delete c.options[name]; delete c.inactive[name]; out.removed.push(name); }
+    for (const item of names || []) {
+      const [name, spec] = typeof item === "string" ? [item, null] : Object.entries(item)[0] || [];
+      const st = settable(name);
+      if (!st.ok) { out.refused.push({ option: name, why: st.why }); continue; }
+      const m = optMeta(name);
+      if (spec) { c.options[name] = normalizeConfigs({ options: { [name]: spec } }).options[name]; out.added.push(name); continue; }
+      if (c.options[name]) { out.already.push(name); continue; }
+      c.options[name] = KIND_CLS[m.kind] === "numeric" ? { values: m.default != null ? [m.default] : [] } : { values: "all" };
+      out.added.push(name);
+    }
+    if (out.added.length || out.removed.length) changed(via);
+    if (via !== "agent") {
+      if (typeof tresShell !== "undefined" && tresShell.active() !== "build") tresShell.show("build", { via: via === "graph" ? "graph" : "build" });
+      showSub("configs");
+      const first = out.added[0] || out.already[0];
+      setTimeout(() => {
+        const row = first && document.querySelector(`.b-orow[data-option="${first}"]`);
+        if (row) { row.scrollIntoView({ block: "nearest" }); row.classList.add("flash"); setTimeout(() => row.classList.remove("flash"), 1500); }
+      }, 0);
+    }
+    return Object.assign(out, { configs: configCount().configs });
   }
 
   // ---- settings ----
@@ -239,12 +549,13 @@ const tresBuild = (() => {
     if (pv.error) { box.append(el("p", pv.error, "bad")); return; }
     const ul = el("ul");
     [[`Problems: ${fmt(pv.problems)}${pv.missing.length ? ` (${pv.missing.length} missing on this machine: ${pv.missing.slice(0, 8).join(", ")}${pv.missing.length > 8 ? ", …" : ""})` : ""}`],
-     [`Configurations: ${fmt(pv.configs)}${pv.deferred ? `; ${fmt(pv.deferred)} deferred left out` : ""}${pv.errors.length ? `; refused: ${pv.errors.slice(0, 3).join("; ")}` : ""}`],
+     [`Configurations: ${fmt(pv.configs)}${pv.deferred ? `; ${fmt(pv.deferred)} deferred left out` : ""}${pv.config_counts && pv.config_counts.merged ? `; ${fmt(pv.config_counts.merged)} duplicates merged` : ""}${pv.errors.length ? `; refused: ${pv.errors.slice(0, 3).join("; ")}` : ""}`],
+     ...((pv.inactive || []).map(x => [`${x.option}: ignored by UNO in ${fmt(x.configs)} of ${fmt(x.of)} configurations (${fmt(x.duplicates)} duplicates; ${x.decision === "merge" ? "merged" : "kept"})`])),
      [`Settings: ${B.spec.settings.time_limit} s, ${B.spec.settings.threads} thread(s), ${B.spec.settings.repeats} repeat(s)${B.spec.settings.again ? ", again (a new round)" : ""}, tag ${B.spec.settings.tag || "(none yet)"}`],
      [`Solves: ${fmt(pv.solves)}: ${fmt(pv.new)} new, ${fmt(pv.already_done)} already done, ${fmt(pv.already_pending)} already pending`],
     ].forEach(([t]) => ul.append(el("li", t)));
     if (pv.estimate) ul.append(el("li", `Estimate: ${pv.estimate.solve_hours.toFixed(2)} CPU hours = ${pv.estimate.node_hours_improv.toFixed(2)} node hours on Improv (${pv.estimate.cores_improv} solves at once), ${pv.estimate.minutes_here != null ? `about ${Math.round(pv.estimate.minutes_here)} min on ${((tres.pools.current() || {}).machine || "local") === "local" ? "this machine" : (tres.pools.current() || {}).machine} (${pv.estimate.cores_here} at once)` : "no runners on that machine's login node: jobs only"}; ${pv.estimate.per_solve_s} s per solve, ${pv.estimate.from}.`));
-    (pv.warnings || []).forEach(w => ul.append(el("li", w, "bad")));
+    [...(pv.warnings || []), ...(pv.config_warnings || [])].forEach(w => ul.append(el("li", w, "bad")));
     box.append(ul);
   }
 
@@ -269,9 +580,14 @@ const tresBuild = (() => {
 
   async function dryRun() {
     if (!tres.pools.current() || !B.spec) return null;
-    try { B.preview = await tres.build.preview({}); }
-    catch (e) { B.preview = { error: String(e.message || e) }; }
+    const seq = (B.dryseq = (B.dryseq || 0) + 1);
+    let pv;
+    try { pv = await tres.build.preview({}); }
+    catch (e) { pv = { error: String(e.message || e) }; }
+    if (seq !== B.dryseq) return B.preview;          // a newer dry run was asked for meanwhile
+    B.preview = pv;
     renderBar();
+    renderConfigs();
     renderReview();
     return B.preview;
   }
@@ -347,7 +663,14 @@ const tresBuild = (() => {
         s.problems.paths = B.library.problems.filter(p => want.has(p.name)).map(p => p.path);
       }
     }
-    if (part.configs) Object.assign(s.configs, JSON.parse(JSON.stringify(part.configs)));
+    if (part.configs) {
+      const c = part.configs;
+      if (c === "all" || Array.isArray(c) || "matrix" in c || "fixed" in c) s.configs = normalizeConfigs(c);   // an older shape: the whole
+      else {
+        const n = normalizeConfigs(c);
+        for (const k of ["options", "product", "presets", "list", "include_deferred", "inactive"]) if (k in c) s.configs[k] = n[k];
+      }
+    }
     if (part.settings) Object.assign(s.settings, part.settings);
     changed(via);
     return spec();
@@ -390,8 +713,14 @@ const tresBuild = (() => {
     for (const id of ["b-constrained", "b-subset"]) $(id).addEventListener("change", renderProblems);
     $("b-all").addEventListener("click", () => togglePaths(B.library.problems.filter(p => passes(p, filters())).map(p => p.path), true, "page"));
     $("b-none").addEventListener("click", () => togglePaths(B.library.problems.filter(p => passes(p, filters())).map(p => p.path), false, "page"));
-    $("b-usematrix").addEventListener("change", ev => { B.spec.configs.matrix = ev.target.checked ? "all" : null; changed("page"); });
-    $("b-fixed").addEventListener("change", ev => { B.spec.configs.fixed = ev.target.value; changed("page"); });
+    $("b-combine").addEventListener("change", ev => { B.spec.configs.product = ev.target.checked; changed("page"); });
+    $("b-opt-search").addEventListener("input", renderOptions);
+    for (const id of ["b-opt-group", "b-opt-settable"]) $(id).addEventListener("change", renderOptions);
+    $("b-opt-add").addEventListener("click", () => {
+      const names = [...document.querySelectorAll("#b-opt-list input[type=checkbox]:checked")].map(x => x.dataset.option);
+      if (!names.length) return note("tick options on the left first", true);
+      tres.build.vary({ options: names }, { via: "page" }).catch(e => note(String(e.message || e), true));
+    });
     $("b-include-deferred").addEventListener("change", ev => { B.spec.configs.include_deferred = ev.target.checked; changed("page"); });
     for (const id of ["b-tl", "b-threads", "b-repeats", "b-again", "b-tag"]) $(id).addEventListener("change", () => { readSettings(); changed("page"); });
     $("b-graph").addEventListener("click", () => tres.build.showOnGraph({}, { via: "page" }).catch(e => note(String(e.message || e), true)));
@@ -433,13 +762,16 @@ const tresBuild = (() => {
       } catch (e) { note(String(e.message || e), true); }
     });
     tres.on("pool", () => { B.preview = null; if (B.spec) changed("auto"); });
-    try { await ensure(); render(); showSub("problems"); listSelections().catch(() => {}); dryRun(); }
+    try { await ensure(); render(); showSub(B.sub || "problems"); listSelections().catch(() => {}); dryRun(); }
     catch (e) { note(String(e.message || e), true); B.started = false; B.retry = true; }   // shown again: try again
   }
 
-  return { B, start, spec, fill, render, dryRun, showSub, ensure, chosenPaths, configCount, add, chooseTo, addTo, TO_KEY };
+  return { B, start, spec, fill, render, dryRun, showSub, ensure, chosenPaths, configCount, add, chooseTo, addTo, TO_KEY,
+    vary, settable, settableRule, hasRow, rowValues, canonNumber, canonValue, rangePoints, normalizeConfigs, optMeta };
 })();
 window.tresBuild = tresBuild;
 registerEventDescriber("build", e => `changed the Build form (now ${e.summary || "…"})`);
+registerEventDescriber("build-vary", e => `added ${(e.added || []).join(", ") || "no option"} to Build's configurations${(e.refused || []).length ? ` (refused: ${e.refused.join(", ")})` : ""}`);
+registerEventDescriber("build-why", e => `showed on the graph why UNO ignores ${e.option}`);
 // after tresAgent.boot() (same script as tresShell.start()) has stored the session token
 tresShell.onShow("build", () => setTimeout(() => tresBuild.start(), 0));

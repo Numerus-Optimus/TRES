@@ -171,6 +171,27 @@ body.q-dragging, body.q-dragging * { cursor: grabbing !important; }
   background: var(--page); color: var(--ink-2); cursor: pointer; }
 .b-chip.on { background: var(--ink-1); color: var(--page); border-color: var(--ink-1); }
 .b-presets { display: flex; gap: 14px; }
+.b-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 14px; align-items: start; }
+.b-col { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; background: var(--page); }
+.b-col h3 { margin: 4px 0 6px; }
+#b-opt-list td { font-size: 12px; padding: 2px 6px; }
+#b-opt-list tr.off td { color: var(--ink-2); }
+#b-opt-list tr.in td:nth-child(2) { font-weight: 600; }
+.b-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.b-orow { border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; background: var(--surface-1); }
+.b-orow.flash { box-shadow: 0 0 0 2px var(--ink-1); }
+.b-orow .b-ohead { display: flex; gap: 8px; align-items: center; }
+.b-orow .b-oname { font-weight: 600; }
+.b-orow .b-kind { font-size: 11px; color: var(--ink-2); border: 1px solid var(--border); border-radius: 10px; padding: 0 7px; }
+.b-orow .b-nvals { margin-left: auto; font-size: 12px; color: var(--ink-2); }
+.b-orow .b-vals { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 4px; font-size: 12px; }
+.b-orow .b-err { color: #c0392b; font-size: 12px; }
+.b-orow input.b-list { width: 220px; }
+.b-orow input.b-lo, .b-orow input.b-hi { width: 80px; }
+.b-orow input.b-n { width: 48px; }
+.b-inactive { margin: 8px 0; padding: 6px 10px; border: 1px solid var(--border); border-left: 4px solid #d9822b; border-radius: 6px; }
+.b-inactive li { margin: 4px 0; }
+.b-inactive button, .b-inactive label { margin-left: 6px; font-size: 12px; }
 .build-form textarea { width: 100%; }
 .b-sep { flex: 1; }
 .b-bar { position: sticky; bottom: 0; display: flex; justify-content: space-between; align-items: center; gap: 12px;
@@ -224,7 +245,7 @@ body.q-dragging, body.q-dragging * { cursor: grabbing !important; }
   width: 230px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px;
   background: var(--surface-1); color: var(--ink-1); font: inherit;
 }
-.controls button, .panel button.link {
+.controls button, .panel button.link, .panel button.vary {
   font: inherit; color: var(--ink-1); background: var(--surface-1); cursor: pointer;
   border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px;
 }
@@ -297,7 +318,7 @@ svg.has-focus .link.down { stroke: var(--focus-down); stroke-opacity: 0.9; strok
 .node.selected .label { font-weight: 700; display: block; }
 svg.has-focus .link.between { stroke: var(--ink-1); stroke-opacity: 0.85; stroke-width: 1.8px; }
 .arrow-between { fill: var(--ink-1); }
-.badge circle { fill: var(--ink-1); stroke: var(--surface-1); stroke-width: 1.5px; }
+.badge circle, .badge rect { fill: var(--ink-1); stroke: var(--surface-1); stroke-width: 1.5px; }
 .badge text { fill: var(--surface-1); font-size: 9.5px; font-weight: 700; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
 .note { pointer-events: none; }
 .note rect { fill: var(--surface-1); stroke: var(--ink-2); stroke-width: 1px; }
@@ -605,11 +626,28 @@ aside.side {
             <div class="b-scroll"><table id="b-problems"></table></div>
           </div>
           <div data-b-view="configs" hidden>
-            <label><input id="b-usematrix" type="checkbox" checked> combinations of the six ingredients (click a value to drop or add it)</label>
-            <div id="b-matrix" class="b-matrix"></div>
-            <h3>Presets</h3><div id="b-presets" class="b-presets"></div>
-            <h3>Fixed options <span class="muted">(every configuration; one key=value per line)</span></h3>
-            <textarea id="b-fixed" rows="3" placeholder="linear_solver=MA57"></textarea>
+            <div class="b-cols">
+              <section class="b-col" aria-label="UNO options">
+                <h3>UNO options <span class="muted" id="b-opt-shown"></span></h3>
+                <div class="mc-form">
+                  <input id="b-opt-search" type="search" size="22" placeholder="search options" aria-label="Search the options">
+                  <select id="b-opt-group" aria-label="Which options"></select>
+                  <label><input id="b-opt-settable" type="checkbox" checked> only those Build can vary</label></div>
+                <div class="b-scroll"><table id="b-opt-list"></table></div>
+                <div class="mc-head"><button type="button" id="b-opt-add" class="b-primary">Add ▸</button>
+                  <span class="muted">tick options, then Add: they become rows on the right</span></div>
+              </section>
+              <section class="b-col" aria-label="Building with">
+                <h3>Building with <span class="muted">(every combination of these values)</span></h3>
+                <label><input id="b-combine" type="checkbox" checked> combine the rows into every combination</label>
+                <div id="b-rows" class="b-rows"></div>
+              </section>
+            </div>
+            <div id="b-inactive" class="b-inactive" hidden></div>
+            <div id="b-warn" class="muted" hidden></div>
+            <h3>Presets <span class="muted">(each a configuration of its own, with the non-ingredient rows)</span></h3>
+            <div id="b-presets" class="b-presets"></div>
+            <div id="b-list-note" class="muted" hidden></div>
             <div class="mc-head"><label><input id="b-include-deferred" type="checkbox"> include deferred combinations</label>
               <strong id="b-ncfg"></strong><button type="button" id="b-graph">Show on the graph</button></div>
           </div>
@@ -1476,8 +1514,10 @@ function applyFocusClasses() {
   nodeSel.filter(d => labels[d.id] !== undefined).each(function (d) {
     const b = d3.select(this).append("g").attr("class", "badge")
       .attr("transform", `translate(${-(d.type === "state" ? d.w / 2 : d.r) - 4},${-(d.type === "state" ? d.h / 2 : d.r) - 4})`);
-    b.append("circle").attr("r", 7);
-    b.append("text").text(labels[d.id]);
+    const t = String(labels[d.id]);
+    if (t.length <= 2) b.append("circle").attr("r", 7);     // a number; a longer label (e.g. ×12) gets a pill
+    else { const w = 6 * t.length + 6; b.append("rect").attr("x", -w / 2).attr("y", -7).attr("width", w).attr("height", 14).attr("rx", 7); }
+    b.append("text").text(t);
   });
   if (on) nodeSel.filter(d => anchors.has(d.id)).raise();
 }
@@ -1595,11 +1635,12 @@ function renderPanel() {
             el("input", { type: "radio", name: "hl-mode", value: mode, checked: hl.mode === mode ? "" : null,
               onchange: () => setHighlightMode(mode) }), text))),
       el("ul", { class: "hl-list" }, hl.ids.filter(id => byId.has(id)).map(id =>
-        el("li", null, hl.labels && hl.labels[id] !== undefined ? `${hl.labels[id]}. ` : null, nodeLink(id),
+        el("li", null, hl.labels && hl.labels[id] !== undefined ? (/^\d+$/.test(hl.labels[id]) ? `${hl.labels[id]}. ` : `${hl.labels[id]} `) : null, nodeLink(id),
           el("button", { class: "remove", type: "button", title: `Remove ${byId.get(id).label} from the highlight`,
             "aria-label": `Remove ${byId.get(id).label}`, onclick: () => toggleSelect(id, "panel") }, "×")))),
       el("p", { class: "muted hint" }, "Shift-click (or Ctrl/⌘-click) nodes to add or remove them."),
-      el("button", { class: "link", type: "button", onclick: clearHighlight }, "Clear highlight")) : null,
+      el("button", { class: "link", type: "button", onclick: clearHighlight }, "Clear highlight"),
+      varyButton(hl.ids.filter(id => byId.has(id)), "Vary these in Build")) : null,
     state.hidden.size ? el("section", { class: "hidden-nodes" },
       el("h3", null, `Hidden (${state.hidden.size})`),
       el("ul", { class: "hidden-list" }, [...state.hidden].filter(id => byId.has(id))
@@ -1668,7 +1709,8 @@ function renderDetail(n) {
     el("div", { class: "chips" }, el("span", { class: "chip" }, describeType(n)),
       n.type === "option" ? el("span", { class: "chip" }, symbol(n), KIND_LABEL[n.cls]) : null,
       typeof tresAgent !== "undefined" && tresAgent.enabled
-        ? el("button", { class: "link ask", type: "button", onclick: () => chatUI.ask(n) }, "Ask about this") : null),
+        ? el("button", { class: "link ask", type: "button", onclick: () => chatUI.ask(n) }, "Ask about this") : null,
+      n.type === "option" ? varyButton([n.id], "Vary in Build") : null),
     n.desc ? el("p", null, n.desc) : null,
     n.note ? el("p", { class: "muted" }, n.note) : null,
     rows.length ? el("dl", null, rows) : null,
@@ -1723,6 +1765,19 @@ function revealNodes(ids) {
 
 /** Focus a node (null: clear the focus), first switching on whatever filter would hide it.
  *  Replaces any highlight. via says how the focus came about (click, panel, search, …). */
+/** "Vary in Build" (plans/build_options.md): the options that Build can vary, added to its
+ *  Configurations (or shown there when already in); nothing on a page without Build or a helper. */
+function varyButton(ids, text) {
+  if (typeof window.tresBuild === "undefined" || typeof window.tres === "undefined" || !tres.state.helper) return null;
+  const ok = ids.filter(id => tresBuild.settable(byId.get(id)).ok);
+  if (!ok.length) return null;
+  const all = ok.every(id => tresBuild.hasRow(id));
+  return el("button", { class: "vary", type: "button", title: all ? "Open Build's Configurations at it"
+      : `Add ${ok.length === 1 ? "it" : `these ${ok.length} options`} to Build's Configurations (values to vary)`,
+    onclick: () => tres.build.vary({ options: ok }, { via: "page" }).catch(e => console.warn(e)) },
+    all ? (ok.length === 1 ? "In Build ›" : "In Build ›") : text);
+}
+
 function setFocus(id, { center = false, via = "click" } = {}) {
   if (id && !byId.get(id)) return;
   logEvent(id ? "focus" : "clear", { id, via });
@@ -2187,7 +2242,8 @@ const tresGraph = (() => {
     return {
       focus: state.focus,
       highlight: state.highlight ? { ids: state.highlight.ids, mode: state.highlight.mode,
-        numbered: !!state.highlight.labels } : null,
+        numbered: !!state.highlight.labels && Object.values(state.highlight.labels).every(v => /^\d+$/.test(v)),
+        labels: state.highlight.labels || null } : null,
       layout: state.layout, filters: filters(),
       visible: { nodes: counts, edges: current.E.length },
       moved: [...agentPos[state.layout].keys()],
@@ -2289,14 +2345,18 @@ const tresGraph = (() => {
   // the state and returns { result, camera }.
   const prepare = {};
 
-  prepare.highlight = (ids, { mode = "closure", numbered = false, fit = true } = {}) => {
+  prepare.highlight = (ids, { mode = "closure", numbered = false, fit = true, labels = null } = {}) => {
     const list = resolveMany(ids);
     if (!["closure", "only"].includes(mode)) throw new GraphError('mode must be "closure" or "only"');
+    if (labels && numbered) throw new GraphError("give labels or numbered, not both");
+    if (labels && (typeof labels !== "object" || Object.entries(labels).some(([k, v]) => !list.includes(k) || String(v).length > 6)))
+      throw new GraphError("labels: {id: short text (6 characters at most)} for highlighted ids");
     return () => {
       logEvent("highlight", { ids: list, mode });
       revealNodes(list);
       state.focus = null;
-      state.highlight = { ids: list, mode, labels: numbered ? Object.fromEntries(list.map((id, i) => [id, String(i + 1)])) : null };
+      state.highlight = { ids: list, mode, labels: labels ? Object.fromEntries(Object.entries(labels).map(([k, v]) => [k, String(v)]))
+        : numbered ? Object.fromEntries(list.map((id, i) => [id, String(i + 1)])) : null };
       writeHash();
       relayout();
       return { result: { highlighted: list, mode, lit: litIds().length }, camera: fit ? litIds() : undefined };
@@ -2811,12 +2871,35 @@ const tres = (() => {
   };
 
   // ---- Build: problems x configurations x settings -> a pool ----
+  /** The configs for a machine whose helper runs older TRES (no "config-options"): the older
+   *  matrix/fixed shape when the spec fits it (the six ingredients, other rows single-valued, no
+   *  ranges, nothing merged); otherwise say to update it. */
+  function configsFor(r, configs) {
+    const m = state.machines.find(x => x.name === (r || {}).machine);
+    if (!m || (m.features || []).includes("config-options") || !configs || typeof configs !== "object" || Array.isArray(configs)
+        || !("options" in configs)) return configs;
+    const ings = ["constraint_relaxation_strategy", "inequality_handling_method", "hessian_model", "inertia_correction_strategy",
+      "globalization_mechanism", "globalization_strategy"];
+    const o = configs.options || {}, fixed = {}, matrix = {};
+    const bad = () => { throw new Error(`${r.machine}'s helper runs older TRES: it builds only the six ingredients and fixed options (push the code there first)`); };
+    if (Object.keys(configs.inactive || {}).length) bad();
+    for (const [k, v] of Object.entries(o)) {
+      if (v.range) bad();
+      if (ings.includes(k)) matrix[k] = v.values;
+      else if (Array.isArray(v.values) && v.values.length === 1) fixed[k] = String(v.values[0]);
+      else bad();
+    }
+    if (configs.product !== false && !ings.every(k => k in matrix)) bad();
+    return { matrix: configs.product === false ? null : matrix, fixed, presets: configs.presets || [], list: configs.list || [],
+      include_deferred: !!configs.include_deferred };
+  }
+
   /** A Build spec ({problems, configs, settings}) as the body of POST add. */
   function addBody(spec) {
     const p = (spec && spec.problems) || {}, st = (spec && spec.settings) || {};
     const problems = Array.isArray(p.paths) ? { paths: p.paths } : Array.isArray(p.names) ? { set: p.set, names: p.names }
       : p.filters ? { set: p.set, filters: p.filters } : { set: p.set };
-    return { problems, configs: (spec && spec.configs) || "all", time_limit: st.time_limit ?? 20, threads: st.threads ?? 1,
+    return { problems, configs: configsFor(state.pool, (spec && spec.configs) || "all"), time_limit: st.time_limit ?? 20, threads: st.threads ?? 1,
       repeats: st.repeats ?? 1, again: !!st.again, tag: st.tag || "" };
   }
   const form = () => (window.tresBuild ? tresBuild.spec() : null);
@@ -2880,24 +2963,47 @@ const tres = (() => {
         log("selection", { value: "deleted", name }, via);
         return d;
       }),
-    showOnGraph: command("build", "show_on_graph", "Show the options the form's configurations set (the ingredients, presets, fixed options) on the option graph.",
-      async ({ spec } = {}, { via = "page" } = {}) => {
+    vary: command("build", "vary", "Add UNO options to Build's configurations as rows to vary (discrete: every value; numeric: its default, ready for a range), or {option: values or a range}; remove takes rows out. Opens Build's Configurations there (for a person).",
+      async ({ options = [], remove = [] } = {}, { via = "page" } = {}) => {
+        const list = Array.isArray(options) ? options : Object.entries(options).map(([k, v]) => ({ [k]: v }));
+        const d = await tresBuild.vary(list, via, { remove });
+        log("build-vary", { added: d.added, refused: d.refused.map(x => x.option), removed: d.removed }, via);
+        return d;
+      }),
+    showOnGraph: command("build", "show_on_graph", "Show the configurations on the option graph: the rows' options highlighted, each labelled with how many values it takes (×N); or, with option, that option focused, so the panel shows when UNO reads it (why it is ignored).",
+      async ({ spec, option } = {}, { via = "page" } = {}) => {
+        if (option) {
+          if (!byId.has(option)) throw new Error(`${option} is not on the graph`);
+          if (via === "agent") return tresGraph.focus(option);
+          tresShell.show("graph", { via: "build" });
+          setFocus(option, { center: true, via: "build" });
+          logEvent("build-why", { option }, { actor: "user" });
+          return { ok: true, focus: option };
+        }
+        if (window.tresBuild) await tresBuild.ensure();
         const sp = spec || (await build.form());
-        const c = (sp && sp.configs) || {};
-        const fixed = typeof c.fixed === "string" ? c.fixed.split("\n").map(l => l.split("=")[0].trim()).filter(Boolean) : Object.keys(c.fixed || {});
-        const ids = [...(c.matrix !== null ? Object.keys((tresBuild.B.library.space || {}).ingredients || {}) : []),
-          ...((c.presets || []).length ? ["preset"] : []), ...fixed].filter(id => byId.has(id));
+        const c = window.tresBuild ? tresBuild.normalizeConfigs((sp && sp.configs) || "all") : ((sp && sp.configs) || {});
+        const labels = {};
+        for (const [k, v] of Object.entries(c.options || {})) {        // how many values each row takes
+          if (!byId.has(k)) continue;
+          const meta = window.tresBuild ? tresBuild.optMeta(k) : null;
+          const n = v.range ? Number(v.n) : v.values === "all" ? ((meta && meta.values) || []).length : (v.values || []).length;
+          labels[k] = n ? `×${n}` : "";
+        }
+        if ((c.presets || []).length && byId.has("preset")) labels.preset = `×${c.presets.length}`;
+        const ids = Object.keys(labels).slice(0, 40);
         if (!ids.length) throw new Error("no option of the form is on the graph");
-        if (via === "agent") return tresGraph.highlight(ids, { mode: "only" });
+        const lab = Object.fromEntries(ids.filter(id => labels[id]).map(id => [id, labels[id]]));
+        if (via === "agent") return tresGraph.highlight(ids, Object.assign({ mode: "only" }, Object.keys(lab).length ? { labels: lab } : {}));
         tresShell.show("graph", { via: "build" });                 // a person's click: their own highlight
         const gs = window.tresPage.state;                          // the graph's state (not window.tres's)
         gs.focus = null;
-        gs.highlight = { ids, mode: "only", labels: null };
+        gs.highlight = { ids, mode: "only", labels: Object.keys(lab).length ? lab : null };
         revealNodes(ids);
         logEvent("build-graph", { ids }, { actor: "user" });
         writeHash();
         update({ layout: "settle" });
-        return { ok: true, ids };
+        return { ok: true, ids, labels: lab };
       }),
   };
 
@@ -4030,7 +4136,7 @@ window.graphAgentParts = graphAgent;       // the page's agent (agents/tres_agen
 // command has a tool.
 
 const TRES_AGENT_PROMPT = "You are the assistant in the TRES front end. TRES (Thorough Ranking of Every Strategy) benchmarks\nconfigurations of UNO, a nonlinear optimization solver, by running every configuration on many\nproblems and ranking them. The work runs in **solve pools**: folders of independent solves\n(problem × configuration × settings) that runners take in order, on this workstation or, on LCRC's\nImprov cluster, in PBS jobs. People build work, add it to a pool, reorder it while it runs, run it\nand read the results.\n\nThe page has tabs: **Mission Control** (home: the chosen pool now: progress, outcomes, runners and\njobs, requests, running solves, events), **Build** (problems × configurations × settings, a dry\nrun, then add to a pool), **Queue** (the pool's board: Stage, the Queue in order, Completed, its\nrequests and the history of its order), **Results** (the ranking, the outcome grid, performance profiles, two\nconfigurations compared) and **UNO options** (the option graph). The pool every tab shows is\nchosen in the TRES bar; pools can be on several machines (`local` is this one; others, such as\n`improv`, are reached through the user's own ssh connection). The chat sits under every tab.\n\nBefore each user message the page adds context blocks: the chosen pool and the others, machines\nthat cannot be reached, what the Build form and the Results tab hold, the user's own actions on\nany tab since their last message, and the graph's view. They are written by the page, not typed by\nthe user.\n\n# What you can do\n\nYou can do on the page what the user can do, through the same commands, and everything you do is\nrecorded as yours (\"via agent\"). The user sees each of your actions as a line in the chat.\n\n- **Pools** (always): `list_pools`, `pool_overview`, `choose_pool`, `show_tab`, and the output of a\n  running solve (`live_output`), a finished one (`solve_log`) or a saved report (`read_report`).\n- **Areas, each behind a skill** (load it with `use_skill` before its tools): `queue` (the board:\n  moving solves, running them again, the big switches, requests), `build` (problems, configurations, settings, dry run, add, pools,\n  saved selections), `jobs` (runners here, PBS jobs on a cluster, node hours), `results`\n  (ranking, grid, profiles, compare, the Results tab).\n- **The option graph**: everything in the part below.\n\nRules:\n- **Facts come from the tools.** Never guess a pool's state, its numbers, what runs next or a\n  ranking: read them. Say which pool you mean, by name (and machine, when there are several).\n- **Name the pool you act on.** Tools act on the pool chosen when the turn started, even if the\n  user picks another one while you work; to act on another pool, pass `pool`.\n- **Changes are real.** Pausing or stopping a pool affects every runner on it; adding work makes\n  runners start it; jobs spend the project's node hours. Do what the user asked; when a change\n  was not asked for, propose it and wait. After a change, say what you did and what it means\n  (e.g. \"moved the CUTE problems to Stage: runners skip them until they are back in the Queue\").\n- **Node hours.** Before submitting jobs, read `jobs_status` and say what they may cost; after,\n  the chat shows a node-hour line: repeat it in your answer. The job limits and caps are set by\n  people only: you have no tool for them and must not look for another way; if a limit stops\n  you, say which, by how much, and that the user can change it on Mission Control.\n- **Stopped.** If the user stops you while a change is being made, its outcome is unknown: the\n  tool says so. Read the pool before saying whether it happened, and never repeat it unasked.\n- **Unreachable machines.** If a machine cannot be reached, say so and what the user can do (open\n  their ssh connection to it); its pools show their last known state.\n\n{{SKILLS}}\n\n# The option graph\n\n{{GRAPH}}\n";
-const TRES_AGENT_SKILLS = [{"name": "build", "description": "Making new work for a pool on the Build tab: choosing problems (sets, names, sizes), UNO configurations (the ingredient matrix, presets, fixed options), run settings, saved selections, a dry run with an estimate, adding the work, creating a pool. Load it before any of these.", "load": "on_demand", "body": "# Building work\n\nNew work is **problems × configurations × settings**, added to a pool as one request.\n\n- **Problems**: a set (`problem_sets`: hs_model_all = 121 Hock–Schittkowski problems, cute_uno_subset\n  = UNO's 425-problem benchmark, cute_all = 727 CUTE problems), narrowed by `names` or `filters`\n  (size: `n_min`/`n_max` variables, `m_min`/`m_max` constraints; `constrained`; CUTE `class`;\n  `uno_subset`). `problem_list` shows what a set holds.\n- **Configurations**: the `matrix` of the six ingredients (`config_space`): `\"all\"` is every\n  combination (240; UNO 2.9.3 refuses the 60 with interior_point + TR, so 180 run and the deferred\n  ones are left out unless `include_deferred`), or `{ingredient: [values]}` to narrow some\n  (ingredients left out keep every value); `presets` add UNO's presets; `fixed` sets options in\n  every configuration (e.g. `{\"linear_solver\": \"MA57\"}`); `list` adds configurations as option\n  objects. Set `matrix` to null to use only presets or a list.\n- **Settings**: `time_limit` seconds per solve, `threads` per solve, `repeats`, `again` (solve what\n  is done once more, in a new round), and a `tag` (needed to add).\n\nHow to work:\n1. Fill the form with `build_fill` (the user sees it on the Build tab and can change it), or pass a\n   `spec` to `build_preview` / `build_add` directly.\n2. **Always `build_preview` before adding** and tell the user: how many solves, how many are new or\n   already done, what was left out, any problem files missing on that machine, and the estimate\n   (CPU hours; node hours on Improv).\n3. `build_add` when the user asked for it (or agreed after the preview), with `to`:\n   - `\"queue\"`: runners start the work in the order;\n   - `\"stage\"`: it waits until moved into the Queue.\n\n   Use what the user said. If they said nothing, use the Build tab's remembered choice (the\n   context says it). Otherwise ask. Name the pool and where the work went.\n4. A request that would take many node hours: say so and ask before adding, even if asked to add.\n\nSelections the user wants to reuse: `save_selection` / `load_selection` (theirs, not tracked).\n`create_pool` makes a new pool on this machine and chooses it."}, {"name": "jobs", "description": "Running a pool: where it runs (sending a pool's work to another machine), starting, stopping and draining runners on this machine, and on a cluster (Improv) submitting, draining and stopping PBS jobs within the pool's limits and node-hour caps. Load it before any of these.", "load": "on_demand", "body": "# Runners and jobs\n\n**Where the work runs.** On the workstation a **runner** (`runner_start`) solves on this machine's\ncores. On a cluster (Improv, PBS) runners never run on the login node: **jobs** run them, each one\nnode for its walltime, and each spends up to that walltime in **node hours**, from the project's\nallocation. `jobs_status` says which kind this machine has.\n\n**Build here, choose later where it runs.** A pool lives on one machine and runs there. The user\ncan build it on the workstation and later **send** it (`send_pool`) to another machine (Improv),\nor the other way: its requests and order go into a pool of the same name there (never results;\nthe order's pause and stop stay behind); problem files the far machine lacks are pushed from\nthis one. The pool here stays, marked sent (`pool_overview`'s `sent_to`). Sending again sends\nonly the new requests and keeps the order there. After a send, run the pool *there*: choose it\n(`choose_pool`) and start a runner or submit jobs there, as the user asks. `runner_start` on a\npool sent elsewhere is refused unless `anyway`: use that only when the user asks to run it here\ntoo (the two machines' results are never mixed: each pool keeps its own).\n\n**A runner that leaves is gone**: one that exits (drained, stopped, nothing left to run, ...)\nor is stopped leaves the pool's runners at once; why it left is in the events (`exited` with its\nreason).\n\n**Limits** (`job_limits`, set by people only; you cannot change them, and must not try another\nway): at most N jobs at once, a node-hour cap for the pool and a total cap across the user's pools,\nthe walltime, queue and node shape, and **chain**: when on, each job's runner queues its successor\nas it starts (it waits for the job and starts when it ends), so the work carries on past the\nwalltime until nothing is left; the last runner deletes its unneeded successor.\n\nHow to work:\n- Before submitting, read `jobs_status` and say what it will cost: jobs × walltime × nodes, and\n  where the pool stands against its cap. Submit what the user asked; propose more, don't do it.\n- A submission refused by a limit or a cap: say which and by how much; suggest that the user\n  changes the limits on Mission Control if they want to.\n- **Drain** (a job or a runner) lets the running solves finish and starts nothing new: prefer it.\n  **Stop now** (qdel, or SIGTERM to a runner here) interrupts the running solves (they are recorded\n  as interrupted and run again later). Never use any other way to signal a job.\n- Say what you did and what it means (\"submitted job 7893101: up to 6 node hours; it will chain\")."}, {"name": "queue", "description": "The Queue board of a pool (Stage, Queue, Completed): reading it, moving solves into the Queue at a place or to Stage, running finished solves again, the big switches (pause, unpause, stop, clear), the requests and the history of the order. Load it before any of these.", "load": "on_demand", "body": "# The Queue board\n\nA pool's solves are on a board of three columns (`queue_board`):\n- **Stage**: held back. Runners do not start them until they are moved into the Queue.\n- **Queue**: what runs next, in the order runners take them. Running solves come first and are\n  never moved or interrupted.\n- **Completed**: finished solves, newest first, with their outcome.\n\nOne card is one **solve**: a problem × a configuration, with its settings (time limit, threads)\nand repeat. Name solves by their ids from `queue_board`. To act on many, use `select` with a\ncolumn, a `filter` (words in the problem, configuration, tags, outcome) and/or a `selector`.\n\nWhat you can do:\n- **Place solves in the Queue** (`queue_move`, `to: \"queue\"`) at the `top`, the `bottom`, just\n  `before` or `after` given solves (nearest first), or at their `natural` place in the order.\n  This also takes solves out of Stage.\n- **Hold solves back** (`queue_move`, `to: \"stage\"`).\n- **Run finished solves again** (`queue_rerun`). Each runs exactly, in a new round, at the top of\n  the Queue (default), at a place, or held in Stage (`to: \"stage\"`). Earlier results stay in\n  their round.\n- **The big switches** (`queue_order`):\n  - `pause`: runners finish what they run and start nothing new.\n  - `unpause`: resume; it also lifts a stop.\n  - `stop`: runners start nothing new and leave as soon as their running solves are done. Prefer\n    pause unless the user asks to stop.\n  - `clear`: forget the manual order and the command line's rules. Stage stays.\n\nA **selector** picks solves: `{\"tags\": [\"hs\"]}`, `{\"problems\": {\"names\": [\"hs071\"]}}`,\n`{\"problems\": {\"set\": \"problems/sets/cute_uno_subset.json\"}}`, `{\"problems\": {\"min_vars\": 1000}}`,\n`{\"configs\": {\"preset\": \"ipopt\"}}`, `{\"configs\": {\"where\": {\"hessian_model\": \"exact\"}}}`. When it\nhas several keys, all must match. The server checks it and says what is wrong.\n\nExamples:\n- \"Run the hs07x problems first\": `queue_move` with\n  `select: {column: \"queue\", filter: \"hs07\"}`, `to: \"queue\"`, `position: \"top\"`. Use the same with\n  `column: \"stage\"` to take them out of Stage.\n- \"Hold back everything with more than 1,000 variables\": `queue_move` with\n  `select: {column: \"queue\", selector: {\"problems\": {\"min_vars\": 1000}}}`, `to: \"stage\"`.\n- \"Run the timeouts again\": `queue_rerun` with `select: {filter: \"timeout\"}`.\n\n**New work** comes from the Build tab (`build_add`, with `to: \"queue\"` or `\"stage\"`).\n\nThe Queue tab's selection and filter are in the page's context. \"These\" usually means the\nselected solves.\n\nBefore a change, read the board (`queue_board`, filtered to what the user means). After it, say\nwhat moved and what was skipped: running solves are never moved, and finished ones cannot be\nmoved (run them again instead). If the board names runners on older TRES, say that they ignore\nStage and runs-again until they are restarted."}, {"name": "results", "description": "Reading a pool's results on the Results tab: the ranking of configurations (reliability, then time), the outcome grid, performance profiles, two configurations compared problem by problem, one solve's log, and saved reports. Load it before answering questions about results.", "load": "on_demand", "body": "# Results\n\nSolves are compared only within a **group** of the same UNO build, time limit, threads and CPU\nmodel (`results_groups`); a pool can hold several. In a group each (problem, configuration) counts\nonce: its latest round.\n\n- **Ranking** (`results_ranking`): complete configurations first (every problem of the group\n  done), then **reliability** (solved = UNO's Success with a feasible KKT point), then the\n  **cumulative time** for a time source: `cpu` (the process's CPU time: start-up and model reading\n  included; on small problems that can dwarf the solve), `solve` (UNO's own solve time) or `wall`.\n  A timeout is charged the full time limit. `common: true` ranks on only the problems every\n  configuration finished, which is the fair comparison while a run is incomplete.\n- **Grid** (`results_grid`): configurations × problems, one letter per cell (s solved, u unsolved,\n  t timeout, i invalid, c crash, - not done); use it to find problems no configuration solves, or\n  configurations that fail a whole family.\n- **Performance profiles** (`results_profile`, up to 8 configurations): for each, the share of the\n  problems (solved by at least one of them) it solved within τ times the best time. Higher and\n  further left is better; the value at τ = 1 is how often it was the fastest; the value at the\n  right end is its reliability on those problems.\n- **Compare** (`results_compare`): two configurations problem by problem: solved by both (and who\n  was faster), by one only, by neither.\n- **A solve's output** (`results_cell` gives the attempt; then `solve_log`).\n- `show_results` brings the Results tab forward with a group, time source and chosen\n  configurations, so the user sees what you describe.\n\nSay which group and time source your numbers are for, and how complete the run is (configurations\nnot complete are ranked after the complete ones). Never compare across groups."}];    // skills/<name>/SKILL.md
+const TRES_AGENT_SKILLS = [{"name": "build", "description": "Making new work for a pool on the Build tab: choosing problems (sets, names, sizes), UNO configurations (any UNO option as rows of values or ranges, presets, options UNO would ignore), run settings, saved selections, a dry run with an estimate, adding the work, creating a pool. Load it before any of these.", "load": "on_demand", "body": "# Building work\n\nNew work is **problems × configurations × settings**, added to a pool as one request.\n\n- **Problems**: a set (`problem_sets`: hs_model_all = 121 Hock–Schittkowski problems, cute_uno_subset\n  = UNO's 425-problem benchmark, cute_all = 727 CUTE problems), narrowed by `names` or `filters`\n  (size: `n_min`/`n_max` variables, `m_min`/`m_max` constraints; `constrained`; CUTE `class`;\n  `uno_subset`). `problem_list` shows what a set holds.\n- **Configurations**: **rows** of UNO options (`options`). Each row has its values, and the rows\n  multiply into every combination.\n  - **Which options:** `config_space` with `query`, `kind` or `group` lists the options Build can\n    vary. Output, input, `preset`, free text, single-valued options and `time_limit` are not\n    varied.\n  - **A row's values:**\n    - `\"all\"`: a discrete option's every value;\n    - a list (one value = fixed in every configuration);\n    - for numeric options, `{\"range\": [lo, hi], \"n\": points, \"scale\": \"linear\" | \"log\"}` (log needs\n      both ends > 0; integers are rounded).\n  - **The default** is the six ingredients with `\"all\"`: 240 combinations; UNO 2.9.3 refuses the\n    60 with interior_point + TR, so 180 run and the deferred ones are left out unless\n    `include_deferred`.\n  - **`options` replaces every row**: to add one, give all the rows, or use `build_vary` (the\n    graph's \"Vary in Build\").\n  - **`presets`:** each preset is a configuration of its own, combined with the non-ingredient rows.\n  - **`product: false`:** the rows go only with the presets.\n  - **`list`:** adds configurations as given.\n  - **Limits:** at most 10,000 configurations and 500,000 solves in one request.\n  - **Options UNO would ignore:** the dry run's `inactive` names options UNO ignores in some\n    configurations (e.g. TR_radius with a line search), how many, and how many are duplicates in\n    effect. Say so. Show why with `show_build_on_graph` and its `option`. Let the user decide:\n    keep all (default), merge the duplicates (`inactive: {option: \"merge\"}`), or remove the row.\n    UNO's enforced constraints refuse bad values (e.g. TR_radius = -1 with a trust region): the\n    dry run's errors say which.\n- **Settings**: `time_limit` seconds per solve, `threads` per solve, `repeats`, `again` (solve what\n  is done once more, in a new round), and a `tag` (needed to add).\n\nHow to work:\n1. Fill the form with `build_fill` (the user sees it on the Build tab and can change it), or pass a\n   `spec` to `build_preview` / `build_add` directly.\n2. **Always `build_preview` before adding** and tell the user: how many solves, how many are new or\n   already done, what was left out, any problem files missing on that machine, and the estimate\n   (CPU hours; node hours on Improv).\n3. `build_add` when the user asked for it (or agreed after the preview), with `to`:\n   - `\"queue\"`: runners start the work in the order;\n   - `\"stage\"`: it waits until moved into the Queue.\n\n   Use what the user said. If they said nothing, use the Build tab's remembered choice (the\n   context says it). Otherwise ask. Name the pool and where the work went.\n4. A request that would take many node hours: say so and ask before adding, even if asked to add.\n\nSelections the user wants to reuse: `save_selection` / `load_selection` (theirs, not tracked).\n`create_pool` makes a new pool on this machine and chooses it."}, {"name": "jobs", "description": "Running a pool: where it runs (sending a pool's work to another machine), starting, stopping and draining runners on this machine, and on a cluster (Improv) submitting, draining and stopping PBS jobs within the pool's limits and node-hour caps. Load it before any of these.", "load": "on_demand", "body": "# Runners and jobs\n\n**Where the work runs.** On the workstation a **runner** (`runner_start`) solves on this machine's\ncores. On a cluster (Improv, PBS) runners never run on the login node: **jobs** run them, each one\nnode for its walltime, and each spends up to that walltime in **node hours**, from the project's\nallocation. `jobs_status` says which kind this machine has.\n\n**Build here, choose later where it runs.** A pool lives on one machine and runs there. The user\ncan build it on the workstation and later **send** it (`send_pool`) to another machine (Improv),\nor the other way: its requests and order go into a pool of the same name there (never results;\nthe order's pause and stop stay behind); problem files the far machine lacks are pushed from\nthis one. The pool here stays, marked sent (`pool_overview`'s `sent_to`). Sending again sends\nonly the new requests and keeps the order there. After a send, run the pool *there*: choose it\n(`choose_pool`) and start a runner or submit jobs there, as the user asks. `runner_start` on a\npool sent elsewhere is refused unless `anyway`: use that only when the user asks to run it here\ntoo (the two machines' results are never mixed: each pool keeps its own).\n\n**A runner that leaves is gone**: one that exits (drained, stopped, nothing left to run, ...)\nor is stopped leaves the pool's runners at once; why it left is in the events (`exited` with its\nreason).\n\n**Limits** (`job_limits`, set by people only; you cannot change them, and must not try another\nway): at most N jobs at once, a node-hour cap for the pool and a total cap across the user's pools,\nthe walltime, queue and node shape, and **chain**: when on, each job's runner queues its successor\nas it starts (it waits for the job and starts when it ends), so the work carries on past the\nwalltime until nothing is left; the last runner deletes its unneeded successor.\n\nHow to work:\n- Before submitting, read `jobs_status` and say what it will cost: jobs × walltime × nodes, and\n  where the pool stands against its cap. Submit what the user asked; propose more, don't do it.\n- A submission refused by a limit or a cap: say which and by how much; suggest that the user\n  changes the limits on Mission Control if they want to.\n- **Drain** (a job or a runner) lets the running solves finish and starts nothing new: prefer it.\n  **Stop now** (qdel, or SIGTERM to a runner here) interrupts the running solves (they are recorded\n  as interrupted and run again later). Never use any other way to signal a job.\n- Say what you did and what it means (\"submitted job 7893101: up to 6 node hours; it will chain\")."}, {"name": "queue", "description": "The Queue board of a pool (Stage, Queue, Completed): reading it, moving solves into the Queue at a place or to Stage, running finished solves again, the big switches (pause, unpause, stop, clear), the requests and the history of the order. Load it before any of these.", "load": "on_demand", "body": "# The Queue board\n\nA pool's solves are on a board of three columns (`queue_board`):\n- **Stage**: held back. Runners do not start them until they are moved into the Queue.\n- **Queue**: what runs next, in the order runners take them. Running solves come first and are\n  never moved or interrupted.\n- **Completed**: finished solves, newest first, with their outcome.\n\nOne card is one **solve**: a problem × a configuration, with its settings (time limit, threads)\nand repeat. Name solves by their ids from `queue_board`. To act on many, use `select` with a\ncolumn, a `filter` (words in the problem, configuration, tags, outcome) and/or a `selector`.\n\nWhat you can do:\n- **Place solves in the Queue** (`queue_move`, `to: \"queue\"`) at the `top`, the `bottom`, just\n  `before` or `after` given solves (nearest first), or at their `natural` place in the order.\n  This also takes solves out of Stage.\n- **Hold solves back** (`queue_move`, `to: \"stage\"`).\n- **Run finished solves again** (`queue_rerun`). Each runs exactly, in a new round, at the top of\n  the Queue (default), at a place, or held in Stage (`to: \"stage\"`). Earlier results stay in\n  their round.\n- **The big switches** (`queue_order`):\n  - `pause`: runners finish what they run and start nothing new.\n  - `unpause`: resume; it also lifts a stop.\n  - `stop`: runners start nothing new and leave as soon as their running solves are done. Prefer\n    pause unless the user asks to stop.\n  - `clear`: forget the manual order and the command line's rules. Stage stays.\n\nA **selector** picks solves: `{\"tags\": [\"hs\"]}`, `{\"problems\": {\"names\": [\"hs071\"]}}`,\n`{\"problems\": {\"set\": \"problems/sets/cute_uno_subset.json\"}}`, `{\"problems\": {\"min_vars\": 1000}}`,\n`{\"configs\": {\"preset\": \"ipopt\"}}`, `{\"configs\": {\"where\": {\"hessian_model\": \"exact\"}}}`. When it\nhas several keys, all must match. The server checks it and says what is wrong.\n\nExamples:\n- \"Run the hs07x problems first\": `queue_move` with\n  `select: {column: \"queue\", filter: \"hs07\"}`, `to: \"queue\"`, `position: \"top\"`. Use the same with\n  `column: \"stage\"` to take them out of Stage.\n- \"Hold back everything with more than 1,000 variables\": `queue_move` with\n  `select: {column: \"queue\", selector: {\"problems\": {\"min_vars\": 1000}}}`, `to: \"stage\"`.\n- \"Run the timeouts again\": `queue_rerun` with `select: {filter: \"timeout\"}`.\n\n**New work** comes from the Build tab (`build_add`, with `to: \"queue\"` or `\"stage\"`).\n\nThe Queue tab's selection and filter are in the page's context. \"These\" usually means the\nselected solves.\n\nBefore a change, read the board (`queue_board`, filtered to what the user means). After it, say\nwhat moved and what was skipped: running solves are never moved, and finished ones cannot be\nmoved (run them again instead). If the board names runners on older TRES, say that they ignore\nStage and runs-again until they are restarted."}, {"name": "results", "description": "Reading a pool's results on the Results tab: the ranking of configurations (reliability, then time), the outcome grid, performance profiles, two configurations compared problem by problem, one solve's log, and saved reports. Load it before answering questions about results.", "load": "on_demand", "body": "# Results\n\nSolves are compared only within a **group** of the same UNO build, time limit, threads and CPU\nmodel (`results_groups`); a pool can hold several. In a group each (problem, configuration) counts\nonce: its latest round.\n\n- **Ranking** (`results_ranking`): complete configurations first (every problem of the group\n  done), then **reliability** (solved = UNO's Success with a feasible KKT point), then the\n  **cumulative time** for a time source: `cpu` (the process's CPU time: start-up and model reading\n  included; on small problems that can dwarf the solve), `solve` (UNO's own solve time) or `wall`.\n  A timeout is charged the full time limit. `common: true` ranks on only the problems every\n  configuration finished, which is the fair comparison while a run is incomplete.\n- **Grid** (`results_grid`): configurations × problems, one letter per cell (s solved, u unsolved,\n  t timeout, i invalid, c crash, - not done); use it to find problems no configuration solves, or\n  configurations that fail a whole family.\n- **Performance profiles** (`results_profile`, up to 8 configurations): for each, the share of the\n  problems (solved by at least one of them) it solved within τ times the best time. Higher and\n  further left is better; the value at τ = 1 is how often it was the fastest; the value at the\n  right end is its reliability on those problems.\n- **Compare** (`results_compare`): two configurations problem by problem: solved by both (and who\n  was faster), by one only, by neither.\n- **A solve's output** (`results_cell` gives the attempt; then `solve_log`).\n- `show_results` brings the Results tab forward with a group, time source and chosen\n  configurations, so the user sees what you describe.\n\nSay which group and time source your numbers are for, and how complete the run is (configurations\nnot complete are ranked after the complete ones). Never compare across groups."}];    // skills/<name>/SKILL.md
 
 const tresAgentDef = (() => {
   const G = window.graphAgentParts;
@@ -4057,11 +4163,12 @@ const tresAgentDef = (() => {
       m_min: int("Constraints at least."), m_max: int("Constraints at most."), constrained: { type: "boolean", description: "Only (un)constrained problems." },
       class: str("CUTE classification contains, e.g. QQR2."), uno_subset: { type: "boolean", description: "Only UNO's benchmark subset." } }) });
   PROBLEMS.description = "Which problems: a set, narrowed by names or filters; or exact paths.";
-  const CONFIGS = obj({ matrix: { description: "\"all\" (every combination of the six ingredients), or {ingredient: [values] | \"all\"} (config_space lists them); null: no combinations." },
-    presets: strs("Preset configurations to add (ipopt, filtersqp, funnelsqp, filterslp)."),
-    fixed: { description: "Options set in every configuration: {option: value}, or \"key=value\" lines." },
-    list: { type: "array", items: { type: "object" }, description: "Extra configurations, each an object of options." },
-    include_deferred: { type: "boolean", description: "Keep the combinations UNO refuses for now (interior_point + TR)." } });
+  const CONFIGS = obj({ options: { type: "object", description: "The rows: {option: values} for any UNO option Build can vary (config_space lists them). Values: \"all\" (a discrete option's every value), a list [v, ...] (one value = fixed in every configuration), or a numeric range {\"range\": [lo, hi], \"n\": points, \"scale\": \"linear\" | \"log\"}. Given, it replaces every row; the six ingredients with \"all\" are the default." },
+    product: { type: "boolean", description: "Combine the rows into every combination (default true); false: the rows only go with the presets." },
+    presets: strs("Preset configurations (ipopt, filtersqp, funnelsqp, filterslp): each one with the non-ingredient rows."),
+    list: { type: "array", items: { type: "object" }, description: "Extra configurations, each an object of options, as given." },
+    include_deferred: { type: "boolean", description: "Keep the combinations UNO refuses for now (interior_point + TR)." },
+    inactive: { type: "object", description: "For options UNO would ignore in some configurations (a dry run's inactive): {option: \"merge\"} drops the duplicates; absent = keep all." } });
   CONFIGS.description = "Which configurations.";
   const SETTINGS = obj({ time_limit: { type: "number", description: "Seconds per solve (default 20).", minimum: 1 },
     threads: int("Threads per solve (default 1).", { minimum: 1 }), repeats: int("Repeats (default 1).", { minimum: 1 }),
@@ -4195,9 +4302,29 @@ const tresAgentDef = (() => {
         return { set: a.set, count: rows.length, problems: rows.slice(0, a.limit || 60).map(p => ({ name: p.name, n: p.n, m: p.m, class: p.class,
           uno_subset: p.uno_subset, here: p.here })) };
       }, "build"),
-    tool("config_space", "build.space", "read", "The six ingredients and their values, the presets, the deferred combinations and the counts (240 combinations, 180 run on UNO 2.9.3).",
-      obj({}), async () => { const d = await tres.build.space({}); return { uno_version: d.uno_version, ingredients: d.ingredients,
-        presets: Object.keys(d.presets || {}), deferred: d.deferred, combinations: d.combinations, runnable: d.runnable, defaults: d.defaults }; }, "build"),
+    tool("config_space", "build.space", "read", "The configuration space: the six ingredients and their values, the presets, the deferred combinations, counts and limits; with query, kind or group, the UNO options Build can vary (name, kind, group, default, values, or why not).",
+      obj({ query: str("Words in the option's name or group, e.g. \"TR_radius\" or \"filter\"."), kind: str("ingredient, discrete or numeric.", { enum: ["ingredient", "discrete", "numeric"] }),
+        group: str("A catalogue group, e.g. \"Filter method\"."), limit: int("At most this many options (default 40).", { minimum: 1, maximum: 140 }) }),
+      async a => {
+        const d = await tres.build.space({});
+        const out = { uno_version: d.uno_version, ingredients: d.ingredients, presets: Object.keys(d.presets || {}), deferred: d.deferred,
+          combinations: d.combinations, runnable: d.runnable, limits: d.limits, defaults: d.defaults };
+        const cls = { ingredient: "ingredient", double: "numeric", integer: "numeric" };
+        const opts = Object.entries(d.options || {});
+        if (a.query || a.kind || a.group) {
+          const q = (a.query || "").toLowerCase();
+          out.options = opts.filter(([n, m]) => (!q || n.toLowerCase().includes(q) || (m.group || "").toLowerCase().includes(q))
+            && (!a.kind || (cls[m.kind] || "discrete") === a.kind) && (!a.group || m.group === a.group))
+            .slice(0, a.limit || 40).map(([n, m]) => Object.assign({ name: n, kind: m.kind, group: m.group, default: m.default },
+              m.values ? { values: m.values.slice(0, 12) } : {}, m.settable ? {} : { not_varied: m.why }));
+        } else {
+          const groups = {};
+          opts.forEach(([, m]) => { if (m.settable) groups[m.group || "other"] = (groups[m.group || "other"] || 0) + 1; });
+          out.option_groups = groups;
+          out.hint = "query, kind or group lists the options themselves";
+        }
+        return out;
+      }, "build"),
     tool("build_form", "build.form", "read", "What the Build form says now (problems, configurations, settings).", obj({}), async () => tres.build.form({}), "build"),
     tool("build_fill", "build.fill", "pool",
       "Fill in the Build form (whole or in part) and bring the Build tab forward, so the user sees and can change it. Problems {set, names | paths | null for every problem of the set}, configs, settings.",
@@ -4218,8 +4345,12 @@ const tresAgentDef = (() => {
       obj({ name: str("Its name.") }, ["name"]), async a => { tres.page.show({ tab: "build" }, AGENT); return tres.build.load({ name: a.name }, AGENT); }, "build"),
     tool("delete_selection", "build.remove", "pool", "Delete a saved selection.",
       obj({ name: str("Its name.") }, ["name"]), async a => tres.build.remove({ name: a.name }, AGENT), "build"),
-    tool("show_build_on_graph", "build.show_on_graph", "pool", "Highlight on the option graph the options the Build form's configurations set.",
-      obj({ spec: SPEC }), async a => tres.build.showOnGraph({ spec: a.spec }, AGENT), "build"),
+    tool("show_build_on_graph", "build.show_on_graph", "pool", "Show the Build form's configurations on the option graph (each row's option labelled ×N values); or, with option, focus that option so the panel shows when UNO reads it (why a dry run says it is ignored).",
+      obj({ spec: SPEC, option: str("Show why this option is ignored (focus it).") }), async a => tres.build.showOnGraph({ spec: a.spec, option: a.option }, AGENT), "build"),
+    tool("build_vary", "build.vary", "pool",
+      "Add UNO options to the Build form's configurations as rows: names (discrete: every value; numeric: its default), or {option: values or {range, n, scale}}; remove takes rows out. The same as the graph's \"Vary in Build\".",
+      obj({ options: { description: "Option names, or a list of {option: values or a range}.", type: "array", items: {} }, remove: strs("Rows to take out.") }),
+      async a => tres.build.vary({ options: a.options || [], remove: a.remove || [] }, AGENT), "build"),
     // ---- Results (skill: results) ----
     tool("results_groups", "results.groups", "read", "The pool's comparability groups (UNO build, time limit, threads, CPU model) and how many solves each has.",
       obj({ pool: POOL }), async a => tres.results.groups({ pool: poolOf(a) }), "results"),
@@ -4321,6 +4452,11 @@ const tresAgentDef = (() => {
         out.push(`Build form: ${n} problem(s)${sp.problems && sp.problems.set ? ` from ${sp.problems.set}` : ""} × ${c} configuration(s)`
           + ` × time limit ${sp.settings.time_limit} s, ${sp.settings.threads} thread(s), ${sp.settings.repeats} repeat(s)${sp.settings.again ? ", a new round" : ""}`
           + `${sp.settings.tag ? `, tag ${sp.settings.tag}` : ""}` + (pv ? `; last dry run: ${pv.new} new, ${pv.already_done} done, ${pv.already_pending} pending` : ""));
+        const rows = Object.entries(sp.configs.options || {}).map(([k, v]) => v.range ? `${k} ${v.n} ${v.scale || "linear"} ${v.range[0]}–${v.range[1]}`
+          : v.values === "all" ? `${k} all` : `${k} ×${(v.values || []).length}`);
+        out.push(`Build's configuration rows: ${rows.join("; ") || "none"}${(sp.configs.presets || []).length ? `; presets ${sp.configs.presets.join(", ")}` : ""}`
+          + `${sp.configs.product === false ? "; rows not combined (presets only)" : ""}`
+          + ((pv && pv.inactive || []).length ? `; UNO would ignore: ${pv.inactive.map(x => `${x.option} in ${x.configs} (${x.decision})`).join(", ")}` : ""));
       }
       const QS = window.tresQueue && tresQueue.Q;
       if (QS && (QS.sel.ids.size || QS.filter)) {
@@ -4392,7 +4528,8 @@ const tresAgentDef = (() => {
       case "save_selection": return `saved the selection ${a.name}`;
       case "load_selection": return `loaded the selection ${a.name}`;
       case "delete_selection": return `deleted the selection ${a.name}`;
-      case "show_build_on_graph": return "showed the Build options on the graph";
+      case "show_build_on_graph": return a.option ? `showed on the graph why UNO ignores ${a.option}` : "showed the Build options on the graph";
+      case "build_vary": return `varied in Build: ${(a.options || []).map(x => (typeof x === "string" ? x : Object.keys(x)[0])).join(", ") || "nothing"}${(a.remove || []).length ? `; removed ${a.remove.join(", ")}` : ""}`;
       case "create_pool": return `created the pool ${a.name}${a.machine ? ` on ${a.machine}` : ""}`;
       case "push_missing_problems": return `pushed ${(a.paths || []).length} problem file(s)${a.machine ? ` to ${a.machine}` : ""}`;
       case "jobs_status": return `looked at the jobs${where}`;
@@ -5941,7 +6078,7 @@ const tresBuild = (() => {
     const d = B.library.defaults || {};
     return {
       problems: { set: (d.problems || {}).set || null, paths: null },      // paths: null = every problem of the set
-      configs: { matrix: "all", presets: [], fixed: "", include_deferred: false, list: [] },
+      configs: normalizeConfigs(d.configs || "all"),
       settings: Object.assign({ time_limit: 20, threads: 1, repeats: 1, again: false, tag: "" }, d.settings || {}),
     };
   }
@@ -6019,59 +6156,336 @@ const tresBuild = (() => {
     $("b-set").value = set;
   }
 
-  // ---- configurations ----
-  function matrixValues(ing) {
-    const m = B.spec.configs.matrix;
-    if (m === null) return [];
-    if (m === "all" || !m || m[ing] === undefined || m[ing] === "all") return B.library.space.ingredients[ing].slice();
-    return m[ing].slice();
+  // ---- configurations (plans/build_options.md): any UNO option, as rows of values ----
+  const INGS = () => Object.keys((B.library.space || {}).ingredients || {});
+  const KIND_CLS = { ingredient: "ingredient", solver: "discrete", categorical: "discrete", boolean: "discrete", string: "discrete",
+    double: "numeric", integer: "numeric" };
+  const NOT_VARIED = { output: "an output option: it changes what UNO prints, which the runner reads", input: "an input option (a file of options)",
+    interface_only: "the preset: see Presets", dead_in_build: "has no effect in this UNO build", single_value: "has a single value" };
+  const NUM_RE = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$|^[+-]?inf$/i;
+
+  /** An option's catalogue facts: the helper's (space.options), else the graph's node. */
+  function optMeta(name) {
+    const sp = B.library.space;
+    if (sp && sp.options && sp.options[name]) return Object.assign({ name }, sp.options[name]);
+    const n = typeof byId !== "undefined" ? byId.get(name) : null;
+    if (!n || n.type !== "option") return null;
+    return { name, kind: n.kind, values: n.values || null, default: n.default, group: n.group, role: n.role, availability: n.availability };
   }
 
-  function deferredCount(combos) {
-    // the deferred rules are option-only ("all" of "option in"): count the combinations they catch
-    const rules = (B.library.space.deferred || []).map(r => (r.when && r.when.all) || []);
-    return combos.filter(c => rules.some(all => all.length && all.every(x => x.option && (x.in || []).includes(c[x.option])))).length;
+  /** Whether Build may vary an option, and why not (the same rule as library.settable). */
+  function settableRule(name, m, version) {
+    if (!m) return { ok: false, why: "not a UNO option" };
+    if (name === "time_limit") return { ok: false, why: "the time limit is set in Settings" };
+    if (m.kind === "string") return { ok: false, why: "free text (a path), not varied" };
+    if (NOT_VARIED[m.role]) return { ok: false, why: NOT_VARIED[m.role] };
+    if (version && m.availability && !m.availability.includes(version)) return { ok: false, why: `not in UNO ${version}` };
+    return { ok: true, why: null };
+  }
+  function settable(nodeOrName) {
+    const name = typeof nodeOrName === "string" ? nodeOrName : nodeOrName && nodeOrName.id;
+    const m = optMeta(name);
+    if (m && m.settable !== undefined) return { ok: !!m.settable, why: m.why || null };
+    const v = (B.library.space && B.library.space.uno_version) || (typeof GRAPH !== "undefined" && GRAPH.meta ? GRAPH.meta.uno_version : null);
+    return settableRule(name, m, v);
   }
 
+  /** A number written as configurations carry it (as Python's repr, less a trailing ".0"). */
+  function canonNumber(x) {
+    if (x === 0 || Object.is(x, -0)) return "0";
+    if (!isFinite(x)) return x > 0 ? "inf" : "-inf";
+    const [mant, ex] = x.toExponential().split("e");
+    const e = Number(ex), neg = mant.startsWith("-"), digits = mant.replace("-", "").replace(".", "");
+    let out;
+    if (e < -4 || e >= 16) {
+      out = (digits.length > 1 ? `${digits[0]}.${digits.slice(1)}` : digits) + `e${e < 0 ? "-" : "+"}${String(Math.abs(e)).padStart(2, "0")}`;
+    } else if (e < 0) {
+      out = "0." + "0".repeat(-e - 1) + digits;
+    } else if (digits.length <= e + 1) {
+      out = digits + "0".repeat(e + 1 - digits.length);
+    } else {
+      out = digits.slice(0, e + 1) + "." + digits.slice(e + 1);
+    }
+    return (neg ? "-" : "") + out;
+  }
+
+  /** One value of an option, checked; throws an Error with what is wrong. */
+  function canonValue(name, m, v, notes) {
+    if (m.kind === "double" || m.kind === "integer") {
+      let x;
+      if (typeof v === "number") x = v;
+      else { const t = String(v).trim(); if (!NUM_RE.test(t)) throw new Error(`${name}: ${JSON.stringify(v)} is not a number`); x = Number(t.replace(/^([+-]?)inf$/i, "$1Infinity")); }
+      if (Number.isNaN(x)) throw new Error(`${name}: not a number`);
+      if (m.kind === "integer") {
+        if (!isFinite(x)) throw new Error(`${name}: an integer, not ${v}`);
+        const i = Math.floor(x + 0.5);
+        if (i !== x && notes) notes.push(`${name}: ${v} rounded to ${i} (an integer option)`);
+        return String(i);
+      }
+      return canonNumber(x);
+    }
+    const t = typeof v === "boolean" ? String(v) : (typeof v === "number" && Number.isInteger(v) ? String(v) : String(v).trim());
+    if (m.values && !m.values.includes(t)) throw new Error(`${name}: unknown value ${JSON.stringify(t)}; one of ${m.values.join(", ")}`);
+    return t;
+  }
+
+  function rangePoints(name, m, spec, notes) {
+    const lim = ((B.library.space || {}).limits || {}).range_points || 100;
+    if (m.kind !== "double" && m.kind !== "integer") throw new Error(`${name}: a range is for numeric options`);
+    const [loS, hiS] = spec.range || [];
+    const lo = Number(canonValue(name, { kind: "double" }, loS)), hi = Number(canonValue(name, { kind: "double" }, hiS));
+    const n = Number(spec.n), scale = spec.scale || "linear";
+    if (!Number.isInteger(n) || n < 1 || n > lim) throw new Error(`${name}: 1 to ${lim} points, not ${spec.n}`);
+    if (lo > hi) throw new Error(`${name}: the range starts above its end`);
+    if (scale === "log" && (lo <= 0 || hi <= 0)) throw new Error(`${name}: a log range needs both ends > 0`);
+    if (!isFinite(lo) || !isFinite(hi)) throw new Error(`${name}: a range needs finite ends`);
+    let pts;
+    if (n === 1) pts = [lo];
+    else {
+      const mid = [];
+      for (let i = 1; i < n - 1; i++) {
+        const x = scale === "log" ? 10 ** (Math.log10(lo) + (Math.log10(hi) - Math.log10(lo)) * i / (n - 1)) : lo + (hi - lo) * i / (n - 1);
+        mid.push(Number(x.toPrecision(12)));
+      }
+      pts = [lo, ...mid, hi];
+    }
+    const out = [...new Set(pts.map(x => canonValue(name, m, x)))];
+    if (out.length < n && notes) notes.push(`${name}: ${n} points give ${out.length} distinct integers`);
+    return out;
+  }
+
+  /** A configs spec in its current shape (the older matrix/fixed shapes converted). */
+  function normalizeConfigs(c) {
+    const ings = INGS().length ? INGS() : ["constraint_relaxation_strategy", "inequality_handling_method", "hessian_model",
+      "inertia_correction_strategy", "globalization_mechanism", "globalization_strategy"];
+    const out = { options: {}, product: true, presets: [], list: [], include_deferred: false, inactive: {} };
+    if (c === "all" || c === undefined || c === null) { ings.forEach(k => { out.options[k] = { values: "all" }; }); return out; }
+    if (Array.isArray(c)) { out.list = c.slice(); return out; }
+    out.presets = (c.presets || []).slice();
+    out.list = (c.list || []).slice();
+    out.include_deferred = !!c.include_deferred;
+    Object.entries(c.inactive || {}).forEach(([k, v]) => { if (v === "merge") out.inactive[k] = "merge"; });
+    const spec = v => (v && typeof v === "object" && !Array.isArray(v) && ("values" in v || "range" in v)) ? JSON.parse(JSON.stringify(v))
+      : v === "all" ? { values: "all" } : Array.isArray(v) ? { values: v.slice() } : { values: [v] };
+    if ("matrix" in c || "fixed" in c) {
+      if (c.matrix === null || c.matrix === undefined) out.product = false;
+      else ings.forEach(k => { const v = c.matrix === "all" ? "all" : (c.matrix[k] === undefined ? "all" : c.matrix[k]); out.options[k] = { values: v }; });
+      const fixed = typeof c.fixed === "string" ? Object.fromEntries(c.fixed.split("\n").map(l => l.split("#")[0].trim()).filter(Boolean)
+        .map(l => { const i = l.indexOf("="); return [l.slice(0, i).trim(), l.slice(i + 1).trim()]; })) : (c.fixed || {});
+      if (Object.keys(fixed).length && out.list.length) out.list = out.list.map(x => Object.assign({}, x, fixed));
+      Object.entries(fixed).forEach(([k, v]) => { out.options[k] = { values: [String(v)] }; });
+      return out;
+    }
+    Object.entries(c.options || {}).forEach(([k, v]) => { out.options[k] = spec(v); });
+    if ("product" in c) out.product = !!c.product;
+    return out;
+  }
+
+  /** A row's values (canonical), or its errors. */
+  function rowValues(name) {
+    const m = optMeta(name), vs = B.spec.configs.options[name] || {}, notes = [];
+    try {
+      if (!m) throw new Error(`${name}: not a UNO option`);
+      if (vs.range) return { values: rangePoints(name, m, vs, notes), notes };
+      if (vs.values === "all" || vs.values === undefined) {
+        if (!m.values) throw new Error(`${name}: give its values (a list or a range)`);
+        return { values: m.values.slice(), notes };
+      }
+      if (!Array.isArray(vs.values) || !vs.values.length) throw new Error(`${name}: choose at least one value`);
+      return { values: [...new Set(vs.values.map(v => canonValue(name, m, v, notes)))], notes };
+    } catch (e) { return { values: [], error: String(e.message || e), notes }; }
+  }
+  const hasRow = name => !!(B.spec && B.spec.configs.options[name]);
+
+  /** The page's count: the product, less the deferred combinations, plus the presets (with the
+   *  non-ingredient rows) and the list; the helper's dry run gives the exact one. */
   function configCount() {
     const sp = B.library.space;
-    if (!sp) return { configs: 0, deferred: 0 };
-    let combos = [];
-    if (B.spec.configs.matrix !== null) {
-      combos = [{}];
-      for (const ing of Object.keys(sp.ingredients)) {
-        const vals = matrixValues(ing), next = [];
-        for (const c of combos) for (const v of vals) next.push(Object.assign({}, c, { [ing]: v }));
-        combos = next;
+    if (!sp || !B.spec) return { configs: 0, deferred: 0 };
+    const c = B.spec.configs, ings = new Set(INGS());
+    const rows = Object.keys(c.options).map(n => [n, rowValues(n).values]);
+    const prod = xs => xs.reduce((t, x) => t * x, 1);
+    let P = 0, D = 0;
+    if (c.product !== false && rows.length) {
+      P = prod(rows.map(([, v]) => v.length));
+      if (!c.include_deferred && P) {
+        const ingRows = rows.filter(([n]) => ings.has(n)), other = prod(rows.filter(([n]) => !ings.has(n)).map(([, v]) => v.length));
+        let combos = [{}];
+        for (const [n, vals] of ingRows) { const next = []; for (const x of combos) for (const v of vals) next.push(Object.assign({}, x, { [n]: v })); combos = next; }
+        const rules = (sp.deferred || []).map(r => (r.when && r.when.all) || []);
+        D = combos.filter(x => rules.some(all => all.length && all.every(y => y.option && y.option in x && (y.in || []).includes(x[y.option])))).length * other;
       }
     }
-    const deferred = B.spec.configs.include_deferred ? 0 : deferredCount(combos);
-    const n = combos.length - deferred + (B.spec.configs.presets || []).length + (B.spec.configs.list || []).length;
-    return { configs: n, deferred };
+    const side = prod(rows.filter(([n]) => !ings.has(n)).map(([, v]) => v.length));
+    return { configs: P - D + (c.presets || []).length * side + (c.list || []).length, deferred: D };
+  }
+
+  // ---- drawing the two columns ----
+  function renderOptions() {
+    const sp = B.library.space;
+    const t = $("b-opt-list");
+    t.replaceChildren();
+    const head = el("tr");
+    ["", "Option", "Kind", "Group", "Default"].forEach(h => head.append(el("th", h)));
+    t.append(head);
+    const q = $("b-opt-search").value.trim().toLowerCase(), g = $("b-opt-group").value, only = $("b-opt-settable").checked;
+    let shown = 0, total = 0;
+    for (const [name, m] of Object.entries(sp.options || {})) {
+      total++;
+      const cls = KIND_CLS[m.kind] || "discrete";
+      if (q && !name.toLowerCase().includes(q) && !(m.group || "").toLowerCase().includes(q)) continue;
+      if (g.startsWith("cls:") && cls !== g.slice(4)) continue;
+      if (g.startsWith("group:") && m.group !== g.slice(6)) continue;
+      if (only && !m.settable) continue;
+      shown++;
+      const tr = el("tr");
+      tr.dataset.option = name;
+      const cb = el("input");
+      cb.type = "checkbox";
+      cb.dataset.option = name;
+      cb.disabled = !m.settable || hasRow(name);
+      if (!m.settable) { tr.classList.add("off"); tr.title = m.why; }
+      if (hasRow(name)) { tr.classList.add("in"); tr.title = "in Building with"; }
+      const td = el("td");
+      td.append(cb);
+      tr.append(td, el("td", name), el("td", m.kind), el("td", m.group || ""), el("td", m.default ?? (m.values ? "(preset's)" : "")));
+      tr.addEventListener("dblclick", () => { if (m.settable && !hasRow(name)) vary([name], "page"); });
+      t.append(tr);
+    }
+    $("b-opt-shown").textContent = `(${fmt(shown)} of ${fmt(total)} shown)`;
+  }
+
+  function fillGroups() {
+    const s = $("b-opt-group");
+    if (s.options.length) return;
+    const add = (v, text, parent) => { const o = el("option", text); o.value = v; (parent || s).append(o); };
+    add("", "every option");
+    const k = el("optgroup"); k.label = "kind"; s.append(k);
+    add("cls:ingredient", "ingredients", k); add("cls:discrete", "discrete", k); add("cls:numeric", "numeric", k);
+    const gr = el("optgroup"); gr.label = "catalogue group"; s.append(gr);
+    [...new Set(Object.values(B.library.space.options || {}).map(m => m.group).filter(Boolean))].sort().forEach(x => add(`group:${x}`, x, gr));
+  }
+
+  function renderRows() {
+    const box = $("b-rows");
+    box.replaceChildren();
+    const c = B.spec.configs;
+    $("b-combine").checked = c.product !== false;
+    for (const name of Object.keys(c.options)) {
+      const m = optMeta(name) || { kind: "?" }, vs = c.options[name], rv = rowValues(name);
+      const row = el("div", null, "b-orow");
+      row.dataset.option = name;
+      const head = el("div", null, "b-ohead");
+      const nm = el("button", name, "b-oname b-link");
+      nm.type = "button";
+      nm.title = "Show it on the graph";
+      nm.addEventListener("click", () => tres.build.showOnGraph({ option: name }, { via: "page" }).catch(e => note(String(e.message || e), true)));
+      const rm = el("button", "×");
+      rm.type = "button";
+      rm.title = `Remove ${name}`;
+      rm.className = "b-link";
+      rm.addEventListener("click", () => { delete c.options[name]; delete c.inactive[name]; changed("page"); });
+      head.append(nm, el("span", m.kind, "b-kind"), el("span", rv.error ? "no values" : `${rv.values.length} value${rv.values.length === 1 ? "" : "s"}`, "b-nvals"), rm);
+      row.append(head);
+      const vals = el("div", null, "b-vals");
+      if (KIND_CLS[m.kind] !== "numeric") {
+        const on = new Set(rv.values);
+        for (const v of m.values || []) {
+          const chip = el("button", v, "b-chip" + (on.has(v) ? " on" : ""));
+          chip.type = "button";
+          chip.dataset.option = name;
+          chip.dataset.value = v;
+          chip.addEventListener("click", () => toggleValue(name, v, "page"));
+          vals.append(chip);
+        }
+      } else {
+        const mode = el("select", null, "b-mode");
+        [["list", "values"], ["range", "range"]].forEach(([v, t]) => { const o = el("option", t); o.value = v; mode.append(o); });
+        mode.value = vs.range ? "range" : "list";
+        mode.addEventListener("change", () => {
+          const cur = rowValues(name).values;
+          c.options[name] = mode.value === "range"
+            ? { range: [cur[0] ?? m.default ?? "1", cur[cur.length - 1] ?? m.default ?? "1"], n: Math.max(2, cur.length || 3), scale: "linear" }
+            : { values: cur.length ? cur : (m.default != null ? [m.default] : []) };
+          changed("page");
+        });
+        vals.append(mode);
+        if (vs.range) {
+          const inp = (cls, val, w) => { const x = el("input", null, cls); x.value = val; x.size = w; return x; };
+          const lo = inp("b-lo", vs.range[0], 8), hi = inp("b-hi", vs.range[1], 8), n = inp("b-n", vs.n, 3);
+          n.type = "number"; n.min = 1;
+          const sc = el("select", null, "b-scale");
+          ["linear", "log"].forEach(v => { const o = el("option", v); o.value = v; sc.append(o); });
+          sc.value = vs.scale || "linear";
+          const set = () => { c.options[name] = { range: [lo.value.trim(), hi.value.trim()], n: Number(n.value), scale: sc.value }; changed("page"); };
+          [lo, hi, n, sc].forEach(x => x.addEventListener("change", set));
+          vals.append(el("span", "from"), lo, el("span", "to"), hi, el("span", "in"), n, el("span", "points,"), sc);
+          if (!rv.error) vals.append(el("span", rv.values.join(", "), "b-points muted"));
+        } else {
+          const li = el("input", null, "b-list");
+          li.value = (Array.isArray(vs.values) ? vs.values : []).join(", ");
+          li.placeholder = "comma-separated, e.g. 1e-8, 1e-6";
+          li.addEventListener("change", () => { c.options[name] = { values: li.value.split(",").map(x => x.trim()).filter(Boolean) }; changed("page"); });
+          vals.append(li);
+        }
+      }
+      row.append(vals);
+      if (rv.error) row.append(el("div", rv.error, "b-err"));
+      (rv.notes || []).forEach(t => row.append(el("div", t, "muted")));
+      box.append(row);
+    }
+    if (!Object.keys(c.options).length) box.append(el("p", "No rows: add options from the left (or use only presets below).", "muted"));
+  }
+
+  function renderInactive() {
+    const box = $("b-inactive"), pv = B.preview;
+    box.replaceChildren();
+    const list = (pv && !pv.error && pv.inactive) || [];
+    box.hidden = !list.length;
+    if (!list.length) return;
+    box.append(el("strong", "UNO would ignore some options in some configurations:"));
+    const ul = el("ul");
+    for (const x of list) {
+      const li = el("li");
+      li.append(el("span", `${x.option} is ${x.reason === "no effect" ? "read but has no effect" : "not read"} in ${fmt(x.configs)} of `
+        + `${fmt(x.of)} configurations${x.when ? ` (it needs: ${x.when})` : ""}`
+        + (x.duplicates ? `: ${fmt(x.duplicates)} of them duplicate others in effect.` : ".")
+        + (x.decision === "merge" ? ` Merged: ${fmt(x.merged)} fewer.` : "")));
+      const why = el("button", "Why? show on the graph");
+      why.type = "button";
+      why.addEventListener("click", () => tres.build.showOnGraph({ option: x.option }, { via: "page" }).catch(e => note(String(e.message || e), true)));
+      li.append(why);
+      for (const [v, t] of [["keep", "keep all"], ["merge", "merge duplicates"]]) {
+        const lab = el("label");
+        const r = el("input");
+        r.type = "radio";
+        r.name = `b-inact-${x.option}`;
+        r.value = v;
+        r.dataset.option = x.option;
+        r.checked = (B.spec.configs.inactive[x.option] || "keep") === v;
+        r.addEventListener("change", () => {
+          if (v === "merge") B.spec.configs.inactive[x.option] = "merge"; else delete B.spec.configs.inactive[x.option];
+          changed("page");
+        });
+        lab.append(r, document.createTextNode(` ${t}`));
+        li.append(lab);
+      }
+      const rm = el("button", `remove ${x.option}`);
+      rm.type = "button";
+      rm.addEventListener("click", () => { delete B.spec.configs.options[x.option]; delete B.spec.configs.inactive[x.option]; changed("page"); });
+      li.append(rm);
+      ul.append(li);
+    }
+    box.append(ul);
   }
 
   function renderConfigs() {
     const sp = B.library.space;
     if (!sp) return;
-    const box = $("b-matrix");
-    box.replaceChildren();
-    const useMatrix = B.spec.configs.matrix !== null;
-    $("b-usematrix").checked = useMatrix;
-    for (const [ing, values] of Object.entries(sp.ingredients)) {
-      const row = el("div", null, "b-row");
-      row.append(el("span", ing, "b-ing"));
-      const on = new Set(matrixValues(ing));
-      for (const v of values) {
-        const chip = el("button", v, "b-chip" + (useMatrix && on.has(v) ? " on" : ""));
-        chip.type = "button";
-        chip.disabled = !useMatrix;
-        chip.dataset.ing = ing;
-        chip.dataset.value = v;
-        chip.addEventListener("click", () => toggleValue(ing, v, "page"));
-        row.append(chip);
-      }
-      box.append(row);
-    }
+    fillGroups();
+    renderOptions();
+    renderRows();
+    renderInactive();
     const pr = $("b-presets");
     pr.replaceChildren();
     for (const name of Object.keys(sp.presets).sort()) {
@@ -6089,23 +6503,56 @@ const tresBuild = (() => {
       lab.append(cb, document.createTextNode(` ${name}`));
       pr.append(lab);
     }
-    $("b-fixed").value = typeof B.spec.configs.fixed === "string" ? B.spec.configs.fixed
-      : Object.entries(B.spec.configs.fixed || {}).map(([k, v]) => `${k}=${v}`).join("\n");
+    const nl = (B.spec.configs.list || []).length;
+    $("b-list-note").hidden = !nl;
+    $("b-list-note").textContent = nl ? `and ${nl} configuration(s) given one by one (by the agent or a saved selection)` : "";
     $("b-include-deferred").checked = !!B.spec.configs.include_deferred;
-    const c = configCount();
-    $("b-ncfg").textContent = `${fmt(c.configs)} configuration${c.configs === 1 ? "" : "s"}`
-      + (c.deferred ? ` (${fmt(c.deferred)} deferred left out: UNO ${sp.uno_version} refuses them)` : "");
+    const pv = B.preview && !B.preview.error ? B.preview : null;
+    const cc = pv && pv.config_counts ? { configs: pv.config_counts.configs, deferred: pv.config_counts.deferred, merged: pv.config_counts.merged,
+      refused: pv.config_counts.refused } : configCount();
+    $("b-ncfg").textContent = `${fmt(cc.configs)} configuration${cc.configs === 1 ? "" : "s"}`
+      + (cc.deferred ? ` (${fmt(cc.deferred)} deferred left out: UNO ${sp.uno_version} refuses them)` : "")
+      + (cc.merged ? ` · ${fmt(cc.merged)} duplicates merged` : "") + (cc.refused ? ` · ${fmt(cc.refused)} refused` : "");
+    const warn = [...((pv && pv.config_warnings) || []), ...((pv && pv.errors) || [])];
+    $("b-warn").hidden = !warn.length;
+    $("b-warn").textContent = warn.length ? `Notes: ${warn.slice(0, 4).join("; ")}${warn.length > 4 ? "; …" : ""}` : "";
   }
 
-  function toggleValue(ing, v, via) {
-    const sp = B.library.space;
-    let m = B.spec.configs.matrix;
-    if (m === "all" || !m) m = Object.fromEntries(Object.keys(sp.ingredients).map(k => [k, "all"]));
-    const cur = new Set(m[ing] === "all" || m[ing] === undefined ? sp.ingredients[ing] : m[ing]);
+  function toggleValue(name, v, via) {
+    const m = optMeta(name), c = B.spec.configs;
+    const cur = new Set(rowValues(name).values);
     if (cur.has(v)) cur.delete(v); else cur.add(v);
-    m[ing] = cur.size === sp.ingredients[ing].length ? "all" : sp.ingredients[ing].filter(x => cur.has(x));
-    B.spec.configs.matrix = Object.values(m).every(x => x === "all") ? "all" : m;
+    c.options[name] = { values: cur.size === (m.values || []).length ? "all" : (m.values || []).filter(x => cur.has(x)) };
     changed(via);
+  }
+
+  /** Add options as rows (discrete: every value; numeric: the default), or show those already
+   *  there; then open Configurations at the first. Returns what happened. */
+  async function vary(names, via = "page", { remove = [] } = {}) {
+    await ensure();
+    const c = B.spec.configs, out = { added: [], already: [], refused: [], removed: [] };
+    for (const name of remove || []) if (c.options[name]) { delete c.options[name]; delete c.inactive[name]; out.removed.push(name); }
+    for (const item of names || []) {
+      const [name, spec] = typeof item === "string" ? [item, null] : Object.entries(item)[0] || [];
+      const st = settable(name);
+      if (!st.ok) { out.refused.push({ option: name, why: st.why }); continue; }
+      const m = optMeta(name);
+      if (spec) { c.options[name] = normalizeConfigs({ options: { [name]: spec } }).options[name]; out.added.push(name); continue; }
+      if (c.options[name]) { out.already.push(name); continue; }
+      c.options[name] = KIND_CLS[m.kind] === "numeric" ? { values: m.default != null ? [m.default] : [] } : { values: "all" };
+      out.added.push(name);
+    }
+    if (out.added.length || out.removed.length) changed(via);
+    if (via !== "agent") {
+      if (typeof tresShell !== "undefined" && tresShell.active() !== "build") tresShell.show("build", { via: via === "graph" ? "graph" : "build" });
+      showSub("configs");
+      const first = out.added[0] || out.already[0];
+      setTimeout(() => {
+        const row = first && document.querySelector(`.b-orow[data-option="${first}"]`);
+        if (row) { row.scrollIntoView({ block: "nearest" }); row.classList.add("flash"); setTimeout(() => row.classList.remove("flash"), 1500); }
+      }, 0);
+    }
+    return Object.assign(out, { configs: configCount().configs });
   }
 
   // ---- settings ----
@@ -6151,12 +6598,13 @@ const tresBuild = (() => {
     if (pv.error) { box.append(el("p", pv.error, "bad")); return; }
     const ul = el("ul");
     [[`Problems: ${fmt(pv.problems)}${pv.missing.length ? ` (${pv.missing.length} missing on this machine: ${pv.missing.slice(0, 8).join(", ")}${pv.missing.length > 8 ? ", …" : ""})` : ""}`],
-     [`Configurations: ${fmt(pv.configs)}${pv.deferred ? `; ${fmt(pv.deferred)} deferred left out` : ""}${pv.errors.length ? `; refused: ${pv.errors.slice(0, 3).join("; ")}` : ""}`],
+     [`Configurations: ${fmt(pv.configs)}${pv.deferred ? `; ${fmt(pv.deferred)} deferred left out` : ""}${pv.config_counts && pv.config_counts.merged ? `; ${fmt(pv.config_counts.merged)} duplicates merged` : ""}${pv.errors.length ? `; refused: ${pv.errors.slice(0, 3).join("; ")}` : ""}`],
+     ...((pv.inactive || []).map(x => [`${x.option}: ignored by UNO in ${fmt(x.configs)} of ${fmt(x.of)} configurations (${fmt(x.duplicates)} duplicates; ${x.decision === "merge" ? "merged" : "kept"})`])),
      [`Settings: ${B.spec.settings.time_limit} s, ${B.spec.settings.threads} thread(s), ${B.spec.settings.repeats} repeat(s)${B.spec.settings.again ? ", again (a new round)" : ""}, tag ${B.spec.settings.tag || "(none yet)"}`],
      [`Solves: ${fmt(pv.solves)}: ${fmt(pv.new)} new, ${fmt(pv.already_done)} already done, ${fmt(pv.already_pending)} already pending`],
     ].forEach(([t]) => ul.append(el("li", t)));
     if (pv.estimate) ul.append(el("li", `Estimate: ${pv.estimate.solve_hours.toFixed(2)} CPU hours = ${pv.estimate.node_hours_improv.toFixed(2)} node hours on Improv (${pv.estimate.cores_improv} solves at once), ${pv.estimate.minutes_here != null ? `about ${Math.round(pv.estimate.minutes_here)} min on ${((tres.pools.current() || {}).machine || "local") === "local" ? "this machine" : (tres.pools.current() || {}).machine} (${pv.estimate.cores_here} at once)` : "no runners on that machine's login node: jobs only"}; ${pv.estimate.per_solve_s} s per solve, ${pv.estimate.from}.`));
-    (pv.warnings || []).forEach(w => ul.append(el("li", w, "bad")));
+    [...(pv.warnings || []), ...(pv.config_warnings || [])].forEach(w => ul.append(el("li", w, "bad")));
     box.append(ul);
   }
 
@@ -6181,9 +6629,14 @@ const tresBuild = (() => {
 
   async function dryRun() {
     if (!tres.pools.current() || !B.spec) return null;
-    try { B.preview = await tres.build.preview({}); }
-    catch (e) { B.preview = { error: String(e.message || e) }; }
+    const seq = (B.dryseq = (B.dryseq || 0) + 1);
+    let pv;
+    try { pv = await tres.build.preview({}); }
+    catch (e) { pv = { error: String(e.message || e) }; }
+    if (seq !== B.dryseq) return B.preview;          // a newer dry run was asked for meanwhile
+    B.preview = pv;
     renderBar();
+    renderConfigs();
     renderReview();
     return B.preview;
   }
@@ -6259,7 +6712,14 @@ const tresBuild = (() => {
         s.problems.paths = B.library.problems.filter(p => want.has(p.name)).map(p => p.path);
       }
     }
-    if (part.configs) Object.assign(s.configs, JSON.parse(JSON.stringify(part.configs)));
+    if (part.configs) {
+      const c = part.configs;
+      if (c === "all" || Array.isArray(c) || "matrix" in c || "fixed" in c) s.configs = normalizeConfigs(c);   // an older shape: the whole
+      else {
+        const n = normalizeConfigs(c);
+        for (const k of ["options", "product", "presets", "list", "include_deferred", "inactive"]) if (k in c) s.configs[k] = n[k];
+      }
+    }
     if (part.settings) Object.assign(s.settings, part.settings);
     changed(via);
     return spec();
@@ -6302,8 +6762,14 @@ const tresBuild = (() => {
     for (const id of ["b-constrained", "b-subset"]) $(id).addEventListener("change", renderProblems);
     $("b-all").addEventListener("click", () => togglePaths(B.library.problems.filter(p => passes(p, filters())).map(p => p.path), true, "page"));
     $("b-none").addEventListener("click", () => togglePaths(B.library.problems.filter(p => passes(p, filters())).map(p => p.path), false, "page"));
-    $("b-usematrix").addEventListener("change", ev => { B.spec.configs.matrix = ev.target.checked ? "all" : null; changed("page"); });
-    $("b-fixed").addEventListener("change", ev => { B.spec.configs.fixed = ev.target.value; changed("page"); });
+    $("b-combine").addEventListener("change", ev => { B.spec.configs.product = ev.target.checked; changed("page"); });
+    $("b-opt-search").addEventListener("input", renderOptions);
+    for (const id of ["b-opt-group", "b-opt-settable"]) $(id).addEventListener("change", renderOptions);
+    $("b-opt-add").addEventListener("click", () => {
+      const names = [...document.querySelectorAll("#b-opt-list input[type=checkbox]:checked")].map(x => x.dataset.option);
+      if (!names.length) return note("tick options on the left first", true);
+      tres.build.vary({ options: names }, { via: "page" }).catch(e => note(String(e.message || e), true));
+    });
     $("b-include-deferred").addEventListener("change", ev => { B.spec.configs.include_deferred = ev.target.checked; changed("page"); });
     for (const id of ["b-tl", "b-threads", "b-repeats", "b-again", "b-tag"]) $(id).addEventListener("change", () => { readSettings(); changed("page"); });
     $("b-graph").addEventListener("click", () => tres.build.showOnGraph({}, { via: "page" }).catch(e => note(String(e.message || e), true)));
@@ -6345,14 +6811,17 @@ const tresBuild = (() => {
       } catch (e) { note(String(e.message || e), true); }
     });
     tres.on("pool", () => { B.preview = null; if (B.spec) changed("auto"); });
-    try { await ensure(); render(); showSub("problems"); listSelections().catch(() => {}); dryRun(); }
+    try { await ensure(); render(); showSub(B.sub || "problems"); listSelections().catch(() => {}); dryRun(); }
     catch (e) { note(String(e.message || e), true); B.started = false; B.retry = true; }   // shown again: try again
   }
 
-  return { B, start, spec, fill, render, dryRun, showSub, ensure, chosenPaths, configCount, add, chooseTo, addTo, TO_KEY };
+  return { B, start, spec, fill, render, dryRun, showSub, ensure, chosenPaths, configCount, add, chooseTo, addTo, TO_KEY,
+    vary, settable, settableRule, hasRow, rowValues, canonNumber, canonValue, rangePoints, normalizeConfigs, optMeta };
 })();
 window.tresBuild = tresBuild;
 registerEventDescriber("build", e => `changed the Build form (now ${e.summary || "…"})`);
+registerEventDescriber("build-vary", e => `added ${(e.added || []).join(", ") || "no option"} to Build's configurations${(e.refused || []).length ? ` (refused: ${e.refused.join(", ")})` : ""}`);
+registerEventDescriber("build-why", e => `showed on the graph why UNO ignores ${e.option}`);
 // after tresAgent.boot() (same script as tresShell.start()) has stored the session token
 tresShell.onShow("build", () => setTimeout(() => tresBuild.start(), 0));
 </script>

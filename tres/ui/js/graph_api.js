@@ -242,7 +242,8 @@ const tresGraph = (() => {
     return {
       focus: state.focus,
       highlight: state.highlight ? { ids: state.highlight.ids, mode: state.highlight.mode,
-        numbered: !!state.highlight.labels } : null,
+        numbered: !!state.highlight.labels && Object.values(state.highlight.labels).every(v => /^\d+$/.test(v)),
+        labels: state.highlight.labels || null } : null,
       layout: state.layout, filters: filters(),
       visible: { nodes: counts, edges: current.E.length },
       moved: [...agentPos[state.layout].keys()],
@@ -344,14 +345,18 @@ const tresGraph = (() => {
   // the state and returns { result, camera }.
   const prepare = {};
 
-  prepare.highlight = (ids, { mode = "closure", numbered = false, fit = true } = {}) => {
+  prepare.highlight = (ids, { mode = "closure", numbered = false, fit = true, labels = null } = {}) => {
     const list = resolveMany(ids);
     if (!["closure", "only"].includes(mode)) throw new GraphError('mode must be "closure" or "only"');
+    if (labels && numbered) throw new GraphError("give labels or numbered, not both");
+    if (labels && (typeof labels !== "object" || Object.entries(labels).some(([k, v]) => !list.includes(k) || String(v).length > 6)))
+      throw new GraphError("labels: {id: short text (6 characters at most)} for highlighted ids");
     return () => {
       logEvent("highlight", { ids: list, mode });
       revealNodes(list);
       state.focus = null;
-      state.highlight = { ids: list, mode, labels: numbered ? Object.fromEntries(list.map((id, i) => [id, String(i + 1)])) : null };
+      state.highlight = { ids: list, mode, labels: labels ? Object.fromEntries(Object.entries(labels).map(([k, v]) => [k, String(v)]))
+        : numbered ? Object.fromEntries(list.map((id, i) => [id, String(i + 1)])) : null };
       writeHash();
       relayout();
       return { result: { highlighted: list, mode, lit: litIds().length }, camera: fit ? litIds() : undefined };

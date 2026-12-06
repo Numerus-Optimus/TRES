@@ -484,8 +484,10 @@ function applyFocusClasses() {
   nodeSel.filter(d => labels[d.id] !== undefined).each(function (d) {
     const b = d3.select(this).append("g").attr("class", "badge")
       .attr("transform", `translate(${-(d.type === "state" ? d.w / 2 : d.r) - 4},${-(d.type === "state" ? d.h / 2 : d.r) - 4})`);
-    b.append("circle").attr("r", 7);
-    b.append("text").text(labels[d.id]);
+    const t = String(labels[d.id]);
+    if (t.length <= 2) b.append("circle").attr("r", 7);     // a number; a longer label (e.g. ×12) gets a pill
+    else { const w = 6 * t.length + 6; b.append("rect").attr("x", -w / 2).attr("y", -7).attr("width", w).attr("height", 14).attr("rx", 7); }
+    b.append("text").text(t);
   });
   if (on) nodeSel.filter(d => anchors.has(d.id)).raise();
 }
@@ -603,11 +605,12 @@ function renderPanel() {
             el("input", { type: "radio", name: "hl-mode", value: mode, checked: hl.mode === mode ? "" : null,
               onchange: () => setHighlightMode(mode) }), text))),
       el("ul", { class: "hl-list" }, hl.ids.filter(id => byId.has(id)).map(id =>
-        el("li", null, hl.labels && hl.labels[id] !== undefined ? `${hl.labels[id]}. ` : null, nodeLink(id),
+        el("li", null, hl.labels && hl.labels[id] !== undefined ? (/^\d+$/.test(hl.labels[id]) ? `${hl.labels[id]}. ` : `${hl.labels[id]} `) : null, nodeLink(id),
           el("button", { class: "remove", type: "button", title: `Remove ${byId.get(id).label} from the highlight`,
             "aria-label": `Remove ${byId.get(id).label}`, onclick: () => toggleSelect(id, "panel") }, "×")))),
       el("p", { class: "muted hint" }, "Shift-click (or Ctrl/⌘-click) nodes to add or remove them."),
-      el("button", { class: "link", type: "button", onclick: clearHighlight }, "Clear highlight")) : null,
+      el("button", { class: "link", type: "button", onclick: clearHighlight }, "Clear highlight"),
+      varyButton(hl.ids.filter(id => byId.has(id)), "Vary these in Build")) : null,
     state.hidden.size ? el("section", { class: "hidden-nodes" },
       el("h3", null, `Hidden (${state.hidden.size})`),
       el("ul", { class: "hidden-list" }, [...state.hidden].filter(id => byId.has(id))
@@ -676,7 +679,8 @@ function renderDetail(n) {
     el("div", { class: "chips" }, el("span", { class: "chip" }, describeType(n)),
       n.type === "option" ? el("span", { class: "chip" }, symbol(n), KIND_LABEL[n.cls]) : null,
       typeof tresAgent !== "undefined" && tresAgent.enabled
-        ? el("button", { class: "link ask", type: "button", onclick: () => chatUI.ask(n) }, "Ask about this") : null),
+        ? el("button", { class: "link ask", type: "button", onclick: () => chatUI.ask(n) }, "Ask about this") : null,
+      n.type === "option" ? varyButton([n.id], "Vary in Build") : null),
     n.desc ? el("p", null, n.desc) : null,
     n.note ? el("p", { class: "muted" }, n.note) : null,
     rows.length ? el("dl", null, rows) : null,
@@ -731,6 +735,19 @@ function revealNodes(ids) {
 
 /** Focus a node (null: clear the focus), first switching on whatever filter would hide it.
  *  Replaces any highlight. via says how the focus came about (click, panel, search, …). */
+/** "Vary in Build" (plans/build_options.md): the options that Build can vary, added to its
+ *  Configurations (or shown there when already in); nothing on a page without Build or a helper. */
+function varyButton(ids, text) {
+  if (typeof window.tresBuild === "undefined" || typeof window.tres === "undefined" || !tres.state.helper) return null;
+  const ok = ids.filter(id => tresBuild.settable(byId.get(id)).ok);
+  if (!ok.length) return null;
+  const all = ok.every(id => tresBuild.hasRow(id));
+  return el("button", { class: "vary", type: "button", title: all ? "Open Build's Configurations at it"
+      : `Add ${ok.length === 1 ? "it" : `these ${ok.length} options`} to Build's Configurations (values to vary)`,
+    onclick: () => tres.build.vary({ options: ok }, { via: "page" }).catch(e => console.warn(e)) },
+    all ? (ok.length === 1 ? "In Build ›" : "In Build ›") : text);
+}
+
 function setFocus(id, { center = false, via = "click" } = {}) {
   if (id && !byId.get(id)) return;
   logEvent(id ? "focus" : "clear", { id, via });

@@ -41,11 +41,12 @@ const tresAgentDef = (() => {
       m_min: int("Constraints at least."), m_max: int("Constraints at most."), constrained: { type: "boolean", description: "Only (un)constrained problems." },
       class: str("CUTE classification contains, e.g. QQR2."), uno_subset: { type: "boolean", description: "Only UNO's benchmark subset." } }) });
   PROBLEMS.description = "Which problems: a set, narrowed by names or filters; or exact paths.";
-  const CONFIGS = obj({ matrix: { description: "\"all\" (every combination of the six ingredients), or {ingredient: [values] | \"all\"} (config_space lists them); null: no combinations." },
-    presets: strs("Preset configurations to add (ipopt, filtersqp, funnelsqp, filterslp)."),
-    fixed: { description: "Options set in every configuration: {option: value}, or \"key=value\" lines." },
-    list: { type: "array", items: { type: "object" }, description: "Extra configurations, each an object of options." },
-    include_deferred: { type: "boolean", description: "Keep the combinations UNO refuses for now (interior_point + TR)." } });
+  const CONFIGS = obj({ options: { type: "object", description: "The rows: {option: values} for any UNO option Build can vary (config_space lists them). Values: \"all\" (a discrete option's every value), a list [v, ...] (one value = fixed in every configuration), or a numeric range {\"range\": [lo, hi], \"n\": points, \"scale\": \"linear\" | \"log\"}. Given, it replaces every row; the six ingredients with \"all\" are the default." },
+    product: { type: "boolean", description: "Combine the rows into every combination (default true); false: the rows only go with the presets." },
+    presets: strs("Preset configurations (ipopt, filtersqp, funnelsqp, filterslp): each one with the non-ingredient rows."),
+    list: { type: "array", items: { type: "object" }, description: "Extra configurations, each an object of options, as given." },
+    include_deferred: { type: "boolean", description: "Keep the combinations UNO refuses for now (interior_point + TR)." },
+    inactive: { type: "object", description: "For options UNO would ignore in some configurations (a dry run's inactive): {option: \"merge\"} drops the duplicates; absent = keep all." } });
   CONFIGS.description = "Which configurations.";
   const SETTINGS = obj({ time_limit: { type: "number", description: "Seconds per solve (default 20).", minimum: 1 },
     threads: int("Threads per solve (default 1).", { minimum: 1 }), repeats: int("Repeats (default 1).", { minimum: 1 }),
@@ -179,9 +180,29 @@ const tresAgentDef = (() => {
         return { set: a.set, count: rows.length, problems: rows.slice(0, a.limit || 60).map(p => ({ name: p.name, n: p.n, m: p.m, class: p.class,
           uno_subset: p.uno_subset, here: p.here })) };
       }, "build"),
-    tool("config_space", "build.space", "read", "The six ingredients and their values, the presets, the deferred combinations and the counts (240 combinations, 180 run on UNO 2.9.3).",
-      obj({}), async () => { const d = await tres.build.space({}); return { uno_version: d.uno_version, ingredients: d.ingredients,
-        presets: Object.keys(d.presets || {}), deferred: d.deferred, combinations: d.combinations, runnable: d.runnable, defaults: d.defaults }; }, "build"),
+    tool("config_space", "build.space", "read", "The configuration space: the six ingredients and their values, the presets, the deferred combinations, counts and limits; with query, kind or group, the UNO options Build can vary (name, kind, group, default, values, or why not).",
+      obj({ query: str("Words in the option's name or group, e.g. \"TR_radius\" or \"filter\"."), kind: str("ingredient, discrete or numeric.", { enum: ["ingredient", "discrete", "numeric"] }),
+        group: str("A catalogue group, e.g. \"Filter method\"."), limit: int("At most this many options (default 40).", { minimum: 1, maximum: 140 }) }),
+      async a => {
+        const d = await tres.build.space({});
+        const out = { uno_version: d.uno_version, ingredients: d.ingredients, presets: Object.keys(d.presets || {}), deferred: d.deferred,
+          combinations: d.combinations, runnable: d.runnable, limits: d.limits, defaults: d.defaults };
+        const cls = { ingredient: "ingredient", double: "numeric", integer: "numeric" };
+        const opts = Object.entries(d.options || {});
+        if (a.query || a.kind || a.group) {
+          const q = (a.query || "").toLowerCase();
+          out.options = opts.filter(([n, m]) => (!q || n.toLowerCase().includes(q) || (m.group || "").toLowerCase().includes(q))
+            && (!a.kind || (cls[m.kind] || "discrete") === a.kind) && (!a.group || m.group === a.group))
+            .slice(0, a.limit || 40).map(([n, m]) => Object.assign({ name: n, kind: m.kind, group: m.group, default: m.default },
+              m.values ? { values: m.values.slice(0, 12) } : {}, m.settable ? {} : { not_varied: m.why }));
+        } else {
+          const groups = {};
+          opts.forEach(([, m]) => { if (m.settable) groups[m.group || "other"] = (groups[m.group || "other"] || 0) + 1; });
+          out.option_groups = groups;
+          out.hint = "query, kind or group lists the options themselves";
+        }
+        return out;
+      }, "build"),
     tool("build_form", "build.form", "read", "What the Build form says now (problems, configurations, settings).", obj({}), async () => tres.build.form({}), "build"),
     tool("build_fill", "build.fill", "pool",
       "Fill in the Build form (whole or in part) and bring the Build tab forward, so the user sees and can change it. Problems {set, names | paths | null for every problem of the set}, configs, settings.",
@@ -202,8 +223,12 @@ const tresAgentDef = (() => {
       obj({ name: str("Its name.") }, ["name"]), async a => { tres.page.show({ tab: "build" }, AGENT); return tres.build.load({ name: a.name }, AGENT); }, "build"),
     tool("delete_selection", "build.remove", "pool", "Delete a saved selection.",
       obj({ name: str("Its name.") }, ["name"]), async a => tres.build.remove({ name: a.name }, AGENT), "build"),
-    tool("show_build_on_graph", "build.show_on_graph", "pool", "Highlight on the option graph the options the Build form's configurations set.",
-      obj({ spec: SPEC }), async a => tres.build.showOnGraph({ spec: a.spec }, AGENT), "build"),
+    tool("show_build_on_graph", "build.show_on_graph", "pool", "Show the Build form's configurations on the option graph (each row's option labelled ×N values); or, with option, focus that option so the panel shows when UNO reads it (why a dry run says it is ignored).",
+      obj({ spec: SPEC, option: str("Show why this option is ignored (focus it).") }), async a => tres.build.showOnGraph({ spec: a.spec, option: a.option }, AGENT), "build"),
+    tool("build_vary", "build.vary", "pool",
+      "Add UNO options to the Build form's configurations as rows: names (discrete: every value; numeric: its default), or {option: values or {range, n, scale}}; remove takes rows out. The same as the graph's \"Vary in Build\".",
+      obj({ options: { description: "Option names, or a list of {option: values or a range}.", type: "array", items: {} }, remove: strs("Rows to take out.") }),
+      async a => tres.build.vary({ options: a.options || [], remove: a.remove || [] }, AGENT), "build"),
     // ---- Results (skill: results) ----
     tool("results_groups", "results.groups", "read", "The pool's comparability groups (UNO build, time limit, threads, CPU model) and how many solves each has.",
       obj({ pool: POOL }), async a => tres.results.groups({ pool: poolOf(a) }), "results"),
@@ -305,6 +330,11 @@ const tresAgentDef = (() => {
         out.push(`Build form: ${n} problem(s)${sp.problems && sp.problems.set ? ` from ${sp.problems.set}` : ""} × ${c} configuration(s)`
           + ` × time limit ${sp.settings.time_limit} s, ${sp.settings.threads} thread(s), ${sp.settings.repeats} repeat(s)${sp.settings.again ? ", a new round" : ""}`
           + `${sp.settings.tag ? `, tag ${sp.settings.tag}` : ""}` + (pv ? `; last dry run: ${pv.new} new, ${pv.already_done} done, ${pv.already_pending} pending` : ""));
+        const rows = Object.entries(sp.configs.options || {}).map(([k, v]) => v.range ? `${k} ${v.n} ${v.scale || "linear"} ${v.range[0]}–${v.range[1]}`
+          : v.values === "all" ? `${k} all` : `${k} ×${(v.values || []).length}`);
+        out.push(`Build's configuration rows: ${rows.join("; ") || "none"}${(sp.configs.presets || []).length ? `; presets ${sp.configs.presets.join(", ")}` : ""}`
+          + `${sp.configs.product === false ? "; rows not combined (presets only)" : ""}`
+          + ((pv && pv.inactive || []).length ? `; UNO would ignore: ${pv.inactive.map(x => `${x.option} in ${x.configs} (${x.decision})`).join(", ")}` : ""));
       }
       const QS = window.tresQueue && tresQueue.Q;
       if (QS && (QS.sel.ids.size || QS.filter)) {
@@ -376,7 +406,8 @@ const tresAgentDef = (() => {
       case "save_selection": return `saved the selection ${a.name}`;
       case "load_selection": return `loaded the selection ${a.name}`;
       case "delete_selection": return `deleted the selection ${a.name}`;
-      case "show_build_on_graph": return "showed the Build options on the graph";
+      case "show_build_on_graph": return a.option ? `showed on the graph why UNO ignores ${a.option}` : "showed the Build options on the graph";
+      case "build_vary": return `varied in Build: ${(a.options || []).map(x => (typeof x === "string" ? x : Object.keys(x)[0])).join(", ") || "nothing"}${(a.remove || []).length ? `; removed ${a.remove.join(", ")}` : ""}`;
       case "create_pool": return `created the pool ${a.name}${a.machine ? ` on ${a.machine}` : ""}`;
       case "push_missing_problems": return `pushed ${(a.paths || []).length} problem file(s)${a.machine ? ` to ${a.machine}` : ""}`;
       case "jobs_status": return `looked at the jobs${where}`;
