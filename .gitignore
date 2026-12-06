@@ -76,3 +76,6 @@ tres/ui/settings.local.json*
 # Solve pools made on this machine (tres.core.run, `pool init`): local test pools, never
 # committed; published reports go to results/ (plans: decision Q10, Q12).
 pools/
+
+# The checks' cached synthetic pool (tres/core/tests/synth_pool.py)
+tres/core/tests/.cache/

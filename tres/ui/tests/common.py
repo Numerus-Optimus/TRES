@@ -17,6 +17,9 @@ _REGISTRY = tempfile.mkdtemp(prefix="tres-registry-")
 os.environ["TRES_POOL_REGISTRY"] = _REGISTRY
 atexit.register(shutil.rmtree, _REGISTRY, True)
 
+# no check ever links a hub to a remote machine (plans/frontend.md: only tres-lcrc touches Improv)
+os.environ["TRES_HUB_NO_REMOTE"] = "1"
+
 
 class Checks:
     """Collects (name, ok, detail) results for one group of checks."""

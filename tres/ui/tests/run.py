@@ -47,13 +47,14 @@ PAGE_FILE = serve.PAGE
 # (name, kind): "py" = CHECK_MODULES[name].run(ctx); "page" = <name>.html in PAGE_DIRS; "file" = the page
 # opened from disk; "live" = a page through a helper connected to the mock model API; "setup" = the
 # same with no model API yet, set up from the page
-GROUPS = [("probe", "py"), ("skills", "py"), ("serve", "py"), ("pool", "py"), ("claims", "py"), ("push", "py"), ("static", "file"), ("shell", "page"), ("layout", "page"), ("panel", "page"),
+GROUPS = [("privacy", "py"), ("probe", "py"), ("skills", "py"), ("serve", "py"), ("pool", "py"), ("claims", "py"), ("push", "py"), ("light", "py"), ("static", "file"), ("shell", "page"), ("layout", "page"), ("panel", "page"),
           ("commands", "page"), ("select", "page"), ("hide", "page"), ("setup", "setup"),
           ("chat_fake", "page"), ("chat_live", "live"), ("mission", "py"), ("mission_control", "mission"),
           ("finish", "page")]
 CHECK_MODULES = {"probe": "agents.core.tests.check_probe", "skills": "agents.core.tests.check_skills",
                  "serve": "tres.ui.tests.check_serve", "pool": "tres.core.tests.check_pool",
-                 "claims": "tres.core.tests.check_claims", "push": "tres.core.tests.check_push",
+                 "claims": "tres.core.tests.check_claims", "push": "tres.core.tests.check_push", "light": "tres.ui.tests.check_light",
+                 "privacy": "tres.ui.tests.check_privacy",
                  "mission": "tres.ui.tests.check_mission"}
 LIVE_KEY = "live-test-key-4b1d"
 LIVE_MODELS = ["Claude Haiku 4.5", "Claude Sonnet 5.5", "Claude Haiku 5.5", "GPT-5", "Gemini 2.5 Pro"]
