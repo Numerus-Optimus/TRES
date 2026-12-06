@@ -40,10 +40,20 @@ def build(root: Path = CACHE) -> Pool:
         return Pool(root)
     if root.exists():
         shutil.rmtree(root)
-    os.environ.setdefault("TRES_POOL_REGISTRY", tempfile.mkdtemp(prefix="tres-synth-registry-"))
     from tres.core.tests.check_pool import fake_bin
     bindir = root.parent / "synth-bin"
-    pool = Pool.init(root, uno_bin=fake_bin(bindir), seed=RECIPE["seed"], name="synth-130k", share="private")
+    # announced in a registry of its own, then forgotten: never in the checks' shared one (another
+    # group would list it; seen on Improv, where the cache started empty) or the user's
+    saved, reg = os.environ.get("TRES_POOL_REGISTRY"), tempfile.mkdtemp(prefix="tres-synth-registry-")
+    os.environ["TRES_POOL_REGISTRY"] = reg
+    try:
+        pool = Pool.init(root, uno_bin=fake_bin(bindir), seed=RECIPE["seed"], name="synth-130k", share="private")
+    finally:
+        if saved is None:
+            os.environ.pop("TRES_POOL_REGISTRY", None)
+        else:
+            os.environ["TRES_POOL_REGISTRY"] = saved
+        shutil.rmtree(reg, ignore_errors=True)
     label = next(iter(pool.uno_bindings()))
     probs = [{"path": f"problems/synth/s{i:04d}.nl", "name": f"s{i:04d}",
               "sha1": hashlib.sha1(f"synth-{i}".encode()).hexdigest()} for i in range(RECIPE["problems"])]
