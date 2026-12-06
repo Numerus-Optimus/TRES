@@ -31,7 +31,7 @@ from . import claims as claims_mod
 from .pool import (LiveSlot, LogArchive, Pool, PoolError, ResultWriter, append_event, cpu_model,
                    git_state, iso, job_name, node_name, open_pool_file, register_pool, retire_runner,
                    runner_key, write_atomic)
-from .priority import Priority, Ranking
+from .priority import FEATURES, Priority, Ranking
 from .problem_sets import problem_hash
 from .solving import result_fields, split_preset
 from .uno_runner import kill_running, run_uno, uno_build_id
@@ -179,7 +179,9 @@ class Runner:
             first = self.prio.read_first(self.version.get("first"))
             self.ranking = Ranking(self.work, self.version, self.pool.seed, first)
             running = {i["attempt"] for i in self.running.values()}
-            self.order = [a for a in self.ranking.order(self.work.pending()) if a not in running]
+            rk = self.ranking            # runnable work only: parked (Stage, park rules) changes only with a new version
+            self.order = [a for a in rk.order(self.work.pending())
+                          if a not in running and not rk.parked(self.work.attempts[a][0])]
             self.by_problem = collections.defaultdict(set)
             for a in self.order:
                 self.by_problem[self.work.solves[self.work.attempts[a][0]]["problem"]].add(a)
@@ -433,7 +435,7 @@ class Runner:
               "eta_s": round(eta) if eta is not None else None,
               "priority": {"version": self.version.get("version"), "errors": self.errors},
               "blocked": dict(list(self.blocked.items())[:20]),
-              "claims": self.claims.status()}
+              "claims": self.claims.status(), "features": list(FEATURES)}
         write_atomic(self.pool.path("status.d", f"{self.key}.json"), json.dumps(st, indent=1) + "\n")
         if state != self.last_state:
             self.last_state = state
@@ -591,7 +593,7 @@ class Runner:
         if not job:
             return
         if not (r in ("stop", "drain", "max-solves", "paused too long")
-                or (r.startswith("nothing runnable") and not self.work.pending())):
+                or (r.startswith("nothing runnable") and not self.order)):     # nothing left but parked work
             return
         from .jobs import Jobs
         try:
@@ -607,7 +609,8 @@ class Runner:
             return "blocked: " + "; ".join(list(self.blocked.values())[:3])
         parked = sum(1 for a in pending if self.ranking.parked(self.work.attempts[a][0]))
         if parked == len(pending):
-            return f"only parked solves left ({parked})"
+            held = sum(1 for a in pending if self.work.attempts[a][0] in self.ranking.held)
+            return f"only parked solves left ({parked}" + (f", {held} of them in Stage)" if held else ")")
         return self.claims.idle_reason(self) or "nothing this runner can start"
 
 

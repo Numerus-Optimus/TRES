@@ -435,7 +435,43 @@ def run(ctx) -> Checks:
         stage_checks(c, tmp, binp)
         rerun_checks(c, tmp, binp)
         board_checks(c, tmp)
+        runner_stage_checks(c, tmp)
     return c
+
+
+def runner_stage_checks(c: Checks, tmp: Path) -> None:
+    """A runner and Stage: held solves never start, a Stage change reaches it within about a
+    second with no signal, and it says why it left and what it understands."""
+    from tres.core import board
+    binr = fake_bin(tmp / "bin-rst")
+    pool = Pool.init(tmp / "prst", uno_bin=binr, seed=51)
+    pool.add_request(make_problems(tmp / "probs-rst", ["h1", "h2"]), CFGS, tags=["h"])
+    w = pool.work()
+    q, _ = board.solve_lists(w, board.ranking(pool, w))
+    board.move(pool, w, q[::2], to="stage", via="check")             # hold half
+    cli("run", pool.root, "--cores", 2, "--poll", 0.2, "--quiet")
+    w = pool.work()
+    ran = {w.attempts[a][0] for a in w.done}
+    ev = [e for e in read_events(pool) if e["event"] == "exited"]
+    c("a runner runs only what is not held in Stage, then leaves saying so", ran == set(q[1::2])
+      and "only parked solves left" in ev[-1].get("reason", "") and "in Stage" in ev[-1]["reason"], (len(ran), ev[-1:]))
+    st = read_statuses(pool, cleared=True)
+    c("…its status says what it understands (stage, runs again)", st and all(set(x.get("features", [])) >= {"stage", "rerun-solves"}
+                                                                             for x in st), [x.get("features") for x in st])
+    pool2 = Pool.init(tmp / "prst2", uno_bin=binr, seed=52)
+    pool2.add_request(make_problems(tmp / "probs-rst2", ["k1", "k2"]), CFGS, tags=["k"])
+    proc = start_runner(pool2.root, "--cores", 1, "--poll", 30, env={"FAKE_UNO_SLEEP": "3"})
+    try:
+        started = wait_for(lambda: list(pool2.path("live.d").rglob("slot-*.log")), 20, 0.1)   # a solve started
+        w2 = pool2.work()
+        board.move(pool2, w2, list(w2.solves), to="stage", via="check", running={})   # all held (the running one finishes)
+        proc.wait(timeout=60)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    w2 = pool2.work()
+    c("Stage reaches a running runner (poll 30 s) within a second, no signal: nothing held ever starts",
+      bool(started) and len(w2.done) == 1, (bool(started), len(w2.done)))
 
 
 def board_checks(c: Checks, tmp: Path) -> None:

@@ -229,6 +229,18 @@ def checks(c: Checks, tmp: Path) -> None:
     ok = wait_for(lambda: events(p, "job-chain-skipped"), 30, 0.2)
     c("a paused pool: its runner does not chain, and says why", ok and "paused" in events(p, "job-chain-skipped")[0]["reason"],
       events(p, "job-chain-skipped"))
+    # only work held in Stage: no chain (it would loop, each job leaving at once), and the runner says why it left
+    from tres.core import board
+    p = make_pool(tmp, "staged", problems=2)
+    board.move(p, p.work(), list(p.work().solves), to="stage", via="check")
+    jp = Jobs(p)
+    limits(jp, chain=True, max_jobs=1)
+    jp.submit(via="page")
+    ok = wait_for(lambda: events(p, "exited"), 30, 0.2)
+    skipped = events(p, "job-chain-skipped")
+    c("only work in Stage: the runner does not chain (no work left), and leaves saying so", ok
+      and skipped and skipped[0]["reason"] == "no work left" and "in Stage" in events(p, "exited")[0].get("reason", "")
+      and not p.work().done, (skipped, events(p, "exited")))
 
 
 def api_checks(c: Checks, tmp: Path) -> None:
