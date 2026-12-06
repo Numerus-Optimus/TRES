@@ -3862,14 +3862,19 @@ window.tresShell = tresShell;
     }
   }
 
-  async function pollEvents(first) {
-    const key = `${LAST_KEY}:${M.pool}`;
-    const since = localStorage.getItem(key) || "";
-    const data = await api(pp("events" + (since ? `?since=${encodeURIComponent(since)}` : "")));
-    const evs = data.events || [];
+  function eventsSinceKey() { return `${LAST_KEY}:${M.pool}`; }
+
+  function takeEvents(evs, first) {
+    evs = evs || [];
     M.events.push(...evs);
-    if (evs.length) localStorage.setItem(key, evs[evs.length - 1].time);
+    if (evs.length) localStorage.setItem(eventsSinceKey(), evs[evs.length - 1].time);
     showAlerts(evs.map(alertFor).filter(Boolean), !first);
+  }
+
+  async function pollEvents(first) {
+    const since = localStorage.getItem(eventsSinceKey()) || "";
+    const data = await api(pp("events" + (since ? `?since=${encodeURIComponent(since)}` : "")));
+    takeEvents(data.events, first);
   }
 
   // ---- the pools: which there are, which one is shown ----
@@ -3952,22 +3957,21 @@ window.tresShell = tresShell;
   async function refresh() {
     if (!M.enabled || !M.pool) return;
     try {
-      renderStatus(await api(pp("status")));
-      const run = await api(pp("running"));
+      // one request per refresh (light on a login node: plans/frontend.md)
+      const since = localStorage.getItem(eventsSinceKey()) || "";
+      const o = await api(pp("overview?limit=15" + (since ? `&since=${encodeURIComponent(since)}` : "")));
+      renderStatus(o.status);
       table("mc-running", ["Runner / slot", "Problem", "Configuration", "Tier", "Started"],
-        (run.running || []).map(r => ({ cells: [r.file, r.problem, r.config, r.tier, r.started], file: r.file, title: `${r.problem} × ${r.config}` })),
+        (o.running || []).map(r => ({ cells: [r.file, r.problem, r.config, r.tier, r.started], file: r.file, title: `${r.problem} × ${r.config}` })),
         r => openLive(r.file, r.title));
-      const nxt = await api(pp("list?limit=15"));
       table("mc-next", ["Problem", "Configuration", "Tier", "Attempt"],
-        (nxt.pending || []).map(r => ({ cells: [r.problem, r.config, r.tier + (r.parked ? " (parked)" : ""), r.attempt] })));
-      const hist = await api(pp("history"));
+        (o.next || []).map(r => ({ cells: [r.problem, r.config, r.tier + (r.parked ? " (parked)" : ""), r.attempt] })));
       const h = $("mc-history");
       h.replaceChildren();
-      (hist.history || []).slice(-15).reverse().forEach(x => h.append(el("li", `v${x.version} ${x.time || ""} ${x.via || ""}: ${x.change || ""}`)));
-      const reps = await api(pp("reports"));
+      (o.history || []).slice(-15).reverse().forEach(x => h.append(el("li", `v${x.version} ${x.time || ""} ${x.via || ""}: ${x.change || ""}`)));
       const ul = $("mc-reports");
       ul.replaceChildren();
-      (reps.reports || []).slice(-15).reverse().forEach(r => {
+      (o.reports || []).slice(-15).reverse().forEach(r => {
         const li = el("li");
         const a = el("button", `${r.name} ${r.stamp}`, "linkish");
         a.type = "button";
@@ -3975,7 +3979,7 @@ window.tresShell = tresShell;
         li.append(a);
         ul.append(li);
       });
-      await pollEvents(false);
+      takeEvents(o.events, false);
       if ($("mc-note").classList.contains("bad")) note("");   // a refresh clears old errors, not news
     } catch (e) { note(String(e.message || e), true); }
   }
@@ -4105,7 +4109,8 @@ window.tresShell = tresShell;
     document.querySelectorAll("[data-mc-op]").forEach(b => b.addEventListener("click", () => op(b.dataset.mcOp)));
     $("mc-add").addEventListener("click", addWork);
     await tick(true);
-    M.timer = setInterval(() => tick(false), M.pollMs);
+    M.timer = setInterval(() => { if (!document.hidden) tick(false); }, M.pollMs);   // nothing while hidden
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(false); });
   }
 
   M.refresh = refresh;

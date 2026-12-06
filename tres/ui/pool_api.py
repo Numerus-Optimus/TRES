@@ -8,12 +8,14 @@ else made at the same moment. Stdlib only.
 """
 from __future__ import annotations
 
+import collections
 import json
+import os
 import re
 import threading
 from pathlib import Path
 
-from tres.core.pool import (LogArchive, Pool, PoolError, pool_key, read_events, read_statuses,
+from tres.core.pool import (LogArchive, Pool, PoolError, pool_key, read_statuses,
                             registered_pools)
 from tres.core.priority import (Priority, Ranking, op_clear, op_first, op_park, op_pause, op_stop,
                                 op_unpark, op_unpause, validate_selector)
@@ -21,6 +23,8 @@ from tres.core.utils import REPO_ROOT
 
 LIVE_RE = re.compile(r"^[A-Za-z0-9_.\[\]-]+/slot-\d{3}$")
 READ_MAX = 256 * 1024
+KEEP_POOLS = 3            # pools held in memory at once (each ~200 MB at 130,000 attempts)
+KEEP_EVENTS = 2000
 OPS = {"first", "park", "unpark", "pause", "unpause", "stop", "clear"}
 
 
@@ -41,7 +45,7 @@ class PoolIndex:
     def __init__(self, default=None, roots=None):
         self.default_root = str(Path(default).expanduser().resolve()) if default else None
         self.roots = [Path(r) for r in ([REPO_ROOT / "pools"] if roots is None else roots)]
-        self._apis: dict[str, PoolApi] = {}
+        self._apis: collections.OrderedDict[str, PoolApi] = collections.OrderedDict()
         self._lock = threading.Lock()
 
     def paths(self) -> dict[str, str]:
@@ -105,6 +109,9 @@ class PoolIndex:
         with self._lock:
             if key not in self._apis:
                 self._apis[key] = PoolApi(paths[key])
+                while len(self._apis) > KEEP_POOLS:          # the least recently used goes
+                    self._apis.popitem(last=False)
+            self._apis.move_to_end(key)
             return self._apis[key]
 
     def handle(self, method: str, sub: str, q: dict, body) -> tuple[int, dict]:
@@ -116,40 +123,94 @@ class PoolIndex:
 
 
 class PoolApi:
+    """One pool's endpoints. Light enough for a login node (plans/frontend.md): a slim Work read
+    incrementally; the order of every attempt computed once per (requests, order version, first
+    list) and walked past the done ones; events read from where the last call stopped; one
+    request at a time per pool (the server is threaded)."""
+
     def __init__(self, root):
         self.pool = Pool(root)
         self.root = str(self.pool.root)
+        self.prio = Priority(self.pool)
         self._work = None
-        self._lock = threading.Lock()
+        self._view = None
+        self._tags = (None, [])
+        self._events: list = []
+        self._ev_off: dict = {}
+        self._lock = threading.RLock()
 
     def work(self):
         with self._lock:
             if self._work is None:
-                self._work = self.pool.work()
+                self._work = self.pool.work(slim=True)
             else:
                 self._work.load_requests()
                 self._work.read_results()
             return self._work
 
+    def view(self):
+        """The ranking and the order of every attempt, for the current requests and order."""
+        w = self.work()
+        errs: list = []
+        cur = self.prio.current(errs)
+        key = (len(w.request_ids), cur.get("version"), cur.get("first"))
+        v = self._view
+        if v is None or v["key"] != key:
+            rk = Ranking(w, cur, self.pool.seed, self.prio.read_first(cur.get("first")))
+            v = self._view = {"key": key, "rk": rk, "order": rk.order(w.attempts), "start": 0}
+        order, done, i = v["order"], w.done, v["start"]
+        while i < len(order) and order[i] in done:    # everything before `start` is done
+            i += 1
+        v["start"] = i
+        v["cur"], v["errors"] = cur, errs
+        return v
+
+    def events(self, since=None) -> list:
+        """Events from every runner, read from where the last call stopped."""
+        new = []
+        for f in sorted(self.pool.path("events.d").glob("*.jsonl")):
+            off = self._ev_off.get(f, 0)
+            try:
+                size = f.stat().st_size
+                if size <= off:
+                    continue
+                with open(f, "rb") as fh:
+                    fh.seek(off)
+                    data = fh.read(size - off)
+            except OSError:
+                continue
+            end = data.rfind(b"\n")
+            if end < 0:
+                continue
+            self._ev_off[f] = off + end + 1
+            for line in data[:end + 1].decode("utf-8", "replace").splitlines():
+                try:
+                    new.append(json.loads(line))
+                except ValueError:
+                    continue
+        if new:
+            self._events = sorted(self._events + new, key=lambda r: r.get("time", ""))[-KEEP_EVENTS:]
+        return [e for e in self._events if since is None or e.get("time", "") > since]
+
     # ------------------------------------------------------------------ #
     def handle(self, method: str, sub: str, q: dict, body) -> tuple[int, dict]:
-        try:
-            if not self.pool.exists:
-                raise ApiFail(404, f"{self.root} is not a pool (no pool.json)")
-            fn = getattr(self, f"{method.lower()}_{sub.replace('-', '_')}", None)
-            if fn is None:
-                raise ApiFail(404, f"no endpoint {method} /api/pool/{sub}")
-            return 200, (fn(q, body) if method == "POST" else fn(q))
-        except ApiFail as e:
-            return e.status, {"error": str(e)}
-        except PoolError as e:
-            return 409, {"error": str(e)}
+        with self._lock:
+            try:
+                if not self.pool.exists:
+                    raise ApiFail(404, f"{self.root} is not a pool (no pool.json)")
+                fn = getattr(self, f"{method.lower()}_{sub.replace('-', '_')}", None)
+                if fn is None:
+                    raise ApiFail(404, f"no endpoint {method} /api/pool/{sub}")
+                return 200, (fn(q, body) if method == "POST" else fn(q))
+            except ApiFail as e:
+                return e.status, {"error": str(e)}
+            except PoolError as e:
+                return 409, {"error": str(e)}
 
     # ---- reading ----
     def get_status(self, q):
-        w = self.work()
-        errs: list = []
-        cur = Priority(self.pool).current(errs)
+        v = self.view()
+        w, cur, errs = self._work, v["cur"], v["errors"]
         sts = read_statuses(self.pool)
         alive = [s for s in sts if s.get("state") != "exited" and not s.get("silent")]
         return {"pool": self.root, "name": self.pool.meta().get("name"), "attempts": len(w.attempts),
@@ -157,11 +218,16 @@ class PoolApi:
                 "duplicates": sum(w.duplicates.values()), "runners": sts, "alive": len(alive),
                 "priority": {k: cur.get(k) for k in ("version", "pause", "stop", "tiers", "park", "first", "by")},
                 "priority_errors": errs, "cpu": self.pool.cpu(),
-                "uno": {k: {"build": v["build"]} for k, v in self.pool.uno_bindings().items()},
-                "tags": sorted({t for s in w.solves.values() for t in s["tags"]})}
+                "uno": {k: {"build": b["build"]} for k, b in self.pool.uno_bindings().items()},
+                "tags": self._tag_list(w)}
+
+    def _tag_list(self, w) -> list:
+        if self._tags[0] != len(w.request_ids):
+            self._tags = (len(w.request_ids), sorted({t for s in w.solves.values() for t in s["tags"]}))
+        return self._tags[1]
 
     def get_events(self, q):
-        return {"events": read_events(self.pool, q.get("since"))[-500:]}
+        return {"events": self.events(q.get("since"))[-500:]}
 
     def get_running(self, q):
         out = []
@@ -201,19 +267,21 @@ class PoolApi:
 
     def get_priority(self, q):
         errs: list = []
-        return {"current": Priority(self.pool).current(errs), "errors": errs}
+        return {"current": self.prio.current(errs), "errors": errs}
 
     def get_history(self, q):
-        return {"history": Priority(self.pool).history()[-200:]}
+        return {"history": self.prio.history()[-200:]}
 
     def get_list(self, q):
-        w = self.work()
-        prio = Priority(self.pool)
-        cur = prio.current()
-        rk = Ranking(w, cur, self.pool.seed, prio.read_first(cur.get("first")))
+        v = self.view()
+        w, rk = self._work, v["rk"]
         limit = min(int(q.get("limit") or 50), 500)
         out = []
-        for a in rk.order(w.pending()):
+        order, done = v["order"], w.done
+        for i in range(v["start"], len(order)):
+            a = order[i]
+            if a in done:
+                continue
             sid = w.attempts[a][0]
             s = w.solves[sid]
             out.append({"attempt": a, "problem": w.problems[s["problem"]]["name"],
@@ -222,6 +290,13 @@ class PoolApi:
             if len(out) >= limit:
                 break
         return {"pending": out}
+
+    def get_overview(self, q):
+        """What the dashboard shows on each refresh, in one request: status, running solves, what
+        runs next, the latest order changes and reports, and the events since `since`."""
+        return {"status": self.get_status(q), "running": self.get_running(q)["running"],
+                "next": self.get_list(q)["pending"], "history": self.prio.history()[-15:],
+                "reports": self.get_reports(q)["reports"][-15:], "events": self.events(q.get("since"))[-500:]}
 
     def get_reports(self, q):
         out = []
@@ -257,7 +332,7 @@ class PoolApi:
               "pause": lambda: op_pause, "unpause": lambda: op_unpause,
               "stop": lambda: op_stop, "clear": lambda: op_clear}[op]()
         change = f"{op} {json.dumps(sel)}" if sel else op
-        v = Priority(self.pool).apply(fn, via="mission-control", change=change)
+        v = self.prio.apply(fn, via="mission-control", change=change)
         return {"version": v["version"], "change": change}
 
     def post_add(self, q, body):
