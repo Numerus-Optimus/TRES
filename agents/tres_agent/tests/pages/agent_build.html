@@ -30,7 +30,7 @@ T.main(async () => {
     { content: "", tool_calls: [{ name: "build_fill", arguments: { problems: { set: "problems/sets/hs_model_all.json", names: ["hs071", "hs001"] },
       configs: { matrix: null, presets: ["ipopt"] }, settings: { tag: "agent-build", time_limit: 10 } } }] },
     { content: "", tool_calls: [{ name: "build_preview", arguments: {} }] },
-    { content: "", tool_calls: [{ name: "build_add", arguments: {} }] },
+    { content: "", tool_calls: [{ name: "build_add", arguments: {} }, { name: "build_add", arguments: { to: "stage" } }] },
     { content: "Added 2 solves." },
   ]);
   A().useAdapter(fake, "fake-model");
@@ -42,7 +42,11 @@ T.main(async () => {
   T.check("the form was filled, and the Build tab brought forward", !d.querySelector('[data-tab-view="build"]').hidden
     && d.getElementById("b-n-problems").textContent === "2" && d.getElementById("b-n-configs").textContent === "1", res(2));
   T.check("the preview: 2 new solves", res(3).solves === 2 && res(3).new === 2, res(3));
-  T.check("added", res(4).new_attempts === 2, res(4));
+  const r4 = fake.calls[4].messages.filter(m => m.role === "tool").slice(-2).map(m => JSON.parse(m.content));
+  T.check("build_add needs to (Stage or Queue); with to stage the work is held there", /to is required/.test(r4[0].error || "")
+    && r4[1].new_attempts === 2 && r4[1].to === "stage" && r4[1].staged === 2, r4);
+  const bd = await w.tres.queue.board({ columns: "stage" });
+  T.check("…and the board's Stage holds it", bd.columns.stage.cards.filter(x => x.tags.includes("agent-build")).length === 2, bd.counts);
   const reqs = await w.tres.queue.requests({});
   const mine = reqs.requests.find(r => (r.tags || []).includes("agent-build"));
   T.check("…as the agent's, with its settings", mine && mine.via === "agent" && mine.time_limit === 10, mine);

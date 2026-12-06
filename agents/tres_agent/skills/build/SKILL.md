@@ -26,7 +26,12 @@ How to work:
 2. **Always `build_preview` before adding** and tell the user: how many solves, how many are new or
    already done, what was left out, any problem files missing on that machine, and the estimate
    (CPU hours; node hours on Improv).
-3. `build_add` when the user asked for it (or agreed after the preview). Name the pool.
+3. `build_add` when the user asked for it (or agreed after the preview), with `to`:
+   - `"queue"`: runners start the work in the order;
+   - `"stage"`: it waits until moved into the Queue.
+
+   Use what the user said. If they said nothing, use the Build tab's remembered choice (the
+   context says it). Otherwise ask. Name the pool and where the work went.
 4. A request that would take many node hours: say so and ask before adding, even if asked to add.
 
 Selections the user wants to reuse: `save_selection` / `load_selection` (theirs, not tracked).

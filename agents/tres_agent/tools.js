@@ -64,7 +64,8 @@ const tresAgentDef = (() => {
   function compactOverview(o, r) {
     const s = o.status || {}, p = s.priority || {};
     return {
-      pool: tres.refText(r), name: s.name, path: s.pool, attempts: s.attempts, done: s.done, pending: s.pending, parked: s.parked,
+      pool: tres.refText(r), name: s.name, path: s.pool, attempts: s.attempts, done: s.done, pending: s.pending, held_back: s.parked,
+      in_stage: s.staged || 0,
       outcomes: o.outcomes, runners_alive: s.alive,
       runners: (s.runners || []).map(x => ({ runner: x.runner, state: x.silent ? "not updating" : x.state,
         running: (x.running || []).length, cores: x.cores, rate_per_min: x.rate_per_min })),
@@ -74,7 +75,7 @@ const tresAgentDef = (() => {
         repeats: x.repeats, solves: x.solves, done: x.done, by: x.by, via: x.via })),
       running: (o.running || []).slice(0, 10).map(x => ({ file: x.file, problem: x.problem, config: x.config, tier: x.tier })),
       running_count: (o.running || []).length,
-      next: (o.next || []).slice(0, 10).map(x => ({ problem: x.problem, config: x.config, tier: x.tier, parked: x.parked })),
+      next: (o.next || []).slice(0, 10).map(x => ({ problem: x.problem, config: x.config, tier: x.tier })),
       recent_events: (o.events || []).slice(-10).map(e => `${e.time} ${e.node}.${e.job} ${e.event}${e.reason ? ": " + e.reason : ""}`),
       reports: (o.reports || []).slice(-5),
       sent_to: (s.sent || []).slice(-5).map(x => ({ machine: (x.to || {}).machine, name: (x.to || {}).name, key: (x.to || {}).key,
@@ -115,36 +116,54 @@ const tresAgentDef = (() => {
       obj({ pool: POOL, name: str("The report's name."), stamp: str("Its stamp.") }, ["name", "stamp"]),
       async a => { const d = await tres.pools.report({ pool: poolOf(a), name: a.name, stamp: a.stamp }); return { markdown: d.markdown.slice(0, 12000) }; }),
 
-    // ---- the queue (skill: queue) ----
+    // ---- the queue: the board (skill: queue) ----
+    tool("queue_board", "queue.board", "read",
+      "The Queue board: Stage (held back, not run), Queue (what runs next, in order; running solves first) and Completed (newest first, with outcomes). Each column: its count and a page of solve cards (solve id, problem × configuration, settings, repeat, tier: \"first\" = placed by hand, why held, runner if running, outcome). A filter matches words in the problem, configuration, tags, id and outcome.",
+      obj({ pool: POOL, columns: strs("Which columns (stage, queue, completed); default all."),
+        filter: str("Words to match, e.g. \"hs07 ipopt\" or \"timeout\"."), limit: int("Cards per column (default 30, at most 100).", { minimum: 1, maximum: 100 }),
+        offset: int("Skip this many cards in each column asked (paging).", { minimum: 0 }) }),
+      async a => {
+        const cols = a.columns && a.columns.length ? a.columns : ["stage", "queue", "completed"];
+        const off = a.offset || 0;
+        const d = await tres.queue.board({ pool: poolOf(a), columns: cols, filter: a.filter, limit: a.limit || 30,
+          offsets: { stage: off, queue: off, completed: off } });
+        const card = x => Object.assign({ solve: x.solve, what: `${x.problem} × ${x.config}`, settings: x.settings },
+          x.repeat ? { repeat: x.repeat } : {}, x.running ? { running: x.running } : {}, x.tier === "first" ? { placed: "by hand" } : {},
+          x.parked && x.parked !== "held" ? { parked: x.parked } : {}, x.outcome ? { outcome: x.outcome, finished: x.finished } : {},
+          x.rounds > 1 ? { rounds: x.rounds } : {});
+        return { counts: d.counts, version: d.version, pause: d.pause, stop: d.stop, old_runners: d.old_runners,
+          columns: Object.fromEntries(Object.entries(d.columns).map(([k, v]) => [k, { total: v.total, offset: v.offset, cards: v.cards.map(card) }])) };
+      }, "queue"),
+    tool("queue_move", "queue.move", "pool",
+      "Move solves on the Queue board: into the Queue (position top, bottom, or natural = their place in the order; or before/after given solves, nearest first) or to Stage (held back). Give solve ids (queue_board), or select a column's solves by a filter and/or a selector. Running solves are never moved or interrupted.",
+      obj({ pool: POOL, solves: strs("Solve ids (from queue_board)."),
+        select: obj({ column: str("The column to take them from.", { enum: ["stage", "queue", "completed"] }),
+          filter: str("Words, as queue_board's filter."), selector: SELECTOR }),
+        to: str("Where they go.", { enum: ["queue", "stage"] }),
+        position: str("In the Queue: top, bottom, or natural.", { enum: ["top", "bottom", "natural"] }),
+        before: strs("In the Queue: just before the first of these solves still there (nearest first)."),
+        after: strs("In the Queue: just after the first of these solves still there (nearest first).") }, ["to"]),
+      async a => tres.queue.move({ pool: poolOf(a), solves: a.solves, select: a.select, to: a.to, position: a.position,
+        before: a.before, after: a.after }, AGENT), "queue"),
+    tool("queue_rerun", "queue.rerun", "pool",
+      "Run finished solves again, each exactly (that problem × configuration × settings × repeat), in a new round: at the top of the Queue (default), at a place (before/after solves), or held in Stage. Earlier results stay in their round. Give solve ids from Completed, or select Completed's solves by a filter and/or a selector.",
+      obj({ pool: POOL, solves: strs("Solve ids (queue_board's Completed)."),
+        select: obj({ filter: str("Words, as queue_board's filter (e.g. timeout)."), selector: SELECTOR }),
+        to: str("queue (default) or stage.", { enum: ["queue", "stage"] }),
+        position: str("In the Queue: top (default), bottom or natural.", { enum: ["top", "bottom", "natural"] }),
+        before: strs("Just before the first of these solves still in the Queue."), after: strs("Just after the first of these.") }),
+      async a => tres.queue.rerun({ pool: poolOf(a), solves: a.solves, select: a.select ? Object.assign({ column: "completed" }, a.select) : undefined,
+        to: a.to || "queue", position: a.position, before: a.before, after: a.after }, AGENT), "queue"),
     tool("queue_order", "queue.order", "pool",
-      "Change the pool's order, as the Queue tab's buttons do: first (a selector's solves run before the rest; name the tier), park (a selector's solves wait), unpark (a selector, or every parked one), pause (runners finish and start nothing), unpause, stop (runners stop as soon as they can), clear (back to the base order).",
-      obj({ pool: POOL, op: str("The change.", { enum: ["first", "park", "unpark", "pause", "unpause", "stop", "clear"] }),
-        selector: SELECTOR,
-        name: str("For first: the tier's name, shown in the order and on the page.") }, ["op"]),
-      async a => tres.queue.order({ pool: poolOf(a), op: a.op, selector: a.selector, name: a.name }, AGENT), "queue"),
-    tool("queue_next", "queue.next", "read",
-      "What runs next in the pool, in order: problem, configuration, tier, parked.",
-      obj({ pool: POOL, limit: int("How many (default 20, at most 200).", { minimum: 1, maximum: 200 }) }),
-      async a => tres.queue.next({ pool: poolOf(a), limit: a.limit || 20 }), "queue"),
+      "The pool's big switches: pause (runners finish what they run and start nothing new), unpause (also lifts stop), stop (runners stop as soon as they can), clear (forget the manual order and the command line's rules; Stage stays).",
+      obj({ pool: POOL, op: str("The switch.", { enum: ["pause", "unpause", "stop", "clear"] }) }, ["op"]),
+      async a => tres.queue.order({ pool: poolOf(a), op: a.op }, AGENT), "queue"),
     tool("queue_history", "queue.history", "read",
       "The versions of the pool's order: who changed what, when, from where (page, agent, cli).",
       obj({ pool: POOL }), async a => { const d = await tres.queue.history({ pool: poolOf(a) }); return { history: (d.history || []).slice(-30) }; }, "queue"),
     tool("queue_requests", "queue.requests", "read",
-      "The pool's requests (problems × configurations × settings), who added each and how, and their progress.",
+      "The pool's requests (problems × configurations × settings, or solves run again), who added each and how, and their progress.",
       obj({ pool: POOL }), async a => tres.queue.requests({ pool: poolOf(a) }), "queue"),
-    tool("list_problem_sets", "queue.sets", "read",
-      "The problem sets this checkout has (problems/sets/*.json), for queue_add.",
-      obj({ pool: POOL }), async a => tres.queue.sets({ pool: poolOf(a) }), "queue"),
-    tool("queue_add", "queue.add", "pool",
-      "Add work to the pool: a problem set × configurations (\"all\" = every combination UNO runs, or a list of option objects such as {\"preset\": \"ipopt\"}) with a time limit, threads, repeats and a tag. Runners pick it up by themselves.",
-      obj({ pool: POOL, problem_set: str("One of list_problem_sets, e.g. problems/sets/hs_model_all.json."),
-        configs: { description: "\"all\", or a list of option objects.", anyOf: [{ type: "string", enum: ["all"] }, { type: "array", items: { type: "object" } }] },
-        tag: str("A tag for the new work (letters, digits, . _ -)."),
-        time_limit: { type: "number", description: "Seconds per solve (default 20).", minimum: 1 },
-        threads: int("Threads per solve (default 1).", { minimum: 1 }), repeats: int("Repeats (default 1).", { minimum: 1 }),
-        again: { type: "boolean", description: "Solve again, in a new round, what is already done." } }, ["problem_set", "configs", "tag"]),
-      async a => tres.queue.add({ pool: poolOf(a), problem_set: a.problem_set, configs: a.configs, tag: a.tag,
-        time_limit: a.time_limit || 20, threads: a.threads || 1, repeats: a.repeats || 1, again: !!a.again }, AGENT), "queue"),
 
     // ---- Build (skill: build) ----
     tool("problem_sets", "build.sets", "read", "The problem sets: name, path, description, how many problems, how many are on this machine.",
@@ -173,8 +192,9 @@ const tresAgentDef = (() => {
       "Dry run in a pool: problems (and files missing here), configurations (deferred left out), solves new, already done, already pending, and an estimate (CPU hours, Improv node hours).",
       obj({ pool: POOL, spec: SPEC }), async a => tres.build.preview({ pool: poolOf(a), spec: a.spec }), "build"),
     tool("build_add", "build.add", "pool",
-      "Add the work (the Build form, or a spec) to a pool, with a tag; runners start it by themselves. Do a build_preview first and say what it adds.",
-      obj({ pool: POOL, spec: SPEC }), async a => tres.build.add({ pool: poolOf(a), spec: a.spec }, AGENT), "build"),
+      "Add the work (the Build form, or a spec) to a pool, with a tag: to the Queue (runners start it by themselves, in the order) or to Stage (held until moved into the Queue). Do a build_preview first and say what it adds and where.",
+      obj({ pool: POOL, spec: SPEC, to: str("queue or stage: as the user said; if they did not, the Build tab's remembered choice (the context says it), else ask.", { enum: ["queue", "stage"] }) }, ["to"]),
+      async a => tres.build.add({ pool: poolOf(a), spec: a.spec, to: a.to }, AGENT), "build"),
     tool("list_selections", "build.selections", "read", "The saved Build selections.", obj({}), async () => tres.build.selections({}), "build"),
     tool("save_selection", "build.save", "pool", "Save the Build form (or a spec) as a named selection.",
       obj({ name: str("The name (letters, digits, . _ -)."), spec: SPEC }, ["name"]), async a => tres.build.save({ name: a.name, spec: a.spec }, AGENT), "build"),
@@ -286,6 +306,16 @@ const tresAgentDef = (() => {
           + ` × time limit ${sp.settings.time_limit} s, ${sp.settings.threads} thread(s), ${sp.settings.repeats} repeat(s)${sp.settings.again ? ", a new round" : ""}`
           + `${sp.settings.tag ? `, tag ${sp.settings.tag}` : ""}` + (pv ? `; last dry run: ${pv.new} new, ${pv.already_done} done, ${pv.already_pending} pending` : ""));
       }
+      const QS = window.tresQueue && tresQueue.Q;
+      if (QS && (QS.sel.ids.size || QS.filter)) {
+        const ids = [...QS.sel.ids];
+        out.push(`Queue tab: ${ids.length ? `${ids.length} solve(s) selected in ${QS.sel.col} (${ids.slice(0, 20).join(", ")}${ids.length > 20 ? ", …" : ""})` : "nothing selected"}`
+          + `${QS.filter ? `; filter "${QS.filter}"` : ""}`);
+      }
+      if (window.tresBuild && tresBuild.addTo) {
+        const t = tresBuild.addTo();
+        out.push(`Build's Add: ${t ? `adds to ${t === "stage" ? "Stage" : "the Queue"} (the user's remembered choice)` : "asks the user each time: Stage or Queue"}`);
+      }
       const R = window.tresResults && tresResults.R;
       if (R && R.ranking) {
         const lab = id => ((R.ranking.rows || []).find(x => x.config_id === id) || {}).label || id;
@@ -306,7 +336,7 @@ const tresAgentDef = (() => {
       const info = tres.poolInfo(r) || {};
       const p = (s && s.priority) || {};
       lines.push(`Chosen pool: ${info.name || r.key} (${tres.refText(r)}), ${info.state || "state unknown"}`
-        + (s ? `; ${s.done} of ${s.attempts} solves done, ${s.pending} to go${s.parked ? `, ${s.parked} parked` : ""}; ${s.alive} runner(s) alive; order version ${p.version || 0}`
+        + (s ? `; ${s.done} of ${s.attempts} solves done, ${s.pending} to go${s.parked ? `, ${s.parked} held back (${s.staged || 0} in Stage)` : ""}; ${s.alive} runner(s) alive; order version ${p.version || 0}`
           + `${p.pause ? ", PAUSED" : ""}${p.stop ? ", STOP" : ""}` : ""));
       const others = tres.state.pools.filter(x => !tres.sameRef(x.ref, r));
       if (others.length) lines.push(`Other pools: ${others.slice(0, 6).map(x => `${x.name} (${tres.refText(x.ref)}, ${x.state})`).join("; ")}`);
@@ -329,19 +359,19 @@ const tresAgentDef = (() => {
       case "live_output": return `read the live output of ${a.file}`;
       case "solve_log": return `read the log of ${a.attempt}`;
       case "read_report": return `read the report ${a.name} ${a.stamp}`;
-      case "queue_order": return `${a.op}${a.selector ? ` ${JSON.stringify(a.selector)}` : ""}${where}`;
-      case "queue_next": return `read what runs next${where}`;
+      case "queue_order": return `${a.op}${where}`;
+      case "queue_board": return `read the board${a.filter ? ` (${a.filter})` : ""}${where}`;
+      case "queue_move": return `moved ${a.solves ? `${a.solves.length} solve(s)` : "a selection"} to ${a.to === "stage" ? "Stage" : `the Queue${a.position ? ` (${a.position})` : a.before ? " (before a solve)" : a.after ? " (after a solve)" : ""}`}${where}`;
+      case "queue_rerun": return `ran ${a.solves ? `${a.solves.length} solve(s)` : "a selection"} again${a.to === "stage" ? ", in Stage" : ""}${where}`;
       case "queue_history": return `read the order's history${where}`;
       case "queue_requests": return `read the requests${where}`;
-      case "list_problem_sets": return "listed the problem sets";
-      case "queue_add": return `added ${a.problem_set} × ${Array.isArray(a.configs) ? `${a.configs.length} configs` : a.configs}, tag ${a.tag}${where}`;
       case "problem_sets": return "listed the problem sets";
       case "problem_list": return `listed the problems of ${a.set}`;
       case "config_space": return "read the configuration space";
       case "build_form": return "read the Build form";
       case "build_fill": return `filled in the Build form (${Object.keys(a).join(", ") || "nothing"})`;
       case "build_preview": return `previewed the work${where}`;
-      case "build_add": return `added the work${where}${a.spec && a.spec.settings && a.spec.settings.tag ? `, tag ${a.spec.settings.tag}` : ""}`;
+      case "build_add": return `added the work to ${a.to === "stage" ? "Stage" : "the Queue"}${where}${a.spec && a.spec.settings && a.spec.settings.tag ? `, tag ${a.spec.settings.tag}` : ""}`;
       case "list_selections": return "listed the saved selections";
       case "save_selection": return `saved the selection ${a.name}`;
       case "load_selection": return `loaded the selection ${a.name}`;

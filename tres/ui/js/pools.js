@@ -21,7 +21,7 @@ const tresPools = (() => {
   function line(x) {
     const st = x.unreachable ? `${x.state} when last seen; machine unreachable`
       : x.state === "running" ? `running, ${x.alive} runner${x.alive === 1 ? "" : "s"}` : x.state;
-    const n = x.done != null ? `, ${x.done} done, ${x.pending} to go${x.parked ? `, ${x.parked} parked` : ""}`
+    const n = x.done != null ? `, ${x.done} done, ${x.pending} to go${x.parked ? `, ${x.parked} held back` : ""}`
       + (x.counts_stale ? "; counted before later changes" : "") : "";
     const where = tres.state.machines.length > 1 ? ` [${x.ref.machine}]` : "";
     return `${x.name}${where} (${st}${n})`;

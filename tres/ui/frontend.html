@@ -121,6 +121,32 @@ header.app-bar {
 .q-bar { display: inline-block; width: 120px; height: 7px; border-radius: 4px; background: var(--border);
   overflow: hidden; vertical-align: middle; }
 .q-fill { display: block; height: 100%; background: var(--ink-1); }
+.q-board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 8px 0 18px; }
+.q-col { display: flex; flex-direction: column; min-height: 240px; padding: 6px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--page); }
+.q-col header { padding: 2px 4px 6px; }
+.q-col.drop-on { outline: 2px dashed var(--ink-2); outline-offset: 2px; }
+.q-col.drop-no { opacity: .55; }
+.q-list { flex: 1; max-height: 62vh; overflow-y: auto; margin: 0; padding: 0 2px; list-style: none; }
+.q-list:focus { outline: 1px solid var(--ink-2); }
+.q-card { margin: 3px 0; padding: 4px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1);
+  font-size: 12px; cursor: grab; user-select: none; touch-action: none; }
+.q-card .q-sub { color: var(--ink-2); font-size: 11px; }
+.q-card.sel { outline: 2px solid var(--ink-1); outline-offset: -1px; }
+.q-card.focus { box-shadow: 0 0 0 2px var(--ink-2); }
+.q-card.running { cursor: default; border-style: dashed; }
+.q-card.o-solved { border-left: 4px solid var(--o-solved); }
+.q-card.o-unsolved { border-left: 4px solid var(--o-unsolved); }
+.q-card.o-timeout { border-left: 4px solid var(--o-timeout); }
+.q-card.o-failed { border-left: 4px solid var(--o-failed); }
+.q-card.drop-before { box-shadow: 0 -3px 0 var(--ink-1); }
+.q-list.drop-end { box-shadow: inset 0 -3px 0 var(--ink-1); }
+.q-ghost { position: fixed; left: 0; top: 0; z-index: 1000; pointer-events: none; padding: 4px 8px; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--surface-1); font-size: 12px; opacity: .9; box-shadow: 0 2px 8px rgba(0,0,0,.2); }
+.q-pager { padding: 4px 2px 0; font-size: 12px; }
+.q-pager button, .q-selbar button { margin-left: 4px; }
+.q-help { margin: 2px 0 0; font-size: 12px; }
+body.q-dragging, body.q-dragging * { cursor: grabbing !important; }
 /* Results (js/results.js): colours validated with the dataviz skill (2026-12-06) */
 .r-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; margin: 4px 0; }
 .r-legend-item { display: inline-flex; align-items: center; gap: 5px; }
@@ -150,6 +176,8 @@ header.app-bar {
 .b-bar { position: sticky; bottom: 0; display: flex; justify-content: space-between; align-items: center; gap: 12px;
   margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-1); }
 .b-primary { font-weight: 600; }
+.b-to { margin-top: 6px; padding: 6px 8px; border: 1px solid var(--border); border-left: 4px solid #d9822b; border-radius: 6px; }
+.b-link { background: none; border: 0; padding: 0; color: var(--ink-1); text-decoration: underline; cursor: pointer; }
 .mc table { border-collapse: collapse; width: 100%; font-size: 12px; }
 .mc th, .mc td { text-align: left; padding: 3px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .mc th { color: var(--ink-2); font-weight: 600; }
@@ -598,7 +626,14 @@ aside.side {
             <div><strong id="b-product"></strong><div id="b-dry" class="muted"></div></div>
             <div><button type="button" id="b-push" hidden></button> <button type="button" id="b-dryrun">Dry run</button>
               <button type="button" id="b-add" class="b-primary">Add ▸</button>
-              <span id="b-note" class="muted"></span></div>
+              <span id="b-to-note" class="muted" hidden>adds to <span id="b-to-where"></span> ·
+                <button type="button" id="b-to-change" class="b-link">change</button></span>
+              <span id="b-note" class="muted"></span>
+              <div id="b-to" class="b-to" hidden>Add the work to
+                <button type="button" data-b-to="stage">Stage</button> <span class="muted">(held until you move it into the Queue)</span>
+                or <button type="button" data-b-to="queue">Queue</button> <span class="muted">(runs in the order)</span>
+                <label><input type="checkbox" id="b-to-remember"> remember my choice (don't ask again)</label>
+                <button type="button" id="b-to-cancel">Cancel</button></div></div>
           </div>
         </div>
       </div>
@@ -609,28 +644,42 @@ aside.side {
         <div class="mc">
           <p id="q-nopool" class="muted">Choose a pool in the TRES bar.</p>
           <div id="q-pool" hidden>
-            <div class="mc-head"><span id="q-summary"></span> <span id="q-note" class="muted"></span></div>
-            <h3>Order</h3><div id="q-order"></div>
-            <div class="mc-form">
-              <input id="q-tags" placeholder="tags" size="14"><input id="q-names" placeholder="problems" size="14">
-              <select id="q-sel-set"></select>
-              <input id="q-labels" placeholder="config labels" size="16"><input id="q-where" placeholder="option=value" size="18">
-              <input id="q-name" placeholder="name (for First)" size="14">
-              <button type="button" data-q-op="first">First</button><button type="button" data-q-op="park">Park</button>
-              <button type="button" data-q-op="unpark">Unpark</button><button type="button" data-q-op="pause">Pause</button>
-              <button type="button" data-q-op="unpause">Unpause</button><button type="button" data-q-op="stop">Stop</button>
-              <button type="button" data-q-op="clear">Clear order</button></div>
-            <h3>Next up</h3><table id="q-next"></table>
+            <div class="mc-head"><span id="q-summary"></span> <span id="q-note" class="muted" aria-live="polite"></span></div>
+            <div id="q-state" class="mc-banner" hidden><span id="q-state-text"></span>
+              <button type="button" id="q-resume">Resume</button></div>
+            <div id="q-old" class="mc-banner" hidden></div>
+            <div class="mc-head q-tools">
+              <input id="q-filter" type="search" size="40" placeholder="filter: problem, configuration, tag, outcome"
+                aria-label="Filter the board">
+              <span id="q-selbar" class="q-selbar" hidden><strong id="q-seltext"></strong>
+                <button type="button" data-q-act="top">To top of Queue</button>
+                <button type="button" data-q-act="up" title="before the solve above">Up</button>
+                <button type="button" data-q-act="down" title="after the solve below">Down</button>
+                <button type="button" data-q-act="stage">To Stage</button>
+                <button type="button" data-q-act="rerun">Run again</button>
+                <button type="button" data-q-act="rerun-stage">Run again, in Stage</button>
+                <button type="button" data-q-act="none">Clear selection</button></span></div>
+            <p class="muted q-help">Drag solves to arrange them: within the Queue to change the order, between Stage and the
+              Queue to hold back or release, from Completed to run again. Click to select, Ctrl/⌘-click to add, Shift-click for a range.
+              Running solves are not moved or interrupted.</p>
+            <div class="q-board" id="q-board">
+              <section class="q-col" data-col="stage" aria-label="Stage">
+                <header><strong>Stage</strong> <span class="q-count" id="q-count-stage"></span>
+                  <div class="muted">held back: not run until moved into the Queue</div></header>
+                <ol class="q-list" id="q-list-stage" role="listbox" aria-multiselectable="true" aria-label="Stage" tabindex="0"></ol>
+                <div class="q-pager" id="q-pager-stage"></div></section>
+              <section class="q-col" data-col="queue" aria-label="Queue">
+                <header><strong>Queue</strong> <span class="q-count" id="q-count-queue"></span>
+                  <div class="muted">what runs next, in this order (running first)</div></header>
+                <ol class="q-list" id="q-list-queue" role="listbox" aria-multiselectable="true" aria-label="Queue" tabindex="0"></ol>
+                <div class="q-pager" id="q-pager-queue"></div></section>
+              <section class="q-col" data-col="completed" aria-label="Completed">
+                <header><strong>Completed</strong> <span class="q-count" id="q-count-completed"></span>
+                  <div class="muted">newest first: drag one back to run it again</div></header>
+                <ol class="q-list" id="q-list-completed" role="listbox" aria-multiselectable="true" aria-label="Completed" tabindex="0"></ol>
+                <div class="q-pager" id="q-pager-completed"></div></section>
+            </div>
             <h3>Requests</h3><table id="q-requests"></table>
-            <h3>Add work <span class="muted">(the Build tab will do this)</span></h3>
-            <div class="mc-form">
-              <select id="q-add-set"></select><input id="q-add-tag" placeholder="tag" size="12">
-              <label>time limit <input id="q-add-tl" type="number" value="20" min="1" style="width:60px"></label>
-              <label>threads <input id="q-add-threads" type="number" value="1" min="1" style="width:46px"></label>
-              <label>repeats <input id="q-add-repeats" type="number" value="1" min="1" style="width:46px"></label>
-              <label><input id="q-add-again" type="checkbox"> again</label>
-              <textarea id="q-add-configs" placeholder='all, or a JSON list of configs, e.g. [{"preset":"ipopt"},{"preset":"filtersqp"}]'></textarea>
-              <button type="button" id="q-add">Add</button></div>
             <h3>History of the order</h3><ol id="q-history"></ol>
           </div>
         </div>

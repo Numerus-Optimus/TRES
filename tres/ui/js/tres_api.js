@@ -151,41 +151,47 @@ const tres = (() => {
       }),
   };
 
-  // ---- the queue: requests, the order, what runs next ----
-  const ORDER_OPS = ["first", "park", "unpark", "pause", "unpause", "stop", "clear"];
+  // ---- the queue: the board (Stage, Queue, Completed), moves, running again, the big switches ----
+  const ORDER_OPS = ["pause", "unpause", "stop", "clear"];
+  const ckey = (key, via) => key || `${via}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const nSkipped = d => Object.values((d && (d.skipped || d.refused)) || {}).reduce((t, x) => t + (x || []).length, 0);
   const queue = {
     ORDER_OPS,
-    order: command("queue", "order", "Change the pool's order: first, park, unpark (with a selector), pause, unpause, stop, clear.",
-      async ({ pool, op, selector, name } = {}, { via = "page" } = {}) => {
+    board: command("queue", "board", "The Queue board: Stage (held back), Queue (in the order runners take them; running ones first) and Completed (newest first): a page of solve cards per column, each column's count, a filter (words in the problem, configuration, tags, id, outcome).",
+      async ({ pool, columns, filter, limit = 100, offsets = {} } = {}) => api(poolPath(parseRef(pool), `board?${qs({
+        columns: Array.isArray(columns) ? columns.join(",") : columns, filter, limit,
+        offset_stage: offsets.stage, offset_queue: offsets.queue, offset_completed: offsets.completed })}`))),
+    move: command("queue", "move", "Move solves (ids, or a selection: column, filter, selector) into the Queue (position top, bottom or natural; or before/after solves, nearest first) or to Stage. Running solves are never moved.",
+      async ({ pool, solves, select, to, position, before, after, key } = {}, { via = "page" } = {}) => {
+        const r = parseRef(pool);
+        const d = await api(poolPath(r, "board-move"), { method: "POST", body: { solves, select, to, position, before, after, via,
+          client_key: ckey(key, via) } });
+        log("move", { value: d.moved, to, change: d.change, version: d.version, skipped: nSkipped(d), pool: refText(r) }, via);
+        emit("changed", r);
+        return d;
+      }),
+    rerun: command("queue", "rerun", "Run finished solves (ids, or a selection of Completed) again, each exactly, in a new round: at the top of the Queue (or a position, or before/after solves) or held in Stage.",
+      async ({ pool, solves, select, to = "queue", position, before, after, key } = {}, { via = "page" } = {}) => {
+        const r = parseRef(pool);
+        const d = await api(poolPath(r, "board-rerun"), { method: "POST", body: { solves, select, to, position, before, after, via,
+          client_key: ckey(key, via) } });
+        log("rerun", { value: d.solves, to, requests: (d.requests || []).length, skipped: nSkipped(d), pool: refText(r) }, via);
+        emit("changed", r);
+        return d;
+      }),
+    order: command("queue", "order", "The pool's big switches: pause (runners finish what they run, start nothing), unpause (also lifts stop), stop (runners stop as soon as they can), clear (forget the manual order and the command line's rules; Stage stays).",
+      async ({ pool, op } = {}, { via = "page" } = {}) => {
         const r = parseRef(pool);
         if (!ORDER_OPS.includes(op)) throw new Error(`op must be one of ${ORDER_OPS.join(", ")}`);
-        const body = { op, via };
-        if (["first", "park", "unpark"].includes(op)) body.selector = selector || {};
-        if (name) body.name = name;
-        const d = await api(poolPath(r, "priority"), { method: "POST", body });
+        const d = await api(poolPath(r, "priority"), { method: "POST", body: { op, via } });
         log("order", { value: op, change: d.change, version: d.version, pool: refText(r) }, via);
         emit("changed", r);
         return d;
       }),
-    next: command("queue", "next", "What runs next, in order (with each attempt's tier and whether it is parked).",
-      async ({ pool, limit = 50 } = {}) => api(poolPath(parseRef(pool), `list?limit=${limit}`))),
     history: command("queue", "history", "The versions of the order: who changed what, when, from where.",
       async ({ pool } = {}) => api(poolPath(parseRef(pool), "history"))),
-    requests: command("queue", "requests", "The pool's requests (problems x configurations x settings) and their progress.",
+    requests: command("queue", "requests", "The pool's requests (problems x configurations x settings, or solves run again) and their progress.",
       async ({ pool } = {}) => api(poolPath(parseRef(pool), "requests"))),
-    sets: command("queue", "sets", "The problem sets this checkout has (problems/sets/*.json).",
-      async ({ pool } = {}) => api(poolPath(parseRef(pool), "sets"))),
-    add: command("queue", "add", "Add work: a problem set x configurations (\"all\" or a list of option objects) with settings and a tag.",
-      async ({ pool, problem_set, configs = "all", tag, time_limit = 20, threads = 1, repeats = 1, again = false, key } = {},
-        { via = "page" } = {}) => {
-        const r = parseRef(pool);
-        const d = await api(poolPath(r, "add"), { method: "POST", body: {
-          problem_set, configs, tag, time_limit, threads, repeats, again, via,
-          client_key: key || `${via}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}` } });
-        log("add", { value: tag, solves: d.solves, new_attempts: d.new_attempts, pool: refText(r) }, via);
-        emit("changed", r);
-        return d;
-      }),
   };
 
   // ---- Build: problems x configurations x settings -> a pool ----
@@ -217,12 +223,17 @@ const tres = (() => {
         const r = parseRef(pool), sp = spec || (await build.form());
         return api(poolPath(r, "add"), { method: "POST", body: Object.assign(addBody(sp), { dry_run: true }) });
       }),
-    add: command("build", "add", "Add the work (the form, or a spec) to a pool, with a tag; runners start it by themselves.",
-      async ({ pool, spec, key } = {}, { via = "page" } = {}) => {
+    add: command("build", "add", "Add the work (the form, or a spec) to a pool, with a tag: to the Queue (runners start it by themselves) or to Stage (held until moved into the Queue).",
+      async ({ pool, spec, key, to = "queue" } = {}, { via = "page" } = {}) => {
         const r = parseRef(pool), sp = spec || (await build.form());
-        const d = await api(poolPath(r, "add"), { method: "POST", body: Object.assign(addBody(sp), { via,
-          client_key: key || `${via}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}` }) });
-        log("add", { value: (sp.settings || {}).tag, solves: d.solves, new_attempts: d.new_attempts, pool: refText(r) }, via);
+        if (!["queue", "stage"].includes(to)) throw new Error("to is stage or queue");
+        const m = state.machines.find(x => x.name === r.machine);
+        if (to === "stage" && m && m.reachable !== false && !(m.features || []).includes("stage"))
+          throw new Error(`${r.machine}'s helper runs older TRES: it cannot hold work in Stage (push the code there first)`);
+        const d = await api(poolPath(r, "add"), { method: "POST", body: Object.assign(addBody(sp), { via, to,
+          client_key: ckey(key, via) }) });
+        if (to === "stage" && d.to !== "stage") throw new Error(`${r.machine} added the work to the Queue, not Stage (its helper runs older TRES)`);
+        log("add", { value: (sp.settings || {}).tag, solves: d.solves, new_attempts: d.new_attempts, to: d.to || "queue", pool: refText(r) }, via);
         emit("changed", r);
         return d;
       }),
@@ -375,7 +386,11 @@ window.tres = tres;
 
 registerEventDescriber("pool", e => `chose the pool ${e.label || e.value} (${e.value})`);
 registerEventDescriber("order", e => `changed the order of ${e.pool}: ${e.change || e.value} (now version ${e.version})`);
-registerEventDescriber("add", e => `added work to ${e.pool}: tag ${e.value}, ${e.solves} solves (${e.new_attempts} new)`);
+registerEventDescriber("add", e => `added work to ${e.pool}${e.to === "stage" ? " (to Stage)" : ""}: tag ${e.value}, ${e.solves} solves (${e.new_attempts} new)`);
+registerEventDescriber("move", e => `${e.change || `moved ${e.value} solve(s) to the ${e.to === "stage" ? "Stage" : "Queue"}`} in ${e.pool}`
+  + `${e.skipped ? ` (${e.skipped} skipped)` : ""}${e.version ? ` (now version ${e.version})` : ""}`);
+registerEventDescriber("rerun", e => `ran ${e.value} solve(s) of ${e.pool} again${e.to === "stage" ? ", held in Stage" : ", in the Queue"}`
+  + `${e.skipped ? ` (${e.skipped} refused)` : ""}`);
 registerEventDescriber("push", e => `pushed ${e.value} to ${e.machine}`);
 registerEventDescriber("runner", e => `${e.value} the runner ${e.runner} (${e.pool})`);
 registerEventDescriber("job", e => `${e.value} PBS job(s) ${(e.jobs || []).join(", ")} for ${e.pool}${e.hours ? ` (up to ${e.hours.toFixed(2)} node hours`

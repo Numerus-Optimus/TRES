@@ -1,56 +1,142 @@
-<!DOCTYPE html><html><head><meta charset="utf-8"><title>Queue checks</title></head>
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Queue board checks</title></head>
 <body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
 <script src="harness.js"></script>
 <script>
 "use strict";
-// The Queue tab against a fixture pool (tres/core/tests/fixtures.py): the order and its buttons
-// (first with a name, park, unpark, pause, unpause), what runs next, the requests with their
-// progress, the history of the order (who, via the page), the problem sets for the selector;
-// every change logged as the user's. Run by tres.ui.tests.run (group queue).
+// The Queue tab's board against a fixture pool (tres/core/tests/fixtures.py: 9 solves, 5 done, 1
+// running on fixnode.777, 3 waiting): the three columns and their counts; real pointer drags for
+// every kind of move (within the Queue, Queue <-> Stage, Completed -> Queue and Stage), a
+// multi-selection dragged as one block, the selection's buttons, filter and paging, a refresh
+// arriving mid-drag (not drawn until the drop), the PAUSED banner and Resume; every change logged
+// as the user's. Run by tres.ui.tests.run (group queue), which then checks that every version of
+// the pool's order says via page.
 
-async function until(pred, ms = 8000) {
+async function until(pred, ms = 10000) {
   const t0 = Date.now();
-  while (Date.now() - t0 < ms) { try { if (pred()) return true; } catch (e) { /* not yet */ } await T.sleep(100); }
+  while (Date.now() - t0 < ms) { try { if (await pred()) return true; } catch (e) { /* not yet */ } await T.sleep(80); }
   return false;
 }
 
 T.main(async () => {
-  await T.load("#tab=queue");
+  await T.load("#tab=queue", { height: 1400 });
   const { w, d } = T;
   const $ = id => d.getElementById(id);
-  const Q = w.tresQueue.Q;
-  T.check("opens on the Queue tab, with the pool", await until(() => !$("q-pool").hidden && Q.data), [$("q-pool").hidden, Q.data]);
-  T.check("the order starts empty", /base order/.test($("q-order").textContent), $("q-order").textContent);
-  T.check("the summary", /^fixture: order version 0, 4 to go/.test($("q-summary").textContent), $("q-summary").textContent);
+  const QQ = w.tresQueue, Q = QQ.Q;
+  const ids = col => [...$(`q-list-${col}`).querySelectorAll(".q-card")].map(c => c.dataset.solve);
+  const card = sid => d.querySelector(`.q-card[data-solve="${sid}"]`);
   const rows = id => [...$(id).querySelectorAll("tr")].slice(1).map(r => r.textContent);
-  T.check("next up: the 4 pending solves, base order", rows("q-next").length === 4 && rows("q-next").every(t => /base order/.test(t)), rows("q-next"));
-  T.check("requests with their progress and who added them", rows("q-requests").length === 1 && /fx/.test(rows("q-requests")[0])
-    && /5 \/ 9/.test(rows("q-requests")[0]) && /you via cli/.test(rows("q-requests")[0]), rows("q-requests"));
-  T.check("the selector offers the problem sets", await until(() => [...$("q-sel-set").options].some(o => /hs_model_all/.test(o.value))));
+  const P = (x, y, more = {}) => Object.assign({ bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true,
+    button: 0, buttons: 1, clientX: x, clientY: y }, more);
+  const mid = el => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+  const upper = el => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 3 }; };
+  async function press(el, to, mods = {}, { release = true } = {}) {
+    const a = mid(el);
+    el.dispatchEvent(new w.PointerEvent("pointerdown", P(a.x, a.y, mods)));
+    if (!to) { w.dispatchEvent(new w.PointerEvent("pointerup", P(a.x, a.y, Object.assign({ buttons: 0 }, mods)))); return; }
+    for (let i = 1; i <= 6; i++) {
+      w.dispatchEvent(new w.PointerEvent("pointermove", P(a.x + (to.x - a.x) * i / 6, a.y + (to.y - a.y) * i / 6)));
+      await T.sleep(15);
+    }
+    if (release) w.dispatchEvent(new w.PointerEvent("pointerup", P(to.x, to.y, { buttons: 0 })));
+  }
+  const settled = () => !Q.busy && Q.data;
 
-  $("q-tags").value = "fx";
-  $("q-name").value = "fx first";
-  d.querySelector('[data-q-op="first"]').click();
-  T.check("First: a new version of the order", await until(() => /order version 1/.test($("q-note").textContent)), $("q-note").textContent);
-  T.check("…shown as a named tier", await until(() => /tier 1 \(fx first\): \{"tags":\["fx"\]\}/.test($("q-order").textContent)), $("q-order").textContent);
-  T.check("…in the history, by the user via the page", await until(() => /v1 .* via page: first/.test($("q-history").textContent)), $("q-history").textContent);
-  T.check("…and next up follows", await until(() => rows("q-next").every(t => /fx first/.test(t))), rows("q-next"));
-  $("q-tags").value = "";
-  $("q-name").value = "";
-  $("q-names").value = "m2";
-  d.querySelector('[data-q-op="park"]').click();
-  T.check("Park: m2 waits", await until(() => /parked: \{"problems":\{"names":\["m2"\]\}\}/.test($("q-order").textContent)
-    && rows("q-next").some(t => /m2.*\(parked\)/.test(t))), [$("q-order").textContent, rows("q-next")]);
-  $("q-names").value = "";
-  d.querySelector('[data-q-op="unpark"]').click();
-  T.check("Unpark (no selector): everything parked comes back", await until(() => !/parked:/.test($("q-order").textContent)), $("q-order").textContent);
-  d.querySelector('[data-q-op="pause"]').click();
-  T.check("Pause", await until(() => /PAUSED/.test($("q-order").textContent)), $("q-order").textContent);
-  d.querySelector('[data-q-op="unpause"]').click();
-  T.check("Unpause", await until(() => !/PAUSED/.test($("q-order").textContent)), $("q-order").textContent);
-  const ev = w.tresPage.eventLog.items.filter(e => e.type === "order");
-  T.check("every change is in the event log, as the user's", ev.length === 5 && ev.every(e => e.actor === "user"), ev.map(e => [e.value, e.actor]));
-  T.check("…and the agent will hear of them", w.tresAgent.contextBlock().includes("changed the order of local:"), w.tresAgent.contextBlock());
+  T.check("opens on the Queue tab: the board", await until(() => !$("q-pool").hidden && Q.data && ids("queue").length), [$("q-pool").hidden, !!Q.data]);
+  const k = () => Q.data.counts;
+  T.check("three columns: Stage 0, Queue 4 (1 running), Completed 5", k().stage === 0 && k().queue === 4 && k().running === 1
+    && k().completed === 5 && ids("queue").length === 4 && ids("completed").length === 5 && !ids("stage").length, k());
+  const run = $("q-list-queue").querySelector(".q-card.running");
+  T.check("the running solve heads the Queue, marked, with its runner", run && ids("queue")[0] === run.dataset.solve
+    && /running on fixnode\.777/.test(run.textContent), run && run.textContent);
+  T.check("Completed cards carry their outcome", [...$("q-list-completed").querySelectorAll(".q-card")].every(c => /\bo-(solved|unsolved|timeout|failed)\b/.test(c.className)));
+  T.check("requests and the history below", await until(() => rows("q-requests").length === 1 && /5 \/ 9/.test(rows("q-requests")[0])
+    && /you via cli/.test(rows("q-requests")[0])), rows("q-requests"));
+  T.check("no rule form, no add form any more", !$("q-tags") && !$("q-add") && !$("q-next"));
+
+  const [r0, w1, w2, w3] = ids("queue");
+  await press(card(w3), upper(card(w1)));
+  T.check("drag within the Queue: the last waiting solve now runs next (after the running one)",
+    await until(() => settled() && ids("queue").join() === [r0, w3, w1, w2].join()), ids("queue"));
+  await press(card(w1), mid($("q-list-stage")));
+  T.check("drag to Stage: held back", await until(() => settled() && ids("stage").join() === w1 && k().stage === 1 && !ids("queue").includes(w1)),
+    [ids("stage"), ids("queue")]);
+  await press(card(w1), upper(card(w2)));
+  T.check("drag from Stage into the Queue, at the drop", await until(() => settled() && !ids("stage").length
+    && ids("queue").join() === [r0, w3, w1, w2].join()), [ids("stage"), ids("queue")]);
+  const [c0] = ids("completed");
+  await press(card(c0), upper(card(w3)));
+  T.check("drag from Completed into the Queue: run again, at the drop", await until(() => settled() && ids("queue")[1] === c0
+    && k().completed === 4 && rows("q-requests").some(r => /run again: 1 solve/.test(r))), [ids("queue"), k(), rows("q-requests")]);
+  const [c1] = ids("completed");
+  await press(card(c1), mid($("q-list-stage")));
+  T.check("drag from Completed into Stage: run again, held", await until(() => settled() && ids("stage").join() === c1 && k().completed === 3),
+    [ids("stage"), k()]);
+
+  // a selection dragged as one block
+  const q = ids("queue");
+  await press(card(q[1]), null);
+  await press(card(q[2]), null, { shiftKey: true });
+  T.check("click, then Shift-click: a range of two selected, the buttons for the Queue", Q.sel.ids.size === 2 && Q.sel.col === "queue"
+    && !$("q-selbar").hidden && !d.querySelector('[data-q-act="stage"]').hidden && d.querySelector('[data-q-act="rerun"]').hidden, [...Q.sel.ids]);
+  await press(card(q[2]), mid($("q-list-stage")));
+  T.check("the selection, dragged, moves as one block", await until(() => settled() && [q[1], q[2]].every(x => ids("stage").includes(x))
+    && k().stage === 3), ids("stage"));
+
+  // the selection's buttons
+  const s0 = ids("stage")[0];
+  await press(card(s0), null);
+  d.querySelector('[data-q-act="top"]').click();
+  T.check("button: To top of Queue (from Stage)", await until(() => settled() && ids("queue")[1] === s0 && !ids("stage").includes(s0)), ids("queue"));
+  const last = ids("queue").at(-1);
+  await press(card(last), null);
+  d.querySelector('[data-q-act="up"]').click();
+  T.check("button: Up (before the solve above)", await until(() => settled() && ids("queue").at(-2) === last), ids("queue"));
+  const c2 = ids("completed")[0];
+  await press(card(c2), null);
+  T.check("Completed's buttons: run again", d.querySelector('[data-q-act="stage"]').hidden && !d.querySelector('[data-q-act="rerun"]').hidden);
+  d.querySelector('[data-q-act="rerun"]').click();
+  T.check("button: Run again (to the top)", await until(() => settled() && ids("queue")[1] === c2), ids("queue"));
+
+  // a refresh arriving mid-drag is drawn only after the drop
+  const before = ids("queue").join();
+  const dragged = card(ids("queue")[2]);
+  await press(dragged, mid($("q-list-stage")), {}, { release: false });
+  T.check("(a drag in progress)", !!Q.drag && !!d.querySelector(".q-ghost"));
+  await QQ.load();
+  T.check("a refresh mid-drag: nothing redrawn, kept for later", ids("queue").join() === before && !!Q.pending);
+  w.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  T.check("Escape cancels the drag: nothing moved, the refresh drawn", !Q.drag && !d.querySelector(".q-ghost") && !Q.pending
+    && ids("queue").join() === before, ids("queue"));
+
+  // filter and paging
+  $("q-filter").value = "m2";
+  $("q-filter").dispatchEvent(new w.Event("input"));
+  T.check("filter: only m2's solves, in every column", await until(() => Q.data.filter === "m2"
+    && [...d.querySelectorAll(".q-card")].every(c => /^m2 ×/.test(c.textContent))), [...d.querySelectorAll(".q-card")].map(c => c.firstChild.textContent));
+  $("q-filter").value = "";
+  $("q-filter").dispatchEvent(new w.Event("input"));
+  await until(() => Q.data.filter === "");
+  Q.limit = 2;
+  await QQ.load();
+  const page1 = ids("queue");
+  T.check("paging: two cards a page, and the pager says of how many", page1.length === 2 && /^1–2 of [3-9]/.test($("q-pager-queue").textContent),
+    [page1, $("q-pager-queue").textContent]);
+  [...$("q-pager-queue").querySelectorAll("button")].find(b => b.textContent === "Next").click();
+  T.check("…Next shows the next ones", await until(() => ids("queue").length >= 1 && !page1.includes(ids("queue")[0])
+    && /^3–/.test($("q-pager-queue").textContent)), $("q-pager-queue").textContent);
+  Q.limit = 100;
+  Q.offsets = { stage: 0, queue: 0, completed: 0 };
+  await QQ.load();
+
+  // PAUSED, and Resume
+  await w.tres.queue.order({ op: "pause" }, { via: "page" });
+  await QQ.load();
+  T.check("PAUSED: the banner says so, with Resume", !$("q-state").hidden && /PAUSED/.test($("q-state").textContent));
+  $("q-resume").click();
+  T.check("Resume: the banner goes", await until(() => settled() && $("q-state").hidden));
+
+  const ev = w.tresPage.eventLog.items.filter(e => ["move", "rerun", "order"].includes(e.type));
+  T.check("every change in the event log, as the user's", ev.length >= 10 && ev.every(e => e.actor === "user"), ev.map(e => `${e.type}:${e.actor}`));
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
 });
 </script></body></html>

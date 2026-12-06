@@ -92,7 +92,7 @@ const tresMission = (() => {
     const eta = rate > 0 ? s.pending / rate * 60 : null;
     $("mc-summary").textContent =
       `${s.name}: ${fmt(s.done)} of ${fmt(s.attempts)} solves done (${pct}%), ${fmt(s.pending)} to go`
-      + (s.parked ? `, ${fmt(s.parked)} parked` : "") + `, ${s.alive} runner(s) alive`
+      + (s.parked ? `, ${fmt(s.parked)} held back${s.staged ? ` (${fmt(s.staged)} in Stage)` : ""}` : "") + `, ${s.alive} runner(s) alive`
       + (rate ? `; ${fmt(Math.round(rate))} solves/min, about ${minutes(eta)} left` : "")
       + `; order version ${p.version || 0}${p.pause ? ", PAUSED" : ""}${p.stop ? ", STOP" : ""}`;
     const oc = $("mc-outcomes");
@@ -124,7 +124,7 @@ const tresMission = (() => {
       (o.running || []).map(r => ({ cells: [r.file, r.problem, r.config, r.tier, r.started], file: r.file, title: `${r.problem} × ${r.config}` })),
       r => openLive(r.file, r.title));
     table("mc-next", ["Problem", "Configuration", "Tier", "Attempt"],
-      (o.next || []).slice(0, 8).map(r => ({ cells: [r.problem, r.config, r.tier + (r.parked ? " (parked)" : ""), r.attempt] })));
+      (o.next || []).slice(0, 8).map(r => ({ cells: [r.problem, r.config, r.tier, r.attempt] })));
     const ul = $("mc-reports");
     ul.replaceChildren();
     (o.reports || []).slice(-15).reverse().forEach(r => {

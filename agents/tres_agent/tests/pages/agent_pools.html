@@ -32,37 +32,43 @@ T.main(async () => {
     && poolTools.every(t => typeof t.run === "function" && !t.prep), poolTools.filter(t => t.prep).map(t => t.name));
   const defs = () => A().toolDefs().map(t => t.function.name);
   T.check("before the skill: pool tools offered, queue tools not", defs().includes("pool_overview") && defs().includes("choose_pool")
-    && !defs().includes("queue_order") && !defs().includes("queue_add"), defs());
+    && !defs().includes("queue_order") && !defs().includes("queue_board") && !defs().includes("queue_move"), defs());
   const ctxb = A().contextBlock();
   T.check("the context block names the chosen pool", /\[Pool context/.test(ctxb) && /Chosen pool: fixture \(local:[0-9a-f]{12}\), running; 5 of 9 solves done/.test(ctxb), ctxb);
 
   const key = w.tres.refText(w.tres.pools.current());
+  const b0 = await w.tres.queue.board({});
+  const waiting = b0.columns.queue.cards.filter(x => !x.running).map(x => x.solve), done = b0.columns.completed.cards.map(x => x.solve);
   const fake = w.fakeAdapter([
     { content: "", tool_calls: [{ name: "pool_overview", arguments: {} }, { name: "queue_order", arguments: { op: "pause" } }] },
     { content: "", tool_calls: [{ name: "use_skill", arguments: { name: "queue" } }] },
-    { content: "", tool_calls: [{ name: "queue_order", arguments: { pool: key, op: "first", selector: { tags: ["fx"] }, name: "agent tier" } },
-      { name: "queue_next", arguments: { limit: 3 } }] },
-    { content: "Done: the fx solves run first." },
+    { content: "", tool_calls: [{ name: "queue_move", arguments: { pool: key, solves: [waiting.at(-1)], to: "queue", position: "top" } },
+      { name: "queue_rerun", arguments: { solves: [done[0]], to: "stage" } },
+      { name: "queue_board", arguments: { columns: ["queue", "stage"], limit: 5 } }] },
+    { content: "Done: that solve runs next, and the other one waits in Stage to run again." },
   ]);
   A().useAdapter(fake, "fake-model");
   w.chatUI.open();
-  d.getElementById("chat-input").value = "put fx first";
+  d.getElementById("chat-input").value = "run the last one next, and hold the newest finished one to run again later";
   d.getElementById("chat-form").requestSubmit();
   T.check("the turn ends", await waitIdle());
   T.check("four model calls", fake.calls.length === 4, fake.calls.length);
   const r1 = fake.calls[1].messages.filter(m => m.role === "tool").map(m => JSON.parse(m.content));
   T.check("the overview answered; a queue tool before its skill is refused, with what to do", r1[0].name === "fixture"
     && r1[0].done === 5 && /load the skill "queue" first/.test(r1[1].error), r1);
-  T.check("after use_skill the queue tools are offered", fake.calls[2].tools.includes("queue_order")
-    && !fake.calls[1].tools.includes("queue_order"), [fake.calls[1].tools.length, fake.calls[2].tools.length]);
-  const r3 = fake.calls[3].messages.filter(m => m.role === "tool").slice(-2).map(m => JSON.parse(m.content));
-  T.check("the order changed; next up follows", r3[0].version === 1 && r3[1].pending.every(x => x.tier === "agent tier"), r3);
-  const ev = w.tresPage.eventLog.items.filter(e => e.type === "order");
-  T.check("logged as the agent's", ev.length === 1 && ev[0].actor === "agent" && ev[0].value === "first", ev);
+  T.check("after use_skill the queue tools are offered", fake.calls[2].tools.includes("queue_move")
+    && !fake.calls[1].tools.includes("queue_move"), [fake.calls[1].tools.length, fake.calls[2].tools.length]);
+  const r3 = fake.calls[3].messages.filter(m => m.role === "tool").slice(-3).map(m => JSON.parse(m.content));
+  T.check("moved to the top (after the running one); run again, held in Stage; the board shows both",
+    r3[0].moved === 1 && r3[1].solves === 1 && r3[2].columns.queue.cards[1].solve === waiting.at(-1)
+    && r3[2].columns.stage.cards.some(x => x.solve === done[0]), r3);
+  const ev = w.tresPage.eventLog.items.filter(e => ["move", "rerun"].includes(e.type));
+  T.check("logged as the agent's", ev.length === 2 && ev.every(e => e.actor === "agent"), ev);
   T.check("the graph's animations were not interrupted", !w.tresPage.agentQueue.interrupted);
   const hist = await w.tres.queue.history({});
-  T.check("the pool's history says via agent", hist.history.at(-1).via === "agent" && /first/.test(hist.history.at(-1).change), hist.history.at(-1));
-  T.check("the chips say what it did", /first \{"tags":\["fx"\]\}/.test(d.getElementById("chat-log").textContent), d.getElementById("chat-log").textContent.slice(0, 400));
+  T.check("the pool's history says via agent", hist.history.slice(-2).every(h => h.via === "agent"), hist.history.slice(-2));
+  T.check("the chips say what it did", /moved 1 solve\(s\) to the Queue \(top\)/.test(d.getElementById("chat-log").textContent)
+    && /ran 1 solve\(s\) again, in Stage/.test(d.getElementById("chat-log").textContent), d.getElementById("chat-log").textContent.slice(0, 600));
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
 });
 </script></body></html>

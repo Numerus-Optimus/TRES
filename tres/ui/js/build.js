@@ -276,14 +276,48 @@ const tresBuild = (() => {
     return B.preview;
   }
 
+  // ---- Add: to Stage or the Queue, asked each time unless a choice is remembered (this browser) ----
+  const TO_KEY = "tres-build-add-to";
+  function rememberedTo() {
+    try { const v = localStorage.getItem(TO_KEY); return v === "stage" || v === "queue" ? v : null; } catch (e) { return null; }
+  }
+  function showRemembered() {
+    const v = rememberedTo();
+    $("b-to-note").hidden = !v;
+    $("b-to-where").textContent = v === "stage" ? "Stage" : "the Queue";
+  }
+  /** The choice for the next Add: the remembered one, else null (the page asks). */
+  function addTo() { return rememberedTo(); }
+
   async function add() {
     readSettings();
+    const to = rememberedTo();
+    if (!to) {                            // ask: Stage or Queue (a tick box remembers the answer)
+      $("b-to-remember").checked = false;
+      $("b-to").hidden = false;
+      return null;
+    }
+    return addWork(to);
+  }
+
+  async function addWork(to) {
+    $("b-to").hidden = true;
     try {
-      const d = await tres.build.add({}, { via: "page" });
-      note(`added to ${(tres.poolInfo(tres.pools.current()) || {}).name || "the pool"}: request ${d.id}, ${fmt(d.solves)} solves, ${fmt(d.new_attempts)} new`);
+      const d = await tres.build.add({ to }, { via: "page" });
+      note(`added to ${(tres.poolInfo(tres.pools.current()) || {}).name || "the pool"}: request ${d.id}, ${fmt(d.solves)} solves, `
+        + `${fmt(d.new_attempts)} new, ${d.to === "stage" ? "in Stage (move them into the Queue to run them)" : "in the Queue"}`);
       B.preview = null;
       dryRun();
-    } catch (e) { note(String(e.message || e), true); }
+      return d;
+    } catch (e) { note(String(e.message || e), true); return null; }
+  }
+
+  function chooseTo(to) {
+    if ($("b-to-remember").checked) {
+      try { localStorage.setItem(TO_KEY, to); } catch (e) { /* private window: asked each time */ }
+      showRemembered();
+    }
+    return addWork(to);
   }
 
   // ---- saved selections ----
@@ -362,6 +396,14 @@ const tresBuild = (() => {
     for (const id of ["b-tl", "b-threads", "b-repeats", "b-again", "b-tag"]) $(id).addEventListener("change", () => { readSettings(); changed("page"); });
     $("b-graph").addEventListener("click", () => tres.build.showOnGraph({}, { via: "page" }).catch(e => note(String(e.message || e), true)));
     $("b-add").addEventListener("click", add);
+    document.querySelectorAll("[data-b-to]").forEach(x => x.addEventListener("click", () => chooseTo(x.dataset.bTo)));
+    $("b-to-cancel").addEventListener("click", () => { $("b-to").hidden = true; });
+    $("b-to-change").addEventListener("click", () => {
+      try { localStorage.removeItem(TO_KEY); } catch (e) { /* none */ }
+      showRemembered();
+      note("the next Add asks again: Stage or Queue");
+    });
+    showRemembered();
     $("b-dryrun").addEventListener("click", () => dryRun());
     $("b-push").addEventListener("click", async () => {
       const missing = new Set((B.preview && B.preview.missing) || []);
@@ -395,7 +437,7 @@ const tresBuild = (() => {
     catch (e) { note(String(e.message || e), true); B.started = false; B.retry = true; }   // shown again: try again
   }
 
-  return { B, start, spec, fill, render, dryRun, showSub, ensure, chosenPaths, configCount };
+  return { B, start, spec, fill, render, dryRun, showSub, ensure, chosenPaths, configCount, add, chooseTo, addTo, TO_KEY };
 })();
 window.tresBuild = tresBuild;
 registerEventDescriber("build", e => `changed the Build form (now ${e.summary || "…"})`);
