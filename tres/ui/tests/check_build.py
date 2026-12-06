@@ -243,6 +243,15 @@ def options_checks(c: Checks) -> None:
     dt = time.time() - t0
     c("9,600 combinations (7,200 run), checked and analysed, in under 3 s", e["counts"]["asked"] == 9600
       and e["counts"]["configs"] == 7200 and dt < 3, (e["counts"], dt))
+    from tres.core.pool import config_label
+    from tres.core.search_space import validate_config
+    six = all_configs(include_deferred=False)[0]
+    c("labels: today's stay (six ingredients, a preset, a preset with options); six plus an option reads k=v, not an id",
+      config_label(six).count(".") >= 3 and config_label({"preset": "ipopt"}) == "ipopt"
+      and config_label({"preset": "ipopt", "linear_solver": "MA57"}) == "ipopt linear_solver=MA57"
+      and config_label({**six, "TR_radius": "1"}) == f"{config_label(six)} TR_radius=1", config_label({**six, "TR_radius": "1"}))
+    c("validation: a numeric option must be a number, an integer one whole", validate_config({"TR_radius": "abc"}, "2.9.3")
+      and validate_config({"max_iterations": "2.5"}, "2.9.3") and not validate_config({"TR_radius": "1e-3", "max_iterations": "10"}, "2.9.3"))
     rows = library.space()["options"]
     off = {k for k, v in rows.items() if not v["settable"]}
     c("every option listed (140); not varied: output, the preset, free text, time_limit, single-valued, not in 2.9.3",

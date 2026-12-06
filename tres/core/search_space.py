@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -195,4 +196,23 @@ def validate_config(config: dict, uno_version: str | None = None) -> list[str]:
         if values and meta.get("kind") in ("ingredient", "solver", "categorical", "boolean"):
             if str(value) not in [str(v) for v in values]:
                 errors.append(f"illegal value {value!r} for {key!r}; allowed: {values}")
+        if meta.get("kind") in ("double", "integer"):
+            x = _number(value)
+            if x is None:
+                errors.append(f"{key!r} is a number, not {value!r}")
+            elif meta["kind"] == "integer" and not (x == x and abs(x) != float("inf") and float(x).is_integer()):
+                errors.append(f"{key!r} is an integer, not {value!r}")
     return errors
+
+
+_NUMBER = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$|^[+-]?inf$", re.IGNORECASE)
+
+
+def _number(value) -> float | None:
+    """A numeric option's value as a number (UNO reads them as text: "1e-8", "10.", "inf"), or None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) if value == value else None
+    t = str(value).strip()
+    return float(t) if _NUMBER.fullmatch(t) else None

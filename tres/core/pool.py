@@ -235,15 +235,18 @@ def config_id(options: dict) -> str:
 
 
 def config_label(options: dict, given: str | None = None) -> str:
+    """A configuration's name: its six ingredients (e.g. IC.exact.primal.TR.merit) or its preset,
+    then any other option as k=v (e.g. "IC.exact.primal.TR.merit TR_radius=10"); the id only when
+    neither is there."""
     if given:
         return given
-    base = short_label(options) or (options.get("preset") if "preset" in options else None)
-    extra = {k: v for k, v in options.items()
-             if k != "preset" and not (short_label(options) and k in _ingredient_keys())}
-    if base and extra and not short_label(options):
+    ings = _ingredient_keys()
+    six = (short_label({k: options[k] for k in ings})
+           if "preset" not in options and all(k in options for k in ings) else None)
+    base = six or (options.get("preset") if "preset" in options else None)
+    extra = {k: v for k, v in options.items() if k != "preset" and not (six and k in ings)}
+    if base and extra:
         return base + " " + " ".join(f"{k}={v}" for k, v in sorted(extra.items()))
-    if base and short_label(options):
-        return base + "".join(f" {k}={v}" for k, v in sorted(extra.items()))
     return base or config_id(options)
 
 
