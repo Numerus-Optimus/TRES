@@ -1034,7 +1034,7 @@ class LiveSlot:
 def append_event(pool: Pool, event: str, node=None, job=None, **detail) -> None:
     path = pool.path("events.d", f"{runner_key(node, job)}.jsonl")
     rec = {"time": iso(), "node": node or node_name(), "job": job or job_name(),
-           "event": event, **detail}
+           "event": event, "user": getpass.getuser(), **detail}
     with open_pool_file(path, "a") as fh:
         fh.write(json.dumps(rec) + "\n")
 

@@ -9,6 +9,7 @@ else made at the same moment. Stdlib only.
 from __future__ import annotations
 
 import collections
+import getpass
 import json
 import os
 import re
@@ -111,7 +112,7 @@ class PoolIndex:
         if dflt not in {x["key"] for x in pools}:
             dflt = pools[0]["key"] if pools else None
         return {"pools": pools, "default": dflt, "default_root": self.default_root,
-                "machines": [{"name": "local", "reachable": True}]}
+                "machines": [{"name": "local", "reachable": True, "user": getpass.getuser()}]}
 
     def api(self, key: str | None) -> "PoolApi":
         """The pool's API, by key; no key = the default pool. Unknown keys are refused."""

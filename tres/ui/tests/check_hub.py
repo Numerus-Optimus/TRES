@@ -89,6 +89,9 @@ def run(ctx) -> Checks:
               and {"name": "far", "reachable": True} .items() <= next(m for m in d["machines"] if m["name"] == "far").items(),
               (st, d, round(time.time() - t0, 1)))
             c("…the far helper's state files are in the far HOME", list((state / "home" / ".tres").glob("mc.*.token")))
+            import getpass
+            c("…and the far machine says who its helper runs as (the page's \"you\" there)",
+              next(m for m in d["machines"] if m["name"] == "far").get("user") == getpass.getuser(), d["machines"])
             key = pool_key(remote.root)
             st, o = api("GET", f"/api/m/far/pool/overview?pool={key}")
             c("a far pool's overview, through the hub", st == 200 and o["status"]["done"] == 5 and o["status"]["name"] == "fixture", st)
@@ -139,7 +142,50 @@ def run(ctx) -> Checks:
                 else:
                     os.environ[k] = v
         c("the far helper stopped at the end", not list((state / "home" / ".tres").glob("mc.*.pid")))
+        collaborator(c, tmp, ssh, state, remote)
     return c
+
+
+def collaborator(c: Checks, tmp: Path, ssh: Path, state: Path, remote) -> None:
+    """scripts/lcrc/mission_control.sh, a collaborator's one command, against the stand-in machine:
+    it starts their helper there (with the shared pools folder), forwards the port to its socket
+    (the stand-in links the port's name to the socket) and prints the link with their token."""
+    bindir, cwd = tmp / "collab-bin", tmp / "collab-cwd"
+    bindir.mkdir()
+    cwd.mkdir()
+    (bindir / "ssh").symlink_to(ssh)
+    (state / "up").write_text("")
+    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "TRES_REMOTE_SETUP": "true",
+           "TRES_SOCKET_DIR": str(tmp / "collab-sock")}          # never this machine's own /tmp/tres-<uid>
+    env.pop("TRES_HUB_NO_REMOTE", None)
+    try:
+        r = subprocess.run(["sh", str(REPO / "scripts" / "lcrc" / "mission_control.sh"), str(REPO), str(tmp / "remote"), "far.example", "8817"],
+                           cwd=cwd, env=env, capture_output=True, text=True, timeout=120)
+        link = (r.stdout.strip().splitlines() or [""])[0]
+        fwd = cwd / "8817"
+        token = link.split("token=")[-1] if "token=" in link else ""
+        c("mission_control.sh: their helper started there, the port forwarded to its socket, the link printed",
+          r.returncode == 0 and link.startswith("Mission Control on far.example: http://127.0.0.1:8817/?token=") and fwd.is_symlink(),
+          (r.returncode, r.stdout[-300:], r.stderr[-300:]))
+        st, d = None, {}
+        if fwd.is_symlink():
+            from tres.ui.hub import UnixConn
+            conn = UnixConn(os.readlink(fwd), timeout=30)
+            conn.request("GET", "/api/pools", headers={"Host": "127.0.0.1:8817", "X-TRES-Token": token})
+            resp = conn.getresponse()
+            st, d = resp.status, json.loads(resp.read() or b"{}")
+        c("…through it, with their token, the shared pools (the pools folder given)", st == 200
+          and pool_key(remote.root) in [x["key"] for x in d.get("pools", [])], (st, d))
+        (state / "up").unlink()                                   # the ssh connection closes
+        bad = subprocess.run(["sh", str(REPO / "scripts" / "lcrc" / "mission_control.sh"), str(REPO), "", "far.example", "8818"],
+                             cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
+        c("…and with no open ssh connection it says to open one, and does nothing", bad.returncode == 1 and "no open ssh connection" in bad.stderr
+          and not (cwd / "8818").exists(), (bad.returncode, bad.stderr))
+    finally:
+        stop = subprocess.run([sys.executable, "-m", "tres.ui.serve", "--stop"], cwd=REPO, capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "HOME": str(state / "home"), "TRES_SOCKET_DIR": str(tmp / "collab-sock")})
+        c("…their helper stops (--stop, as they would)", "stopped" in stop.stdout + stop.stderr
+          and not list((state / "home" / ".tres").glob("mc.*.pid")), (stop.stdout, stop.stderr))
 
 
 if __name__ == "__main__":

@@ -93,11 +93,11 @@ const tresQueue = (() => {
       table("q-requests", ["Request", "Tags", "Problems × configs × repeats", "Settings", "Done", "By"],
         Q.data.requests.slice().reverse().map(x => [x.round + (x.again ? " (again)" : ""), (x.tags || []).join(" "),
           `${x.problems} × ${x.configs} × ${x.repeats}`, `${x.time_limit} s, ${x.threads} thread${x.threads === 1 ? "" : "s"}`,
-          bar(x.done, x.solves), `${x.by || ""}${x.via ? " via " + x.via : ""}`]));
+          bar(x.done, x.solves), `${tres.who(x.by)}${x.via ? " via " + x.via : ""}`]));
       const h = $("q-history");
       h.replaceChildren();
       Q.data.history.slice(-50).reverse().forEach(x => h.append(el("li",
-        `v${x.version} ${x.time || ""} ${x.user || ""}${x.via ? " via " + x.via : ""}: ${x.change || ""}${x.valid === false ? " (invalid)" : ""}`)));
+        `v${x.version} ${x.time || ""} ${tres.who(x.user)}${x.via ? " via " + x.via : ""}: ${x.change || ""}${x.valid === false ? " (invalid)" : ""}`)));
     } catch (e) { note(String(e.message || e), true); }
   }
 

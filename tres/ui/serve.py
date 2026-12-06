@@ -637,8 +637,9 @@ class UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer)
 
 
 def default_socket() -> Path:
-    """/tmp/tres-<uid>/mc.sock: node-local, not the shared home (sockets on GPFS are unreliable)."""
-    return Path(f"/tmp/tres-{os.getuid()}") / "mc.sock"
+    """/tmp/tres-<uid>/mc.sock: node-local, not the shared home (sockets on GPFS are unreliable).
+    TRES_SOCKET_DIR moves it (the checks)."""
+    return Path(os.environ.get("TRES_SOCKET_DIR") or f"/tmp/tres-{os.getuid()}") / "mc.sock"
 
 
 def _socket_in_use(path: Path) -> bool:
@@ -800,6 +801,18 @@ def ensure_background(argv: list, sock: Path, public_port: int, as_json: bool = 
     return 1
 
 
+def pbs_settings() -> dict | None:
+    """This machine's PBS settings (`pbs` in the local settings); else, where qsub is on the PATH
+    (a collaborator's helper on a cluster, with no settings of its own), a PBS machine all the
+    same, so it never offers runners on a login node; its jobs take the pool's own limits."""
+    import shutil
+    p = settings.local_settings().get("pbs")
+    if p:
+        return p
+    q = shutil.which(os.environ.get("TRES_QSUB", "qsub"))
+    return {"detected": q} if q else None
+
+
 def _make_hub(args):
     """The other machines (the local settings' machines, else cluster_*), unless --no-remote,
     TRES_HUB_NO_REMOTE=1 (every check sets it), or this is a background helper (a hub's far end)."""
@@ -895,7 +908,7 @@ def main(argv=None) -> int:
                  pool_roots=[REPO_ROOT / "pools", *args.pools_dir, *settings.pools_dirs()]
                  + ([args.new_pools_dir] if args.new_pools_dir else []),
                  new_pools_dir=args.new_pools_dir or (settings.pools_dirs() or [str(REPO_ROOT / "pools")])[0],
-                 pbs=settings.local_settings().get("pbs") or None, hub=_make_hub(args))
+                 pbs=pbs_settings(), hub=_make_hub(args))
     try:
         httpd = make_server(cfg, socket_path=args.socket)
     except OSError as e:

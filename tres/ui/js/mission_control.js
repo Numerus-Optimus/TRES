@@ -103,7 +103,7 @@ const tresMission = (() => {
       oc.append(span);
     }
     table("mc-runners", ["Runner", "State", "Running", "Done", "Pending", "Parked", "Rate/min", "Time left", "Seen", ""],
-      (s.runners || []).map(r => ({ cells: [r.runner, r.silent ? `not updating (was ${r.state}); probably gone` : r.state,
+      (s.runners || []).map(r => ({ cells: [`${r.runner}${tres.others(r.user) ? ` (${tres.others(r.user)})` : ""}`, r.silent ? `not updating (was ${r.state}); probably gone` : r.state,
         r.silent ? "" : `${(r.running || []).length}/${r.cores}`,
         (r.counts || {}).done, (r.counts || {}).pending, (r.counts || {}).parked, r.rate_per_min,
         r.eta_s ? minutes(r.eta_s) : "", r.age_s != null ? `${Math.round(r.age_s)} s ago` : "", runnerActions(r)] })));
@@ -115,7 +115,7 @@ const tresMission = (() => {
         wrap.append(fill);
         box.append(wrap, el("span", ` ${fmt(x.done)} / ${fmt(x.solves)}`, "muted"));
         return { cells: [x.round + (x.again ? " (again)" : ""), (x.tags || []).join(" "),
-          `${x.problems} × ${x.configs}${x.repeats > 1 ? ` × ${x.repeats}` : ""}`, box, `${x.by || ""}${x.via ? " via " + x.via : ""}`] };
+          `${x.problems} × ${x.configs}${x.repeats > 1 ? ` × ${x.repeats}` : ""}`, box, `${tres.who(x.by)}${x.via ? " via " + x.via : ""}`] };
       }));
     table("mc-running", ["Runner / slot", "Problem", "Configuration", "Tier", "Started"],
       (o.running || []).map(r => ({ cells: [r.file, r.problem, r.config, r.tier, r.started], file: r.file, title: `${r.problem} × ${r.config}` })),
@@ -138,7 +138,7 @@ const tresMission = (() => {
     const ol = $("mc-events");
     ol.replaceChildren();
     M.events.slice(-30).reverse().forEach(e => ol.append(el("li",
-      `${(e.time || "").slice(11, 19)} ${e.node || ""}.${e.job || ""} ${e.event}${e.reason ? ": " + e.reason : ""}`)));
+      `${(e.time || "").slice(11, 19)} ${e.node || ""}.${e.job || ""}${tres.others(e.user) ? ` (${tres.others(e.user)})` : ""} ${e.event}${e.reason ? ": " + e.reason : ""}`)));
   }
 
   function onOverview(o, { first } = {}) {
@@ -216,7 +216,7 @@ const tresMission = (() => {
             button("Stop now", () => act(() => tres.jobs.stop({ job: j.job, how: "now" }), x => x.done.join("; "))));
         }
         return { cells: [j.job || "(reserving)", j.pbs_state || j.state, j.host || "", j.used || "",
-          `${j.by || ""} via ${j.via || ""}${j.chained_from ? ` after ${j.chained_from}` : ""}`, j.next ? `${j.next.job} (queued after it)` : "", box] };
+          `${tres.who(j.by)} via ${j.via || ""}${j.chained_from ? ` after ${j.chained_from}` : ""}`, j.next ? `${j.next.job} (queued after it)` : "", box] };
       }));
     const ended = d.ended || [];
     $("mc-ended").textContent = ended.length ? `${ended.length} ended job(s): ${ended.slice(-6).map(e => `${e.job} ${(+e.node_hours).toFixed(2)} h`).join(", ")}` : "";
@@ -229,7 +229,7 @@ const tresMission = (() => {
     }
     const h = $("mc-l-history");
     h.replaceChildren();
-    (d.limits_history || []).slice().reverse().forEach(x => h.append(el("li", `v${x.version} ${x.time || ""} ${x.user || ""} via ${x.via || ""}: ${x.change || ""}`)));
+    (d.limits_history || []).slice().reverse().forEach(x => h.append(el("li", `v${x.version} ${x.time || ""} ${tres.who(x.user)} via ${x.via || ""}: ${x.change || ""}`)));
   }
 
   async function saveLimits() {

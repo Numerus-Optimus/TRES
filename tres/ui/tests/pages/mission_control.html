@@ -72,6 +72,8 @@ T.main(async () => {
   T.check("choosing it shows it", await until(() => /^second: 0 of 2 solves done/.test($("mc-summary").textContent)), $("mc-summary").textContent);
   T.check("…its runner, and nothing of the other pool", await until(() => /othernode\.888/.test($("mc-runners").textContent)
     && !/fixnode/.test($("mc-runners").textContent) && $("mc-livebox").hidden), $("mc-runners").textContent);
+  T.check("…named with its user when it is someone else's (a collaborator's runner)", /othernode\.888 \(colleague\)/.test($("mc-runners").textContent),
+    $("mc-runners").textContent);
   T.check("…logged as the user's choice", w.tresPage.eventLog.items.some(e => e.type === "pool" && e.actor === "user" && /second/.test(e.label)));
   pick(/^fixture/);
   T.check("and back", await until(() => /^fixture: /.test($("mc-summary").textContent)), $("mc-summary").textContent);

@@ -17,6 +17,15 @@ const tres = (() => {
   const POOL_KEY = "tres-pool";                        // the pool chosen last (machine:key)
   const state = { pool: null, pools: [], machines: [], overview: null, helper: null, defaultPool: null };
 
+  /** Who did it, as the page says it: "you" for the user the pool's machine's helper runs as,
+   *  else their name (collaborators share pools); others(): only someone else's name, or "". */
+  function who(user, ref) {
+    if (!user) return "";
+    const m = state.machines.find(x => x.name === ((ref || state.pool || {}).machine || "local"));
+    return m && m.user === user ? "you" : String(user);
+  }
+  const others = (user, ref) => (who(user, ref) === "you" ? "" : who(user, ref));
+
   function on(name, f) { (listeners.get(name) || listeners.set(name, []).get(name)).push(f); }
   function emit(name, ...args) {
     for (const f of listeners.get(name) || []) {
@@ -348,7 +357,7 @@ const tres = (() => {
       }),
   };
 
-  return { api, state, commands, on, emit, parseRef, refText, sameRef, poolPath, poolInfo, pools, queue, build, runners, jobs, results, page };
+  return { api, state, commands, on, emit, who, others, parseRef, refText, sameRef, poolPath, poolInfo, pools, queue, build, runners, jobs, results, page };
 })();
 window.tres = tres;
 

@@ -135,8 +135,9 @@ def run(ctx) -> Checks:
             c("/api/m/local/... is this helper's API; other machines are unknown here",
               st == 200 and d["done"] == 5 and st2 == 404 and "no machine" in d2.get("error", ""), (st, st2, d2))
             st, d = api("GET", "/api/pools")
-            c("/api/pools names the machine", st == 200 and d["pools"][0]["machine"] == "local"
-              and d["machines"] == [{"name": "local", "reachable": True}], d)
+            import getpass
+            c("/api/pools names the machine, and who its helper runs as (the page's \"you\")", st == 200 and d["pools"][0]["machine"] == "local"
+              and d["machines"] == [{"name": "local", "reachable": True, "user": getpass.getuser()}], d)
             st, d = api("GET", "/api/pool/overview?limit=3")
             c("overview: outcome counts and requests with their progress", st == 200
               and sum(d["outcomes"].values()) == 5 and d["requests"] and d["requests"][0]["solves"] == 9

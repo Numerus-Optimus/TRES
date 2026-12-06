@@ -25,7 +25,7 @@ T.main(async () => {
   const rows = id => [...$(id).querySelectorAll("tr")].slice(1).map(r => r.textContent);
   T.check("next up: the 4 pending solves, base order", rows("q-next").length === 4 && rows("q-next").every(t => /base order/.test(t)), rows("q-next"));
   T.check("requests with their progress and who added them", rows("q-requests").length === 1 && /fx/.test(rows("q-requests")[0])
-    && /5 \/ 9/.test(rows("q-requests")[0]) && /via cli/.test(rows("q-requests")[0]), rows("q-requests"));
+    && /5 \/ 9/.test(rows("q-requests")[0]) && /you via cli/.test(rows("q-requests")[0]), rows("q-requests"));
   T.check("the selector offers the problem sets", await until(() => [...$("q-sel-set").options].some(o => /hs_model_all/.test(o.value))));
 
   $("q-tags").value = "fx";

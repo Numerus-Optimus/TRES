@@ -17,6 +17,7 @@ while it runs cannot change it half-way. Stdlib only.
 from __future__ import annotations
 
 import collections
+import getpass
 import json
 import os
 import signal
@@ -422,7 +423,7 @@ class Runner:
         rate = len(recent) / (min(600.0, now - self.t_start) / 60.0) if recent and now > self.t_start else 0.0
         counts = self.counts()
         eta = (counts["pending"] / rate * 60.0) if rate > 0 else None
-        st = {"runner": self.key, "node": self.node, "job": self.job, "pid": os.getpid(),
+        st = {"runner": self.key, "node": self.node, "job": self.job, "pid": os.getpid(), "user": getpass.getuser(),
               "started": self.started_iso, "time": iso(), "state": state, "cores": self.cores,
               "cpu": {"model": self.cpu[0], "core_kind": self.cpu[1]},
               "tres_commit": self.commit[0], "tres_dirty": self.commit[1],

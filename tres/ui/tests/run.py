@@ -309,7 +309,7 @@ def run_mission(chrome: str, name: str) -> Checks:
             second = Pool.init(Path(tmp, "second"), uno_bin=fake_bin(Path(tmp, "bin2")), seed=2, name="second")
             second.add_request(make_problems(Path(tmp, "probs2"), ["s1"]), CFGS[:2], tags=["s"])
             write_atomic(second.path("status.d", "othernode.888.json"), json.dumps({
-                "runner": "othernode.888", "node": "othernode", "job": "888", "pid": 1, "started": iso(),
+                "runner": "othernode.888", "node": "othernode", "job": "888", "pid": 1, "started": iso(), "user": "colleague",
                 "time": iso(), "state": "running", "cores": 1, "running": [],
                 "counts": {"done": 0, "pending": 2, "parked": 0}, "claims": []}))
         pbs_env, stop_pbs = {}, threading.Event()

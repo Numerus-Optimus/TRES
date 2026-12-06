@@ -216,8 +216,9 @@ class Hub:
                     raise Unreachable(d.get("error") or f"HTTP {st}")
                 link.pools = [{**x, "machine": name} for x in d.get("pools", [])]
                 pools += link.pools
+                me = next((m.get("user") for m in d.get("machines", []) if m.get("name") == "local"), None)
                 machines.append({"name": name, "reachable": True, "node": link.info.get("node_tag"),
-                                 "commit": link.info.get("commit")})
+                                 "commit": link.info.get("commit"), "user": me})
             except (Unreachable, ValueError) as e:
                 pools += [{**x, "unreachable": True} for x in link.pools]
                 machines.append({"name": name, "reachable": False, "error": str(e)})
