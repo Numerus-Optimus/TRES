@@ -442,12 +442,15 @@ class Pool:
 
     def add_request(self, problems, configs, *, uno_label=None, time_limit=DEFAULT_TIME_LIMIT,
                     threads=1, repeats=1, tags=(), again=False, include_deferred=False,
-                    fixed_options=None, by=None, via=None, check_only=False) -> dict:
+                    fixed_options=None, by=None, via=None, check_only=False, work=None,
+                    before_write=None) -> dict:
         """Write one request: problems x configs with one set of settings.
 
         `problems` are .nl paths (or a problem-set JSON path), `configs` a list of
         (label | None, options). Fixed options are merged into every config. Returns a summary
-        with the request id, counts and warnings."""
+        with the request id, counts and warnings. `work`: the caller's Work, brought up to date
+        (else one is read); `before_write(req, new_solves)` runs before the request file is
+        written (e.g. to hold its solves in Stage first, so no runner starts them meanwhile)."""
         self.require()
         bindings = self.uno_bindings()
         if not bindings:
@@ -492,13 +495,86 @@ class Pool:
         if check_only:
             return {"id": None, "solves": len(probs) * len(entries) * int(repeats),
                     "skipped_deferred": skipped, "warnings": warnings}
-        work = self.work(read_results=False)     # the requests so far; results don't matter here
-        before = len(work.attempts)
+        if work is None:
+            work = self.work(read_results=False)     # the requests so far; results don't matter here
+        else:
+            work.load_requests()
+        new = work.new_solves(req)
+        if before_write is not None:
+            before_write(req, new)
         write_atomic(self.path("requests.d", f"{rid}.json"), json.dumps(req, indent=1) + "\n")
         work.load_requests()
-        return {"id": rid, "solves": len(probs) * len(entries) * int(repeats),
-                "new_attempts": len(work.attempts) - before,
-                "skipped_deferred": skipped, "warnings": warnings}
+        return {"id": rid, "round": rnd, "solves": len(probs) * len(entries) * int(repeats),
+                "new_attempts": len(new), "skipped_deferred": skipped, "warnings": warnings}
+
+    def rerun(self, sids, *, work=None, via: str = "cli", by: str | None = None, before_write=None) -> dict:
+        """Run these finished solves again, each exactly (problem x config x settings x repeat),
+        in a new round: one request per settings group, listing its solves ("repeats": 0, so
+        older TRES expands nothing). Refused: solves not done (still to run), unknown ones, those
+        whose UNO label now links another build, and those whose problem file changed or is gone."""
+        if work is None:
+            work = self.work()
+        else:
+            work.load_requests()
+            work.read_results()
+        pending = {work.attempts[a][0] for a in work.attempts if a not in work.done}
+        refused = {"not_done": [], "unknown": [], "uno": [], "problem": []}
+        groups: dict = {}
+        for sid in dict.fromkeys(sids):
+            s = work.solves.get(sid)
+            if s is None:
+                refused["unknown"].append(sid)
+            elif sid in pending:
+                refused["not_done"].append(sid)
+            else:
+                groups.setdefault(s["settings"], []).append(sid)
+        bindings = self.uno_bindings()
+        out = {"requests": [], "rounds": [], "solves": 0, "refused": refused}
+        made: set = set()
+        for skey, group in groups.items():
+            st = work.settings[skey]
+            b = bindings.get(st["uno"])
+            if b is None or b["build"] != st["build"]:
+                refused["uno"] += group
+                continue
+            probs, ok = {}, []
+            for sid in group:
+                s = work.solves[sid]
+                rec = work.problems[s["problem"]]
+                if s["problem"] not in probs:
+                    f = REPO_ROOT / rec["paths"][0] if rec["paths"] else None
+                    probs[s["problem"]] = (f is not None and f.is_file() and problem_hash(f) == s["problem"],
+                                           {"path": rec["paths"][0] if rec["paths"] else "", "name": rec["name"],
+                                            "sha1": s["problem"]})
+                (ok if probs[s["problem"]][0] else refused["problem"]).append(sid)
+            if not ok:
+                continue
+            now = utc_now()
+            rnd, n = round_stamp(now), 2
+            while rnd in work.rounds or rnd in made:
+                rnd, n = f"{round_stamp(now)}_{n}", n + 1
+            made.add(rnd)
+            sol = [work.solves[sid] for sid in ok]
+            req = {"format": POOL_FORMAT, "kind": "rerun", "created": iso(now), "round": rnd, "again": True,
+                   "tags": [], "by": by or getpass.getuser(), "via": via,
+                   "problems": [probs[x][1] for x in dict.fromkeys(s["problem"] for s in sol)],
+                   "configs": {cid: work.configs[cid] for cid in dict.fromkeys(s["config"] for s in sol)},
+                   "settings": {"uno": st["uno"], "time_limit": st["time_limit"], "threads": st["threads"]},
+                   "repeats": 0,
+                   "solves": [{"problem": s["problem"], "config": s["config"], "repeat": s["repeat"]} for s in sol]}
+            rid = f"{now.strftime('%Y%m%dT%H%M%S%fZ')}-{node_name()}-{os.getpid()}"
+            while self.path("requests.d", f"{rid}.json").exists():
+                rid += "x"
+            req["id"] = rid
+            new = work.new_solves(req)
+            if before_write is not None:
+                before_write(req, new)
+            write_atomic(self.path("requests.d", f"{rid}.json"), json.dumps(req, indent=1) + "\n")
+            work.load_requests()
+            out["requests"].append(rid)
+            out["rounds"].append(rnd)
+            out["solves"] += len(new)
+        return out
 
     @staticmethod
     def _config_entries(configs, fixed_options=None, include_deferred=False) -> tuple[list, list]:
@@ -589,7 +665,7 @@ class Pool:
     # ---- export / import of work ----
     def export_work(self, out) -> dict:
         """A bundle of this pool's requests, current order and seed (never results)."""
-        from .priority import Priority
+        from .priority import Priority, stage_ref
         self.require()
         out = Path(out)
         prio = Priority(self)
@@ -603,8 +679,9 @@ class Pool:
             tar.addfile(ti, io.BytesIO(data))
             for f in self.request_files():
                 tar.add(f, arcname=f"requests.d/{f.name}")
-            for f in sorted(self.path("priority.d", "first").glob("*.csv")):
-                tar.add(f, arcname=f"first/{f.name}")
+            for rel in (cur.get("first"), stage_ref(cur)):       # only the lists the order names
+                if rel and self.path("priority.d", rel).is_file():
+                    tar.add(self.path("priority.d", rel), arcname=rel)
         return {"bundle": str(out), "requests": len(self.request_files())}
 
     def import_work(self, bundle, *, order: str = "all", check: bool = False, source: dict | None = None,
@@ -679,10 +756,11 @@ class Pool:
                 if not target.exists():
                     write_atomic(target, json.dumps(req, indent=1) + "\n")
             for n in names:
-                if n.startswith("first/") and n.endswith(".csv"):
-                    target = self.path("priority.d", "first", Path(n).name)
-                    if not target.exists():
-                        write_atomic(target, tar.extractfile(n).read().decode())
+                for sub in ("first", "stage"):
+                    if n.startswith(f"{sub}/") and n.endswith(".csv"):
+                        target = self.path("priority.d", sub, Path(n).name)
+                        if not target.exists():
+                            write_atomic(target, tar.extractfile(n).read().decode())
         cur = manifest.get("priority")
         if cur and order != "keep":
             if order == "plan":
@@ -850,6 +928,8 @@ class Work:
         self._mine: set = set()       # attempts this process recorded (mark_done): not duplicates when read back
         self.duplicates: dict = {}    # attempt -> extra row count
         self.request_ids: list = []
+        self._request_seen: set = set()  # the same ids, for membership (a list was quadratic)
+        self.rounds: set = set()         # every round named by a request
         self.errors: list = []
         self._offsets: dict = {}
         self._headers: dict = {}
@@ -863,7 +943,7 @@ class Work:
         """Read request files not seen yet; return how many were new."""
         new = 0
         for f in self.pool.request_files():
-            if f.stem in self.request_ids:
+            if f.stem in self._request_seen:
                 continue
             try:
                 req = json.loads(f.read_text())
@@ -871,46 +951,88 @@ class Work:
                 self.errors.append(f"unreadable request {f.name}: {exc}")
                 continue
             self.request_ids.append(f.stem)
+            self._request_seen.add(f.stem)
             self._expand(req)
             new += 1
         return new
 
-    def _expand(self, req: dict) -> None:
-        st = req["settings"]
+    def new_solves(self, req: dict) -> list[str]:
+        """The solves a request would give a new attempt (nothing is changed)."""
+        return self._expand(req, apply=False)
+
+    def _skey(self, st: dict) -> str:
         binding = self._bindings.get(st["uno"])
         if binding is None:
             self._bindings = self.pool.uno_bindings()
             binding = self._bindings.get(st["uno"])
         build = binding["build"] if binding else f"unlinked:{st['uno']}"
-        skey = f"{build}|{float(st['time_limit']):g}|{int(st['threads'])}"
-        self.settings.setdefault(skey, {"uno": st["uno"], "build": build,
-                                        "time_limit": float(st["time_limit"]),
-                                        "threads": int(st["threads"])})
-        for cid, c in req["configs"].items():
-            self.configs.setdefault(cid, c)
-        tags = set(req.get("tags", []))
+        return f"{build}|{float(st['time_limit']):g}|{int(st['threads'])}"
+
+    @staticmethod
+    def _items(req: dict):
+        """(problem, config id, config, repeat) for every solve a request names: problems x configs
+        x repeats, or exactly the `solves` it lists (a re-run: "repeats": 0, so older TRES, which
+        knows no `solves`, expands nothing)."""
+        if req.get("solves"):
+            probs = {p["sha1"]: p for p in req["problems"]}
+            for x in req["solves"]:
+                p, c = probs.get(x["problem"]), req["configs"].get(x["config"])
+                if p is not None and c is not None:
+                    yield p, x["config"], c, int(x["repeat"])
+            return
         for p in req["problems"]:
-            rec = self.problems.setdefault(p["sha1"], {"sha": p["sha1"], "name": p["name"],
-                                                       "paths": [], "names": set()})
-            if p["path"] not in rec["paths"]:
-                rec["paths"].append(p["path"])
-            rec["names"].add(p["name"])
             for cid, c in req["configs"].items():
                 for r in range(int(req.get("repeats", 1))):
-                    sid = solve_id(p["sha1"], c["options"], skey, r)
-                    s = self.solves.get(sid)
-                    if s is None:
-                        s = self.solves[sid] = {"id": sid, "problem": p["sha1"], "config": cid,
-                                                "config_orig": cid, "settings": skey,
-                                                "repeat": r, "tags": set(), "rounds": [],
-                                                "requests": []}
-                        s["rounds"].append(req["round"])
-                        self.attempts[sys.intern(f"{sid}@{req['round']}")] = (sid, req["round"])
-                    elif req.get("again") and req["round"] not in s["rounds"]:
-                        s["rounds"].append(req["round"])
-                        self.attempts[sys.intern(f"{sid}@{req['round']}")] = (sid, req["round"])
-                    s["tags"] |= tags
-                    s["requests"].append(req["id"])
+                    yield p, cid, c, r
+
+    def _expand(self, req: dict, apply: bool = True) -> list[str]:
+        """Give the request's solves their attempts: a new solve, or a new round with `again`.
+        Returns the solves that got (apply=False: would get) a new attempt."""
+        skey = self._skey(req["settings"])
+        new = []
+        if apply:
+            st = req["settings"]
+            build = skey.split("|", 1)[0]
+            self.settings.setdefault(skey, {"uno": st["uno"], "build": build,
+                                            "time_limit": float(st["time_limit"]),
+                                            "threads": int(st["threads"])})
+            for cid, c in req["configs"].items():
+                self.configs.setdefault(cid, c)
+            for p in req["problems"]:
+                rec = self.problems.setdefault(p["sha1"], {"sha": p["sha1"], "name": p["name"],
+                                                           "paths": [], "names": set()})
+                if p["path"] not in rec["paths"]:
+                    rec["paths"].append(p["path"])
+                rec["names"].add(p["name"])
+            self.rounds.add(req["round"])
+        tags = set(req.get("tags", []))
+        seen = set()
+        for p, cid, c, r in self._items(req):
+            sid = solve_id(p["sha1"], c["options"], skey, r)
+            if sid in seen:
+                continue
+            seen.add(sid)
+            s = self.solves.get(sid)
+            if s is None:
+                new.append(sid)
+                if not apply:
+                    continue
+                s = self.solves[sid] = {"id": sid, "problem": p["sha1"], "config": cid,
+                                        "config_orig": cid, "settings": skey,
+                                        "repeat": r, "tags": set(), "rounds": [],
+                                        "requests": []}
+                s["rounds"].append(req["round"])
+                self.attempts[sys.intern(f"{sid}@{req['round']}")] = (sid, req["round"])
+            elif req.get("again") and req["round"] not in s["rounds"]:
+                new.append(sid)
+                if not apply:
+                    continue
+                s["rounds"].append(req["round"])
+                self.attempts[sys.intern(f"{sid}@{req['round']}")] = (sid, req["round"])
+            if apply:
+                s["tags"] |= tags
+                s["requests"].append(req["id"])
+        return new
 
     # ---- results ----
     def _record(self, row: dict):

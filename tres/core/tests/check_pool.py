@@ -433,7 +433,77 @@ def run(ctx) -> Checks:
 
         shared_pools(c, tmp)
         stage_checks(c, tmp, binp)
+        rerun_checks(c, tmp, binp)
     return c
+
+
+def rerun_checks(c: Checks, tmp: Path, binp: Path) -> None:
+    """Running finished solves again exactly (plans/queue_board.md, step 2), the hook before a
+    request file is written, requests read as a set, Stage in a send bundle."""
+    from tres.core.priority import stage_ref, with_stage
+    binp = fake_bin(tmp / "bin-rr")                     # its own: an earlier check changed the shared one
+    pool = Pool.init(tmp / "prr", uno_bin=binp, seed=31)
+    probs = make_problems(tmp / "probs-rr", ["r1", "r2"])
+    pool.add_request(probs[:1], CFGS[:1], tags=["rr"], repeats=3)
+    pool.add_request(probs[1:], CFGS[:1], tags=["rr2"], time_limit=30)
+    rr = cli("run", pool.root, "--cores", 2, "--poll", 0.2, "--quiet")
+    w = pool.work()
+    by_rep = {w.solves[x]["repeat"]: x for x in w.solves if w.solves[x]["tags"] == {"rr"}}
+    other = next(x for x in w.solves if w.solves[x]["tags"] == {"rr2"})
+    c("(the solves ran)", len(w.done) == 4 and not w.pending(), (len(w.done), rr.returncode, [(e["event"], e.get("reason")) for e in read_events(pool)]))
+    seen = {}
+
+    def hook(req, new):
+        seen["new"], seen["file_there"] = list(new), pool.path("requests.d", f"{req['id']}.json").exists()
+
+    out = pool.rerun([by_rep[2]], via="check", before_write=hook)
+    if not out["requests"]:
+        c("run again: a request is written", False, out)
+        return
+    w2 = pool.work()
+    pend = w2.pending()
+    req = json.loads(pool.path("requests.d", f"{out['requests'][0]}.json").read_text())
+    c("run again: exactly that solve (repeat 2 of 3) gets one new attempt, in a new round", out["solves"] == 1
+      and len(pend) == 1 and w2.attempts[pend[0]] == (by_rep[2], out["rounds"][0]) and out["rounds"][0] not in w.rounds,
+      (out, pend))
+    c("…the request lists the solve, with no repeats (older TRES expands nothing from it)", req["kind"] == "rerun"
+      and req["repeats"] == 0 and req["again"] and len(req["solves"]) == 1
+      and sum(1 for _p in req["problems"] for _c in req["configs"] for _r in range(int(req.get("repeats", 1)))) == 0, req)
+    c("…and the hook saw exactly the new solve before the request file existed",
+      seen.get("new") == [by_rep[2]] and seen.get("file_there") is False, seen)
+    out = pool.rerun([by_rep[2], "ffffffffffffffff", by_rep[0], other], via="check")
+    c("run again refuses a solve still to run and an unknown one; two settings groups, two requests and rounds",
+      out["refused"]["not_done"] == [by_rep[2]] and out["refused"]["unknown"] == ["ffffffffffffffff"]
+      and len(out["requests"]) == 2 and len(set(out["rounds"])) == 2 and out["solves"] == 2, out)
+
+    one = json.loads(pool.request_files()[0].read_text())
+    for i in range(2000):
+        q = {**one, "id": f"synthetic-{i:05d}", "round": f"20200101_000000_{i}"}
+        pool.path("requests.d", f"synthetic-{i:05d}.json").write_text(json.dumps(q))
+    w3 = pool.work(read_results=False)
+    t0 = time.time()
+    w3.load_requests()
+    dt = time.time() - t0
+    c("2,000 more requests: reading again what is already read is quick (a set, not a list)", dt < 0.2, dt)
+    for f in pool.path("requests.d").glob("synthetic-*.json"):
+        f.unlink()
+
+    prio = Priority(pool)
+    w4 = pool.work()
+    rel = prio.store_stage([by_rep[2]])
+    prio.apply(lambda v: with_stage(v, rel), via="check", change="stage one")
+    prio.store_stage([other])                                  # an old list the order no longer names
+    bundle = tmp / "rr.tar.gz"
+    pool.export_work(bundle)
+    import tarfile
+    with tarfile.open(bundle) as tar:
+        lists = sorted(n for n in tar.getnames() if n.startswith(("first/", "stage/")))
+    dest = Pool.init(tmp / "prr-dest", uno_bin=binp, seed=32)
+    dest.import_work(bundle, order="plan")
+    cur = Priority(dest).current()
+    rk = Ranking(dest.work(), cur, dest.seed, [])
+    c("a send bundle carries only the lists the order names; there, Stage holds the same solve",
+      lists == [rel] and stage_ref(cur) == rel and rk.parked(by_rep[2]) and not rk.parked(other), (lists, cur.get("park")))
 
 
 OLD_TOP = {"format", "version", "based_on", "by", "pause", "stop", "pause_since", "first", "tiers", "park"}
