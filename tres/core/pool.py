@@ -607,12 +607,23 @@ class Pool:
                 tar.add(f, arcname=f"first/{f.name}")
         return {"bundle": str(out), "requests": len(self.request_files())}
 
-    def import_work(self, bundle) -> dict:
+    def import_work(self, bundle, *, order: str = "all", check: bool = False, source: dict | None = None,
+                    via: str = "import-work") -> dict:
         """Add a bundle's requests (checked against this machine's UNO and problem files) and
-        its order as a new priority version."""
+        its order as a new priority version.
+
+        order: "all" (the bundle's order as it is), "plan" (its tiers, park and first lists, never
+        its pause or stop: a pool sent to another machine starts running there), or "keep" (this
+        pool's order stays: work sent again). check: only say what would happen, writing nothing
+        (problem files missing or different, a UNO label or configurations this pool cannot run
+        are listed, not refused). source: where the bundle came from (a send), recorded in
+        received.d/ (see receipts())."""
         from .priority import Priority
+        if order not in ("all", "plan", "keep"):
+            raise PoolError("order is all, plan or keep")
         self.require()
-        report = {"requests": 0, "already": 0, "problems_missing": [], "problems_changed": []}
+        report = {"requests": 0, "already": 0, "solves": 0, "problems": 0, "problems_missing": [],
+                  "problems_changed": [], "uno_missing": [], "errors": []}
         with tarfile.open(bundle, "r:gz") as tar:
             names = tar.getnames()
             manifest = json.loads(tar.extractfile("manifest.json").read())
@@ -623,45 +634,97 @@ class Pool:
                 if n.startswith("requests.d/") and n.endswith(".json"):
                     reqs.append((Path(n).name, json.loads(tar.extractfile(n).read())))
             bindings = self.uno_bindings()
+            seen: dict = {}
             for _, req in reqs:
                 label = req["settings"]["uno"]
                 if label not in bindings:
+                    if check:
+                        report["uno_missing"] = sorted(set(report["uno_missing"]) | {label})
+                        continue
                     raise PoolError(f"the bundle needs UNO {label!r}; link it first "
                                     f"(`pool uno --add PATH --label {label}`)")
                 errs = config_errors([{"label": c["label"], "options": c["options"]}
                                       for c in req["configs"].values()], {},
                                      bindings[label]["version"])
                 if errs:
+                    if check:
+                        report["errors"] += errs
+                        continue
                     raise PoolError("invalid configuration(s) here:\n  " + "\n  ".join(errs))
                 for p in req["problems"]:
+                    if p["path"] in seen:
+                        continue
                     f = REPO_ROOT / p["path"]
-                    if not f.is_file():
-                        report["problems_missing"].append(p["path"])
-                    elif problem_hash(f) != p["sha1"]:
-                        report["problems_changed"].append(p["path"])
+                    seen[p["path"]] = ok = f.is_file() and problem_hash(f) == p["sha1"]
+                    if not ok:
+                        report["problems_missing" if not f.is_file() else "problems_changed"].append(p["path"])
+            report["problems"] = len(seen)
+            report["problems_missing"] = sorted(set(report["problems_missing"]))
+            report["problems_changed"] = sorted(set(report["problems_changed"]))
+            for fname, req in reqs:
+                if self.path("requests.d", fname).exists():
+                    report["already"] += 1
+                else:
+                    report["requests"] += 1
+                    report["solves"] += (len(req.get("problems", [])) * len(req.get("configs", {}))
+                                         * int(req.get("repeats", 1)))
+            if check:
+                return report
             if report["problems_missing"] or report["problems_changed"]:
-                report["problems_missing"] = sorted(set(report["problems_missing"]))
-                report["problems_changed"] = sorted(set(report["problems_changed"]))
                 raise PoolError("problem files missing or different here:\n  "
                                 + "\n  ".join([f"missing: {p}" for p in report["problems_missing"][:20]]
                                               + [f"different: {p}" for p in report["problems_changed"][:20]]))
             for fname, req in reqs:
                 target = self.path("requests.d", fname)
-                if target.exists():
-                    report["already"] += 1
-                    continue
-                write_atomic(target, json.dumps(req, indent=1) + "\n")
-                report["requests"] += 1
+                if not target.exists():
+                    write_atomic(target, json.dumps(req, indent=1) + "\n")
             for n in names:
                 if n.startswith("first/") and n.endswith(".csv"):
                     target = self.path("priority.d", "first", Path(n).name)
                     if not target.exists():
                         write_atomic(target, tar.extractfile(n).read().decode())
-        if manifest.get("priority"):
-            Priority(self).replace(manifest["priority"], via="import-work",
-                                   change=f"order imported from {manifest.get('from')}",
-                                   force=True)
+        cur = manifest.get("priority")
+        if cur and order != "keep":
+            if order == "plan":
+                cur = {**cur, "pause": False, "stop": False, "pause_since": None}
+            Priority(self).replace(cur, via=via, change=f"order imported from {manifest.get('from')}"
+                                   + (" (its plan: no pause or stop)" if order == "plan" else ""), force=True)
+        report["order"] = "kept" if order == "keep" else "copied" if cur else "none"
+        if source is not None:
+            self._record("received.d", {"from": source, "requests": report["requests"], "already": report["already"],
+                                        "solves": report["solves"], "order": report["order"], "via": via})
         return report
+
+    # ---- where a pool's work was sent, and where it came from ----
+    def _record(self, folder: str, rec: dict) -> dict:
+        """A record written once, in its own file (one writer per file)."""
+        rec = {"time": iso(), "user": getpass.getuser(), **rec}
+        name = f"{utc_now().strftime('%Y%m%dT%H%M%S%fZ')}-{node_name()}-{os.getpid()}.json"
+        if not create_exclusive(self.path(folder, name), json.dumps(rec, indent=1) + "\n"):
+            raise PoolError(f"{folder}/{name} exists already")
+        return rec
+
+    def _records(self, folder: str) -> list[dict]:
+        out = []
+        for f in sorted(self.path(folder).glob("*.json")):
+            try:
+                out.append(json.loads(f.read_text()))
+            except (OSError, ValueError):
+                continue
+        return out
+
+    def record_sent(self, to: dict, *, requests: int, already: int = 0, solves: int = 0,
+                    via: str = "send") -> dict:
+        """This pool's work was copied to another pool (`to`: machine, key, name, path), e.g. on
+        another machine: sent.d/<stamp>.json."""
+        return self._record("sent.d", {"to": to, "requests": requests, "already": already, "solves": solves,
+                                        "via": via})
+
+    def sends(self) -> list[dict]:
+        return self._records("sent.d")
+
+    def receipts(self) -> list[dict]:
+        return self._records("received.d")
 
     # ---- import of a run_batch run directory ----
     def import_run(self, run_dir) -> dict:
@@ -1055,11 +1118,15 @@ def read_events(pool: Pool, since: str | None = None) -> list[dict]:
 SILENT_AFTER = 120.0      # seconds; a runner rewrites its status about every second
 
 
-def read_statuses(pool: Pool) -> list[dict]:
+def read_statuses(pool: Pool, cleared: bool = False) -> list[dict]:
     """Every runner's status file, with `age_s` and `silent`: not exited, yet not updated for
-    SILENT_AFTER seconds (the runner was killed without notice, or hangs)."""
+    SILENT_AFTER seconds (the runner was killed without notice, or hangs). cleared: also the
+    exited runners cleared from view (status.d/cleared/, marked "cleared": True)."""
     out = []
-    for f in sorted(pool.path("status.d").glob("*.json")):
+    files = sorted(pool.path("status.d").glob("*.json"))
+    if cleared:
+        files += sorted(pool.path("status.d", "cleared").glob("*.json"))
+    for f in files:
         try:
             st = json.loads(f.read_text())
         except (OSError, ValueError):
@@ -1070,7 +1137,37 @@ def read_statuses(pool: Pool) -> list[dict]:
             age = None
         st["age_s"] = age
         st["silent"] = st.get("state") != "exited" and (age is None or age > SILENT_AFTER)
+        if f.parent.name == "cleared":
+            st["cleared"] = True
         out.append(st)
+    return out
+
+
+def clear_exited(pool: Pool, via: str = "cli") -> list[str]:
+    """Clear exited runners from view (Mission Control's runner table, `pool status`): their
+    status files move to status.d/cleared/, kept as the record (jobs' node hours still read them).
+    Live runners, and those not updating (perhaps hung), stay. Returns the runners cleared."""
+    out = []
+    dest = pool.path("status.d", "cleared")
+    for f in sorted(pool.path("status.d").glob("*.json")):
+        try:
+            st = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if st.get("state") != "exited":
+            continue
+        make_dir(dest)
+        target, n = dest / f.name, 1
+        while target.exists():                       # a job id seen twice (a requeued job)
+            n += 1
+            target = dest / f"{f.stem}.{n}.json"
+        try:
+            os.replace(f, target)
+        except OSError:
+            continue
+        out.append(st.get("runner") or f.stem)
+    if out:
+        append_event(pool, "runners-cleared", node=node_name(), job="mc", via=via, runners=out)
     return out
 
 

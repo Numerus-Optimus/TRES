@@ -85,7 +85,7 @@ class PoolIndex:
             meta = pool.meta()
         except (OSError, ValueError):
             meta = {}
-        sts = read_statuses(pool)
+        sts = read_statuses(pool, cleared=True)        # cleared runners still say it ran, and its last counts
         alive = [s for s in sts if s.get("state") != "exited" and not s.get("silent")]
         latest = max(sts, key=lambda s: s.get("time") or "", default=None)
         counts = (latest or {}).get("counts") or {}

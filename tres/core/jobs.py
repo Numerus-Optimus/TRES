@@ -252,7 +252,7 @@ class Jobs:
             if f.get("job_state") == "F" and not f.get("stime"):
                 return {"used_s": 0, "node_hours": 0.0, "from": "qstat -x (never started)", "exit_status": f.get("Exit_status")}
         num = job_number(job)
-        for st in read_statuses(self.pool):
+        for st in read_statuses(self.pool, cleared=True):          # a runner cleared from view still counts
             if str(st.get("job")) == num and st.get("started") and st.get("time"):
                 used = _iso_seconds(st["time"]) - _iso_seconds(st["started"])
                 return {"used_s": round(used), "node_hours": round(used * nodes / 3600, 4), "from": "the runner's status"}

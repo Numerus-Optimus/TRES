@@ -18,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from tres.core.pool import LogArchive, Pool, PoolError, read_events, read_statuses
+from tres.core.pool import LogArchive, Pool, PoolError, clear_exited, pool_key, read_events, read_statuses
 from tres.core.priority import (Priority, Ranking, op_first, op_park, op_pause, op_stop, op_unpark,
                                 op_unpause)
 from tres.core.report import build_report
@@ -361,6 +361,41 @@ def run(ctx) -> Checks:
         w6 = pool6.work()
         c("import-work brings requests and the order, not results",
           rep6["requests"] == 2 and not w6.done and Priority(pool6).current()["tiers"])
+
+        # ---- a send: check first, the order's plan (never pause or stop), a re-send, the records ----
+        chk = Pool.init(tmp / "p10", uno_bin=binp, seed=10).import_work(tmp / "work.tar.gz", check=True)
+        c("import-work --check lists missing problem files instead of refusing",
+          any(x.endswith("pd.nl") for x in chk["problems_missing"]) and chk["requests"] >= 1, chk)
+        Priority(pool8).apply(op_stop, via="check", change="stop")
+        pool8.export_work(bundle)
+        pool9 = Pool.init(tmp / "p9", uno_bin=binp, seed=9)
+        chk = pool9.import_work(bundle, check=True)
+        c("import-work --check writes nothing and counts the new requests and solves",
+          chk["requests"] == 2 and chk["solves"] == 3 * len(CFGS) and chk["problems"] == 3
+          and not pool9.request_files() and not pool9.receipts(), chk)
+        src = {"machine": "local", "key": pool_key(pool8.root), "name": "p8", "path": str(pool8.root)}
+        rep9 = pool9.import_work(bundle, order="plan", source=src, via="send")
+        cur9 = Priority(pool9).current()
+        c("order plan: the tiers come, the source's stop does not",
+          rep9["order"] == "copied" and cur9["tiers"] and not cur9["stop"] and not cur9["pause"], cur9)
+        c("the receiving pool records where the work came from",
+          [(r["from"]["name"], r["requests"], r["via"]) for r in pool9.receipts()] == [("p8", 2, "send")])
+        Priority(pool9).apply(op_pause, via="check", change="pause there")
+        v9 = Priority(pool9).current()["version"]
+        pool8.add_request(make_problems(tmp / "probs8c", ["u4"]), CFGS, tags=["c"])
+        pool8.export_work(bundle)
+        rep9 = pool9.import_work(bundle, order="keep", source=src, via="send")
+        c("sent again: only the new request comes, the target's own order stays",
+          rep9["requests"] == 1 and rep9["already"] == 2 and rep9["order"] == "kept"
+          and Priority(pool9).current()["version"] == v9 and len(pool9.receipts()) == 2, rep9)
+        pool8.record_sent({"machine": "far", "key": "k9", "name": "p9", "path": str(pool9.root)}, requests=1, already=2)
+        c("the source records where its work was sent",
+          [(r["to"]["name"], r["requests"]) for r in pool8.sends()] == [("p9", 1)])
+        try:
+            pool9.import_work(bundle, order="newest")
+            c("an unknown order mode is refused", False)
+        except PoolError:
+            c("an unknown order mode is refused", True)
         rb = tmp / "rb"
         setfile = tmp / "set.json"
         setfile.write_text(json.dumps([str(p) for p in ps5]))
@@ -373,6 +408,16 @@ def run(ctx) -> Checks:
         res = pool7.import_run(rb)
         c("pool import brings a run_batch run in", r.returncode == 0 and res["imported_rows"] == 6
           and not pool7.work().pending(), (r.stderr[-200:], res))
+
+        # ---- exited runners cleared from view, kept as the record ----
+        exited = [s["runner"] for s in read_statuses(pool5) if s.get("state") == "exited"]
+        out = clear_exited(pool5, via="check")
+        kept = [s["runner"] for s in read_statuses(pool5, cleared=True) if s.get("cleared")]
+        c("clear-runners: exited runners leave the view, their status files are kept",
+          exited and sorted(out) == sorted(exited) == sorted(kept)
+          and not [s for s in read_statuses(pool5) if s.get("state") == "exited"], (exited, out, kept))
+        c("clearing is recorded as an event", any(e["event"] == "runners-cleared" for e in read_events(pool5)))
+        c("clearing again finds nothing", clear_exited(pool5) == [])
 
         shared_pools(c, tmp)
     return c

@@ -14,11 +14,13 @@
   first POOL [selectors] [--name N] | park POOL [selectors] | unpark POOL [selectors|--all]
   edit POOL [--first JSON] [--park JSON] [--unpark JSON] [--pause] [--unpause] [--clear]
   pause POOL | unpause POOL | stop POOL | clear POOL | drain POOL --job JOBID
+  clear-runners POOL   (exited runners out of view; kept in status.d/cleared/)
   priority show|history|edit POOL
   order export POOL [--out FILE] | order import POOL FILE
   report POOL --name NAME [selectors] [--split] [--cutoff S] [--repeats min|median|first]
       [--round latest|first|all|STAMP] [--as-of STAMP] [--time-source solve|cpu|wall] [--publish]
-  export-work POOL OUT.tar.gz | import-work POOL BUNDLE | import POOL RUN_DIR
+  export-work POOL OUT.tar.gz | import-work POOL BUNDLE [--order all|plan|keep] [--check]
+  import POOL RUN_DIR
 
 Selectors: --solves ID.. --tags T.. --names P.. --problem-set SET.json --min-vars N --max-vars N
   --min-cons N --max-cons N --configs ID.. --labels L.. --preset P.. --where K=V.. --threads N
@@ -37,7 +39,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .pool import LogArchive, Pool, PoolError, read_events, read_statuses, write_atomic
+from .pool import LogArchive, Pool, PoolError, clear_exited, read_events, read_statuses, write_atomic
 from .priority import (Priority, Ranking, chain, op_clear, op_first, op_park, op_pause, op_set_first,
                        op_stop, op_unpark, op_unpause, selector_from_args)
 from .uno_runner import DEFAULT_TIME_LIMIT
@@ -192,6 +194,9 @@ def cmd_status(a):
           + (" PAUSED" if cur.get("pause") else "") + (" STOP" if cur.get("stop") else ""))
     for e in errs:
         print(f"  order error: {e}")
+    n_cleared = len(list(pool.path("status.d", "cleared").glob("*.json")))
+    if n_cleared:
+        print(f"  ({n_cleared} exited runner(s) cleared from view: status.d/cleared/)")
     for s in sts:
         c = s.get("counts", {})
         age = s.get("age_s")
@@ -207,6 +212,12 @@ def cmd_status(a):
             print(f"      {name}: {n}")
         for k, v in (s.get("blocked") or {}).items():
             print(f"      blocked: {v}")
+
+
+def cmd_clear_runners(a):
+    out = clear_exited(Pool(a.pool).require(), via="cli")
+    print(f"cleared {len(out)} exited runner(s) from view" + (f": {', '.join(out)}" if out else "")
+          + " (their status files are kept in status.d/cleared/)")
 
 
 def cmd_events(a):
@@ -470,8 +481,12 @@ def cmd_export(a):
 
 
 def cmd_import_work(a):
-    res = Pool(a.pool).import_work(a.bundle)
-    print(f"{res['requests']} requests added ({res['already']} already here); order imported")
+    res = Pool(a.pool).import_work(a.bundle, order=a.order, check=a.check)
+    if a.check:
+        print(json.dumps(res, indent=1))
+        return
+    print(f"{res['requests']} requests added ({res['already']} already here); order "
+          + {"copied": "imported", "kept": "kept", "none": "none in the bundle"}[res["order"]])
 
 
 def cmd_import(a):
@@ -569,6 +584,7 @@ def build_parser():
     p("clear", cmd_simple(op_clear, "clear"))
     sp = p("drain", cmd_drain)
     sp.add_argument("--job", required=True)
+    p("clear-runners", cmd_clear_runners, "exited runners out of view (status, Mission Control); kept in status.d/cleared/")
     sp = sub.add_parser("priority", allow_abbrev=False)
     sp.add_argument("action", choices=["show", "history", "edit"])
     sp.add_argument("pool")
@@ -594,6 +610,10 @@ def build_parser():
     sp.add_argument("out")
     sp = p("import-work", cmd_import_work)
     sp.add_argument("bundle")
+    sp.add_argument("--order", choices=["all", "plan", "keep"], default="all",
+                    help="all: the bundle's order as it is (default); plan: its tiers, park and first lists, "
+                         "never its pause or stop; keep: this pool's order stays")
+    sp.add_argument("--check", action="store_true", help="only say what would happen (JSON); write nothing")
     sp = p("import", cmd_import)
     sp.add_argument("run_dir")
     return ap
