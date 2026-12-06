@@ -459,21 +459,7 @@ class Pool:
         binding = self.uno(uno_label)
         if isinstance(problems, (str, Path)):
             problems = load_problem_set(problems)
-        fixed = dict(fixed_options or {})
-        entries, skipped = [], []
-        seen = set()
-        for label, opts in configs:
-            opts = {**opts, **fixed}
-            cid = config_id(opts)
-            if cid in seen:
-                continue
-            seen.add(cid)
-            rel = deferred_relation(opts)
-            if rel and not include_deferred:
-                skipped.append(config_label(opts, label))
-                continue
-            entries.append({"id": cid, "label": config_label(opts, label), "options": opts,
-                            "preset_match": match_preset(opts), "deferred": rel})
+        entries, skipped = self._config_entries(configs, fixed_options, include_deferred)
         errors = config_errors(entries, {}, binding["version"])
         if errors:
             raise PoolError("invalid configuration(s):\n  " + "\n  ".join(errors))
@@ -513,6 +499,64 @@ class Pool:
         return {"id": rid, "solves": len(probs) * len(entries) * int(repeats),
                 "new_attempts": len(work.attempts) - before,
                 "skipped_deferred": skipped, "warnings": warnings}
+
+    @staticmethod
+    def _config_entries(configs, fixed_options=None, include_deferred=False) -> tuple[list, list]:
+        """(entries, labels skipped as deferred): fixed options merged in, duplicates dropped."""
+        fixed = dict(fixed_options or {})
+        entries, skipped, seen = [], [], set()
+        for label, opts in configs:
+            opts = {**opts, **fixed}
+            cid = config_id(opts)
+            if cid in seen:
+                continue
+            seen.add(cid)
+            rel = deferred_relation(opts)
+            if rel and not include_deferred:
+                skipped.append(config_label(opts, label))
+                continue
+            entries.append({"id": cid, "label": config_label(opts, label), "options": opts,
+                            "preset_match": match_preset(opts), "deferred": rel})
+        return entries, skipped
+
+    def preview_request(self, problems, configs, *, uno_label=None, time_limit=DEFAULT_TIME_LIMIT,
+                        threads=1, repeats=1, again=False, include_deferred=False, fixed_options=None,
+                        work: "Work | None" = None) -> dict:
+        """What add_request would do, without writing anything: problems missing here, solves in
+        all, how many would be new and how many are already done or pending in this pool."""
+        self.require()
+        bindings = self.uno_bindings()
+        if not bindings:
+            raise PoolError("no UNO linked in this pool")
+        uno_label = uno_label or (sorted(bindings)[0] if len(bindings) == 1 else None)
+        if uno_label is None:
+            raise PoolError(f"several UNO versions are linked ({', '.join(bindings)}); choose one")
+        binding = self.uno(uno_label)
+        entries, skipped = self._config_entries(configs, fixed_options, include_deferred)
+        errors = config_errors(entries, {}, binding["version"])
+        here, missing = [], []
+        for p in problems:
+            p = Path(p)
+            (here if p.is_file() else missing).append(p)
+        shas = [problem_hash(p) for p in here]
+        work = work if work is not None else self.work(slim=True)
+        skey = f"{binding['build']}|{float(time_limit):g}|{int(threads)}"
+        new = done = pending = 0
+        if not errors:
+            for sha in shas:
+                for e in entries:
+                    for r in range(int(repeats)):
+                        s = work.solves.get(solve_id(sha, e["options"], skey, r))
+                        if s is None or again:
+                            new += 1
+                        elif f"{s['id']}@{s['rounds'][-1]}" in work.done:
+                            done += 1
+                        else:
+                            pending += 1
+        return {"problems": len(here) + len(missing), "missing": [p.stem for p in missing],
+                "configs": len(entries), "deferred": len(skipped), "errors": errors,
+                "solves": len(here) * len(entries) * int(repeats), "new": new, "already_done": done,
+                "already_pending": pending, "uno": uno_label}
 
     def _changed_problem_warnings(self, probs) -> tuple[list[str], set]:
         """Warnings when a problem's file changed since earlier requests named it, and the
@@ -683,6 +727,13 @@ class Pool:
 Done = collections.namedtuple("Done", "category rewritten cpu solve wall proc finished node job")
 
 
+def solve_id(problem_sha: str, options: dict, skey: str, repeat: int) -> str:
+    """A solve's id: the problem (content hash), the options, the settings key, the repeat."""
+    canon = json.dumps(options, sort_keys=True, default=str)
+    return hashlib.sha1(json.dumps({"p": problem_sha, "o": canon, "s": skey, "r": repeat},
+                                   sort_keys=True).encode()).hexdigest()[:16]
+
+
 def _num(v: str):
     try:
         return float(v) if v not in ("", None) else None
@@ -781,11 +832,8 @@ class Work:
                 rec["paths"].append(p["path"])
             rec["names"].add(p["name"])
             for cid, c in req["configs"].items():
-                canon = json.dumps(c["options"], sort_keys=True, default=str)
                 for r in range(int(req.get("repeats", 1))):
-                    sid = hashlib.sha1(json.dumps(
-                        {"p": p["sha1"], "o": canon, "s": skey, "r": r}, sort_keys=True
-                    ).encode()).hexdigest()[:16]
+                    sid = solve_id(p["sha1"], c["options"], skey, r)
                     s = self.solves.get(sid)
                     if s is None:
                         s = self.solves[sid] = {"id": sid, "problem": p["sha1"], "config": cid,

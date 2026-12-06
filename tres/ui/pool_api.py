@@ -52,9 +52,10 @@ class PoolIndex:
       whenever a runner starts on it, wherever it lives.
     Only these pools can be reached through the API, by their key (pool_key)."""
 
-    def __init__(self, default=None, roots=None):
+    def __init__(self, default=None, roots=None, create_dir=None):
         self.default_root = str(Path(default).expanduser().resolve()) if default else None
         self.roots = [Path(r) for r in ([REPO_ROOT / "pools"] if roots is None else roots)]
+        self.create_dir = Path(create_dir) if create_dir else None    # where new pools go (Build)
         self._apis: collections.OrderedDict[str, PoolApi] = collections.OrderedDict()
         self._lock = threading.Lock()
 
@@ -127,6 +128,30 @@ class PoolIndex:
             self._apis.move_to_end(key)
             return self._apis[key]
 
+    def create(self, body) -> dict:
+        """A new pool (Build's "new pool"), in create_dir, linked to this machine's UNO; shared with
+        its group when create_dir is a setgid folder (a project directory)."""
+        from tres.core.utils import select_uno_bin
+        from tres.ui import settings
+        name = (body or {}).get("name") or ""
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name):
+            raise ApiFail(400, "a pool name: letters, digits, . _ - (up to 64)")
+        if self.create_dir is None:
+            raise ApiFail(409, "this helper has no folder for new pools (pools_dirs in the local settings)")
+        root = self.create_dir / name
+        if root.exists():
+            raise ApiFail(409, f"{root} exists already")
+        uno = settings.uno_bin() or str(select_uno_bin())
+        try:
+            pool = Pool.init(root, uno_bin=uno)
+        except (PoolError, OSError) as e:
+            raise ApiFail(409, f"could not create the pool: {e}")
+        key = pool_key(pool.root)
+        if str(self.create_dir) not in {str(r) for r in self.roots}:
+            self.roots.append(self.create_dir)
+        return {**self.summary(key, str(pool.root)), "machine": "local", "shared": pool.shared,
+                "uno": {k: v["build"] for k, v in pool.uno_bindings().items()}}
+
     def handle(self, method: str, sub: str, q: dict, body) -> tuple[int, dict]:
         try:
             api = self.api(q.get("pool"))
@@ -154,6 +179,7 @@ class PoolApi:
         self._req = None                    # per request: solves named, solves done (latest round)
         self._req_meta: dict = {}           # request id -> what its file says (read once)
         self._keys: collections.OrderedDict = collections.OrderedDict()
+        self._mean = None                   # (done count, (mean seconds per solve, n) | None)
         self._lock = threading.RLock()
 
     def work(self):
@@ -408,9 +434,14 @@ class PoolApi:
         return {"version": v["version"], "change": change}
 
     def post_add(self, q, body):
-        """Add a request. A repeated client_key returns the first answer (a POST the page or the
-        agent retried after an abort must not add the work twice)."""
+        """Add a request, or with dry_run say what it would do. The work: "problems" (a Build
+        spec: {set, names | filters | paths}; or "problem_set", a set's path) × "configs" ("all",
+        a list of option objects, or {matrix, presets, list, fixed, include_deferred}) with
+        time_limit, threads, repeats, again and a tag. A repeated client_key returns the first
+        answer (a POST the page or the agent retried after an abort must not add the work twice)."""
         body = body or {}
+        if body.get("dry_run"):
+            return self._dry_run(body)
         key = body.get("client_key")
         if key is not None:
             if not isinstance(key, str) or len(key) > 200:
@@ -424,26 +455,75 @@ class PoolApi:
                 self._keys.popitem(last=False)
         return out
 
-    def _add(self, body):
-        from tres.core.problem_sets import load_problem_set
-        from tres.core.search_space import all_configs
-        spec = body.get("problem_set", "")
-        sets_dir = (REPO_ROOT / "problems" / "sets").resolve()
-        path = (REPO_ROOT / spec).resolve()
-        if sets_dir not in path.parents or path.suffix != ".json":
-            raise ApiFail(400, "problem_set must be one of problems/sets/*.json")
-        tag = body.get("tag", "")
-        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", tag):
-            raise ApiFail(400, "give a tag (letters, digits, . _ -)")
-        cfgs = body.get("configs")
-        if cfgs == "all":
-            configs = [(None, c) for c in all_configs(include_deferred=True)]
-        elif isinstance(cfgs, list) and cfgs and all(isinstance(c, dict) for c in cfgs):
-            configs = [(None, c) for c in cfgs]
+    def _work_args(self, body) -> dict:
+        """The problems, configurations and settings a request body names (checked)."""
+        from tres.ui import library
+        if "problems" in body:
+            pspec = body["problems"]
+        elif "problem_set" in body:
+            pspec = {"set": body["problem_set"]}
         else:
-            raise ApiFail(400, 'configs must be "all" or a list of option objects')
-        summary = self.pool.add_request(
-            load_problem_set(path), configs, time_limit=float(body.get("time_limit", 20)),
-            threads=int(body.get("threads", 1)), repeats=int(body.get("repeats", 1)),
-            tags=[tag], again=bool(body.get("again")), via=via_of(body))
-        return summary
+            raise ApiFail(400, "give the problems: a set (problems/sets/*.json), with names or filters, or paths")
+        bindings = self.pool.uno_bindings()
+        version = next(iter(bindings.values()))["version"] if len(bindings) == 1 else None
+        try:
+            files = library.choose(pspec)
+            ex = library.expand_configs(body.get("configs", "all"), version)
+        except library.LibraryError as e:
+            raise ApiFail(400, str(e))
+        try:
+            st = {"time_limit": float(body.get("time_limit", 20)), "threads": int(body.get("threads", 1)),
+                  "repeats": int(body.get("repeats", 1)), "again": bool(body.get("again"))}
+        except (TypeError, ValueError):
+            raise ApiFail(400, "time_limit is a number of seconds; threads and repeats are integers")
+        if st["time_limit"] <= 0 or st["threads"] < 1 or st["repeats"] < 1:
+            raise ApiFail(400, "time_limit > 0, threads >= 1, repeats >= 1")
+        set_rel = pspec.get("set") if isinstance(pspec, dict) else str(pspec)
+        return {"files": files, "ex": ex, "settings": st, "set": set_rel}
+
+    def _dry_run(self, body) -> dict:
+        a = self._work_args(body)
+        st = a["settings"]
+        pv = self.pool.preview_request(a["files"], [(None, c) for c in a["ex"]["configs"]], include_deferred=True,
+                                       work=self.work(), **st)
+        pv["deferred"] = a["ex"]["counts"]["deferred"]
+        pv["errors"] = pv["errors"] + a["ex"]["errors"]
+        pv["estimate"] = self._estimate(pv["new"], a["set"], st["time_limit"])
+        return pv
+
+    def _estimate(self, new: int, set_rel, time_limit: float) -> dict:
+        """CPU time the new solves would take: this pool's mean per solve when it has results,
+        else build_defaults.json's rough figure for the problem set."""
+        from tres.ui import library
+        w = self._work
+        if self._mean is None or self._mean[0] != len(w.done):
+            walls = [d.wall for d in w.done.values() if d.wall]
+            self._mean = (len(w.done), (sum(walls) / len(walls), len(walls)) if walls else None)
+        d = library.defaults()
+        sps = d.get("seconds_per_solve", {})
+        if self._mean[1]:
+            per, src = self._mean[1][0], f"this pool's mean over {self._mean[1][1]:,} solves"
+        else:
+            per, src = float(sps.get(set_rel) or sps.get("default", 1.0)), "a rough default for this problem set"
+        per = min(per, float(time_limit))
+        cores = d.get("cores") or {}
+        ci, here = int(cores.get("improv", 127)), os.cpu_count() or 1
+        sh = new * per / 3600
+        return {"per_solve_s": round(per, 4), "from": src, "solve_seconds": round(new * per, 3),
+                "solve_hours": round(sh, 6), "cores_improv": ci, "node_hours_improv": round(sh / ci, 6),
+                "cores_here": here, "minutes_here": round(sh * 60 / here, 3)}
+
+    def _add(self, body):
+        a = self._work_args(body)
+        tag = body.get("tag", "")
+        if not isinstance(tag, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", tag):
+            raise ApiFail(400, "give a tag (letters, digits, . _ -)")
+        missing = [f.stem for f in a["files"] if not f.is_file()]
+        if missing:
+            raise ApiFail(409, f"{len(missing)} problem file(s) are not on this machine ({', '.join(missing[:8])}"
+                               f"{', ...' if len(missing) > 8 else ''}): push them first")
+        if not a["ex"]["configs"]:
+            raise ApiFail(400, "no configuration left (all deferred or refused): " + "; ".join(a["ex"]["errors"][:3]))
+        st = a["settings"]
+        return self.pool.add_request(a["files"], [(None, c) for c in a["ex"]["configs"]], include_deferred=True,
+                                     tags=[tag], via=via_of(body), **st)

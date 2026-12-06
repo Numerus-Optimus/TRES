@@ -1,0 +1,14 @@
+{
+  "about": "The Build tab's default selection (plans/frontend.md, Build). Saved selections are not tracked: they live in ~/.tres/selections/ on the machine that serves the page.",
+  "problems": {"set": "problems/sets/hs_model_all.json"},
+  "configs": {"matrix": "all", "presets": [], "fixed": "", "include_deferred": false},
+  "settings": {"time_limit": 20, "threads": 1, "repeats": 1, "again": false, "tag": ""},
+  "seconds_per_solve": {
+    "about": "Rough CPU seconds per solve, for estimates until a pool has its own results (then its measured mean is used). From the 2026-12-05 runs: HS solves take a few hundredths of a second; CUTE mixes fast problems with ones that run to the time limit.",
+    "problems/sets/hs_model_all.json": 0.05,
+    "problems/sets/cute_uno_subset.json": 1.5,
+    "problems/sets/cute_all.json": 2.0,
+    "default": 1.0
+  },
+  "cores": {"about": "Solves at once per node, for node-hour estimates.", "improv": 127, "default": 8}
+}

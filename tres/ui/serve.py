@@ -285,6 +285,7 @@ class Config:
     public_port: int | None = None                 # the port the browser uses (an ssh forward)
     pool: str | None = None                        # the pool Mission Control shows first
     pool_roots: list | None = None                 # folders of pools (default: this checkout's pools/)
+    new_pools_dir: str | None = None               # where Build's new pools go (None: nowhere)
 
     def __post_init__(self):
         port = self.public_port or self.port
@@ -292,7 +293,7 @@ class Config:
         if self.tres is None:
             self.tres = TresRepo()
         from tres.ui.pool_api import PoolIndex
-        self.pools = PoolIndex(self.pool, self.pool_roots)  # found again on every request
+        self.pools = PoolIndex(self.pool, self.pool_roots, self.new_pools_dir)  # found again on every request
 
     @property
     def origins(self) -> set:
@@ -407,6 +408,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, self._llm_config())
         if method == "GET" and path == "/api/pools":
             return self._json(200, self.cfg.pools.list())
+        if method == "POST" and path == "/api/pools":
+            from tres.ui.pool_api import ApiFail
+            try:
+                return self._json(200, self.cfg.pools.create(self._body_json(16 * 1024)))
+            except ApiFail as e:
+                raise ApiError(e.status, str(e))
+        if path.startswith("/api/library/") and method == "GET":
+            return self._json(200, self._library(path[len("/api/library/"):], q))
+        if path in ("/api/selections", "/api/selections/delete"):
+            return self._json(200, self._selections(method, path, q))
         if path.startswith("/api/pool/"):
             body = self._body_json(256 * 1024) if method == "POST" else None
             status, out = self.cfg.pools.handle(method, path[len("/api/pool/"):], q, body)
@@ -422,6 +433,59 @@ class Handler(BaseHTTPRequestHandler):
             if method == "POST" and path == "/api/llm/chat":
                 return self._chat()
         raise ApiError(404, f"no endpoint {method} {path}")
+
+    # --- Build: the problem library, the configuration space, saved selections -----------------
+    def _library(self, what: str, q: dict) -> dict:
+        from tres.ui import library
+        try:
+            if what == "sets":
+                return {"sets": library.problem_sets()}
+            if what == "problems":
+                return {"set": q.get("set"), "problems": library.problems(q.get("set", ""))}
+            if what == "space":
+                return {**library.space(), "defaults": library.defaults()}
+        except library.LibraryError as e:
+            raise ApiError(400, str(e))
+        raise ApiError(404, f"no endpoint /api/library/{what}")
+
+    def _selections(self, method: str, path: str, q: dict) -> dict:
+        """Saved Build selections: one JSON file each in settings.selections_dir() (mode 600)."""
+        d = settings.selections_dir()
+        name_ok = lambda n: isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", n)
+        if method == "GET" and path == "/api/selections":
+            if q.get("name"):
+                f = d / f"{q['name']}.json"
+                if not name_ok(q["name"]) or not f.is_file():
+                    raise ApiError(404, "no such selection")
+                return json.loads(f.read_text())
+            out = []
+            for f in sorted(d.glob("*.json")) if d.is_dir() else []:
+                try:
+                    out.append({"name": f.stem, "saved": json.loads(f.read_text()).get("saved")})
+                except (OSError, ValueError):
+                    continue
+            return {"selections": out}
+        if method != "POST":
+            raise ApiError(405, "GET or POST")
+        body = self._body_json(256 * 1024)
+        name = body.get("name")
+        if not name_ok(name):
+            raise ApiError(400, "a selection's name: letters, digits, . _ - (up to 64)")
+        f = d / f"{name}.json"
+        if path == "/api/selections/delete":
+            f.unlink(missing_ok=True)
+            return {"deleted": name}
+        spec = body.get("spec")
+        if not isinstance(spec, dict):
+            raise ApiError(400, "give the selection's spec (problems, configs, settings)")
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = d / f".{name}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps({"name": name, "saved": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                 "spec": spec}, indent=1) + "\n")
+        os.replace(tmp, f)
+        return {"saved": name}
 
     def _body_json(self, limit: int = BODY_MAX):
         n = int(self.headers.get("Content-Length") or 0)
@@ -728,6 +792,9 @@ def main(argv=None) -> int:
                                    "it also finds every pool in pools/ and those runners announced in ~/.tres/pools")
     ap.add_argument("--pools-dir", action="append", default=[], metavar="DIR",
                     help="also look for pools in DIR (each folder in it with a pool.json); repeatable")
+    ap.add_argument("--new-pools-dir", metavar="DIR",
+                    help="where Build's new pools go (default: the first pools_dirs of the local settings, else "
+                         "this checkout's pools/)")
     ap.add_argument("--ensure", action="store_true",
                     help="with --socket: start in the background unless already running")
     ap.add_argument("--restart", action="store_true", help="stop the background helper, then --ensure")
@@ -765,7 +832,9 @@ def main(argv=None) -> int:
     cfg = Config(token=secrets.token_urlsafe(24), port=args.port, uno=uno, llm=llm, quiet=args.quiet,
                  llm_disabled=args.no_llm, key_from_env=bool(llm.key),
                  public_port=args.public_port if args.socket else None, pool=pool,
-                 pool_roots=[REPO_ROOT / "pools", *args.pools_dir])
+                 pool_roots=[REPO_ROOT / "pools", *args.pools_dir, *settings.pools_dirs()]
+                 + ([args.new_pools_dir] if args.new_pools_dir else []),
+                 new_pools_dir=args.new_pools_dir or (settings.pools_dirs() or [str(REPO_ROOT / "pools")])[0])
     try:
         httpd = make_server(cfg, socket_path=args.socket)
     except OSError as e:

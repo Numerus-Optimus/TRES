@@ -66,6 +66,8 @@ CLUSTER_DEFAULTS = {
     "cluster_python": "module load miniforge3/25.3.0 && python3",
     "meson_tarball": "",                      # meson-1.10.1.tar.gz on this machine (push uno-src)
     "pool_dir": "",                           # the pool Mission Control shows (serve --pool)
+    # also read: "pools_dirs" (folders of pools; new pools go in the first), "uno_bin" (the UNO a
+    # new pool links), "pbs" (job settings on a PBS cluster), "machines" (a hub's other machines)
 }
 
 
@@ -75,6 +77,26 @@ def cluster_settings() -> dict:
     only in the local, untracked file."""
     local = local_settings()
     return {k: local.get(k, v) for k, v in CLUSTER_DEFAULTS.items()}
+
+
+def pools_dirs() -> list[str]:
+    """Folders of pools this machine shows and creates new pools in (the first): pools_dirs in the
+    local file (e.g. a project's pools/ on a cluster); the checkout's pools/ is always shown too."""
+    v = local_settings().get("pools_dirs") or []
+    return [str(Path(x).expanduser()) for x in v if isinstance(x, str) and x]
+
+
+def selections_dir() -> Path:
+    """Where Build's saved selections live: $TRES_SELECTIONS_DIR, else ~/.tres/selections (the
+    user's, on the machine serving the page; never tracked)."""
+    v = os.environ.get("TRES_SELECTIONS_DIR")
+    return Path(v).expanduser() if v else Path.home() / ".tres" / "selections"
+
+
+def uno_bin() -> str | None:
+    """The UNO a new pool links: uno_bin in the local file, else tres.core.utils' choice."""
+    v = local_settings().get("uno_bin")
+    return str(Path(v).expanduser()) if v else None
 
 
 def pool_dir() -> str | None:

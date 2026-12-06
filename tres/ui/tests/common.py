@@ -20,6 +20,11 @@ atexit.register(shutil.rmtree, _REGISTRY, True)
 # no check ever links a hub to a remote machine (plans/frontend.md: only tres-lcrc touches Improv)
 os.environ["TRES_HUB_NO_REMOTE"] = "1"
 
+# Build's saved selections go to a throwaway folder, never ~/.tres/selections
+_SELECTIONS = tempfile.mkdtemp(prefix="tres-selections-")
+os.environ["TRES_SELECTIONS_DIR"] = _SELECTIONS
+atexit.register(shutil.rmtree, _SELECTIONS, True)
+
 
 class Checks:
     """Collects (name, ok, detail) results for one group of checks."""
