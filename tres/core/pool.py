@@ -515,8 +515,7 @@ class Pool:
         if work is None:
             work = self.work()
         else:
-            work.load_requests()
-            work.read_results()
+            work.load_requests()                  # its results: the caller keeps them read (the helper feeds Results)
         pending = {work.attempts[a][0] for a in work.attempts if a not in work.done}
         refused = {"not_done": [], "unknown": [], "uno": [], "problem": []}
         groups: dict = {}

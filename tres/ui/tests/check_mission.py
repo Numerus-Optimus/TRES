@@ -137,7 +137,8 @@ def run(ctx) -> Checks:
             st, d = api("GET", "/api/pools")
             import getpass
             c("/api/pools names the machine, and who its helper runs as (the page's \"you\")", st == 200 and d["pools"][0]["machine"] == "local"
-              and d["machines"] == [{"name": "local", "reachable": True, "user": getpass.getuser(), "host": node_name()}], d)
+              and d["machines"] == [{"name": "local", "reachable": True, "user": getpass.getuser(), "host": node_name(),
+                                    "features": ["board", "stage", "rerun-solves", "send"]}], d)
             st, d = api("GET", "/api/pool/overview?limit=3")
             c("overview: outcome counts and requests with their progress", st == 200
               and sum(d["outcomes"].values()) == 5 and d["requests"] and d["requests"][0]["solves"] == 9
@@ -281,11 +282,94 @@ def run(ctx) -> Checks:
           gone and not home.joinpath(".tres", f"mc.{node_tag()}.token").exists() and not sock2.exists(),
           sorted(f.name for f in home.joinpath(".tres").iterdir()))
 
+        board_api(c, tmp)
         independence(c, tmp)
         back_compat(c, tmp)
         snapshot_counts(c, tmp)
         signals(c, tmp)
     return c
+
+
+def board_api(c: Checks, tmp: Path) -> None:
+    """The Queue board's endpoints (plans/queue_board.md): columns, paging and filter; moves; run
+    again; add to Stage. The fixture: 9 solves, 5 done, 1 running (fixnode.777), 3 waiting."""
+    pool = make_fixture_pool(tmp / "bd")
+    port = free_port()
+    cfg = serve.Config(token="tb", port=port, uno=serve.UnoRepo(None, None), llm=serve.ModelApi(None, None),
+                       quiet=True, llm_disabled=True, pool=str(pool.root), pool_roots=[])
+    httpd = serve.make_server(cfg)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    tcp = lambda: http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    api = lambda m, p, b=None: call(tcp, f"127.0.0.1:{port}", "tb", m, p, b)
+    ids = lambda d, col: [x["solve"] for x in d["columns"][col]["cards"]]
+    try:
+        st, d = api("GET", "/api/pool/board")
+        q = d.get("columns", {}).get("queue", {}).get("cards", [])
+        c("board: the columns' counts (Stage 0, Queue 4 with 1 running, Completed 5)", st == 200
+          and d["counts"] == {"stage": 0, "queue": 4, "running": 1, "completed": 5}, d.get("counts"))
+        c("…the running solve first, with its runner; Completed newest first, with outcomes", q and q[0]["running"] == "fixnode.777"
+          and not any(x["running"] for x in q[1:]) and all(x["outcome"] for x in d["columns"]["completed"]["cards"])
+          and [x["finished"] for x in d["columns"]["completed"]["cards"]] == sorted((x["finished"] for x in d["columns"]["completed"]["cards"]), reverse=True),
+          [(x["problem"], x["running"]) for x in q])
+        st, f = api("GET", "/api/pool/board?filter=m2")
+        c("filter: every column narrowed to m2", st == 200 and all(x["problem"] == "m2" for col in f["columns"].values() for x in col["cards"])
+          and sum(col["total"] for col in f["columns"].values()) == 3, {k: v["total"] for k, v in f["columns"].items()})
+        st, pg = api("GET", "/api/pool/board?columns=completed&limit=2&offset_completed=2")
+        c("paging: two cards from the third", st == 200 and ids(pg, "completed") == ids(d, "completed")[2:4] and pg["columns"]["completed"]["total"] == 5)
+        st1, _ = api("GET", "/api/pool/board?columns=bogus")
+        st2, _ = api("GET", "/api/pool/board?limit=x")
+        c("bad columns or limit: 400", st1 == 400 and st2 == 400)
+
+        waiting = ids(d, "queue")[1:]
+        st, r = api("POST", "/api/pool/board-move", {"solves": [waiting[-1]], "to": "queue", "position": "top", "via": "page"})
+        st2, d2 = api("GET", "/api/pool/board")
+        c("move the last waiting solve to the top: after the running one", st == 200 and r["moved"] == 1
+          and ids(d2, "queue")[:2] == [ids(d, "queue")[0], waiting[-1]], (r, ids(d2, "queue")))
+        c("…recorded as the page's", api("GET", "/api/pool/history")[1]["history"][-1]["via"] == "page")
+        st, r = api("POST", "/api/pool/board-move", {"solves": [waiting[0]], "to": "queue", "before": ["ffffffffffffffff"], "via": "page"})
+        c("every anchor gone: 409", st == 409, r)
+        st, r = api("POST", "/api/pool/board-move", {"solves": [ids(d, "queue")[0]], "to": "stage", "via": "page"})
+        c("a running solve is not moved (skipped, counted)", st == 200 and r["moved"] == 0 and len(r["skipped"]["running"]) == 1, r)
+        st, r = api("POST", "/api/pool/board-move", {"solves": ["not-an-id"], "to": "stage", "via": "page"})
+        c("a malformed id: 400", st == 400, r)
+        st, r = api("POST", "/api/pool/board-move", {"solves": [waiting[1]], "to": "stage", "via": "page"})
+        st2, d3 = api("GET", "/api/pool/board")
+        c("to Stage: out of the Queue", st == 200 and ids(d3, "stage") == [waiting[1]] and waiting[1] not in ids(d3, "queue")
+          and d3["counts"]["stage"] == 1, d3.get("counts"))
+        st, r = api("POST", "/api/pool/board-move", {"select": {"column": "stage"}, "to": "queue", "after": [waiting[-1]], "via": "page"})
+        st2, d4 = api("GET", "/api/pool/board")
+        c("from Stage (a selection: the whole column) to after a solve", st == 200 and r["moved"] == 1
+          and ids(d4, "queue")[2] == waiting[1] and not ids(d4, "stage"), ids(d4, "queue"))
+
+        done = ids(d, "completed")
+        st, r = api("POST", "/api/pool/board-rerun", {"solves": [done[0]], "via": "page", "client_key": "k1"})
+        st2, r2 = api("POST", "/api/pool/board-rerun", {"solves": [done[0]], "via": "page", "client_key": "k1"})
+        st3, d5 = api("GET", "/api/pool/board")
+        reqs = api("GET", "/api/pool/requests")[1]["requests"]
+        c("run again: one request listing that solve, at the top of the Queue (after the running one), Completed 4",
+          st == 200 and r["solves"] == 1 and ids(d5, "queue")[1] == done[0] and d5["counts"]["completed"] == 4
+          and reqs[-1]["kind"] == "rerun" and reqs[-1]["solves_listed"] == 1 and reqs[-1]["via"] == "page", (r, ids(d5, "queue")))
+        c("…a repeated client_key answers the same, writing nothing more", st2 == 200 and r2.get("repeated")
+          and sum(1 for x in api("GET", "/api/pool/requests")[1]["requests"] if x["kind"] == "rerun") == 1)
+        st, r = api("POST", "/api/pool/board-rerun", {"solves": [done[1]], "to": "stage", "via": "page"})
+        st2, d6 = api("GET", "/api/pool/board")
+        c("run again into Stage: held", st == 200 and ids(d6, "stage") == [done[1]], ids(d6, "stage"))
+        st, r = api("POST", "/api/pool/board-rerun", {"solves": [waiting[0]], "via": "page"})
+        c("run again on a solve still to run: refused (not done)", st == 200 and r["refused"]["not_done"] == [waiting[0]], r)
+        st, nx = api("GET", "/api/pool/list?limit=50")
+        c("what runs next leaves Stage out", st == 200 and done[1] not in [x["attempt"].split("@")[0] for x in nx["pending"]])
+        st, r = api("POST", "/api/pool/add", {"problem_set": "problems/sets/hs_model_all.json", "configs": "all", "tag": "t",
+                                              "to": "bogus", "via": "page"})
+        c("add: to must be stage or queue", st == 400, r)
+        if (REPO / "problems/HS_model/hs071.nl").is_file():
+            st, r = api("POST", "/api/pool/add", {"problems": {"set": "problems/sets/hs_model_all.json", "names": ["hs071"]},
+                                                  "configs": [{"preset": "ipopt"}], "tag": "staged", "to": "stage", "via": "page"})
+            st2, d7 = api("GET", "/api/pool/board?columns=stage")
+            c("add to Stage: the new solves held from the start", st == 200 and r["to"] == "stage" and r["staged"] == r["new_attempts"] == 1
+              and d7["columns"]["stage"]["total"] == 2, (r, d7.get("counts")))
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
 
 
 def signals(c: Checks, tmp: Path) -> None:

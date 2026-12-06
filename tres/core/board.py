@@ -182,8 +182,7 @@ def rerun(pool: Pool, work, xs: list[str], *, to: str = "queue", position: str |
     Stage. The place or hold is published before the requests are written."""
     if to not in ("queue", "stage"):
         raise PoolError("to is queue or stage")
-    work.load_requests()
-    work.read_results()
+    work.load_requests()                         # results: the caller's Work is up to date (the helper reads its own)
     pend = pending_solves(work)
     ok = [s for s in dict.fromkeys(xs) if s in work.solves and s not in pend]
     version, change = None, None
