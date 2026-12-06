@@ -1,0 +1,72 @@
+#!/bin/bash -l
+# What job chaining needs from PBS, recorded from inside a job (plans/frontend.md, Phase 0).
+#
+# Copy this file outside the checkout, replace <project>, then:
+#   qsub -v PROBE_OUT=<folder>,PROBE_ACCOUNT=<project> probe_pbs.pbs
+# It writes <folder>/probe.log and <folder>/kill.log. One debug node for about 2 minutes; the
+# jobs it submits are held or depend on it and are deleted before they can run. At the end it
+# deletes itself and records how long PBS waits between SIGTERM and SIGKILL (kill.log).
+#PBS -A <project>
+#PBS -q debug
+#PBS -l select=1:ncpus=128
+#PBS -l walltime=00:05:00
+#PBS -N tres-probe
+#PBS -j oe
+set -u
+out=${PROBE_OUT:?set PROBE_OUT with qsub -v PROBE_OUT=...}
+acct=${PROBE_ACCOUNT:?set PROBE_ACCOUNT with qsub -v PROBE_ACCOUNT=...}
+mkdir -p "$out"
+exec > "$out/probe.log" 2>&1
+say() { printf '\n== %s\n' "$*"; }
+
+say "job $PBS_JOBID on $(hostname) at $(date -u +%FT%TZ)"
+say "commands found inside a job"
+for c in qsub qstat qdel qrerun qalter; do printf '%s: ' "$c"; command -v "$c" || echo "not found"; done
+
+say "qstat -f of this job"
+qstat -f "$PBS_JOBID"
+
+say "a successor: qsub -W depend=afterany:$PBS_JOBID"
+succ=$(qsub -A "$acct" -q debug -l select=1:ncpus=128 -l walltime=00:01:00 -N tres-probe-succ \
+       -W depend=afterany:"$PBS_JOBID" -- /bin/true 2>&1); rc=$?
+echo "qsub exit $rc: $succ"
+if [ $rc -eq 0 ]; then
+  say "qstat -f of the successor (expect held on the dependency)"
+  qstat -f "$succ"
+  say "qdel of the successor"
+  qdel "$succ"; echo "qdel exit $?"
+  sleep 3
+  say "qstat -f of the deleted successor"
+  qstat -f "$succ"; echo "qstat exit $?"
+  say "qstat -x -f of the deleted successor (job history)"
+  qstat -x -f "$succ"; echo "qstat -x exit $?"
+  say "a job depending on the deleted (finished) successor"
+  r=$(qsub -A "$acct" -q debug -l select=1:ncpus=128 -l walltime=00:01:00 -N tres-probe-dep \
+      -W depend=afterany:"$succ" -- /bin/true 2>&1); rc2=$?
+  echo "qsub exit $rc2: $r"
+  [ $rc2 -eq 0 ] && { qdel "$r"; echo "deleted $r"; }
+fi
+
+say "-A on the command line against a different #PBS -A in the script"
+cat > "$out/placeholder.pbs" <<'PBS'
+#!/bin/bash
+#PBS -A not-a-real-account
+#PBS -q debug
+#PBS -l select=1:ncpus=128
+#PBS -l walltime=00:01:00
+true
+PBS
+held=$(qsub -h -A "$acct" -N tres-probe-acct "$out/placeholder.pbs" 2>&1); rc3=$?
+echo "qsub -h -A <account> exit $rc3: $held"
+if [ $rc3 -eq 0 ]; then
+  qstat -f "$held" | grep -E "Account_Name|job_state"
+  qdel "$held"; echo "deleted $held"
+fi
+
+say "the delay between SIGTERM and SIGKILL after qdel (this job deletes itself; see kill.log)"
+k="$out/kill.log"
+echo "qdel at $(date +%s.%N)" > "$k"
+trap 'echo "TERM at $(date +%s.%N)" >> "$k"' TERM
+qdel "$PBS_JOBID"
+for i in $(seq 1 600); do echo "alive $(date +%s.%N)" >> "$k"; sleep 0.2; done
+echo "never killed?" >> "$k"
