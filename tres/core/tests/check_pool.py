@@ -432,7 +432,80 @@ def run(ctx) -> Checks:
         c("tidying is recorded as an event", any(e["event"] == "runners-cleared" for e in read_events(pool5)))
 
         shared_pools(c, tmp)
+        stage_checks(c, tmp, binp)
     return c
+
+
+OLD_TOP = {"format", "version", "based_on", "by", "pause", "stop", "pause_since", "first", "tiers", "park"}
+OLD_SELECTOR = {"name", "solves", "tags", "problems", "configs", "settings"}    # what older TRES accepts
+
+
+def stage_checks(c: Checks, tmp: Path, binp: Path) -> None:
+    """Stage (plans/queue_board.md): held solves in one park entry older TRES reads as matching
+    nothing; released ones override park rules; ops keep it; a fast solves set; pruning."""
+    from tres.core.priority import (EMPTY, Matcher, op_clear, op_unpark, stage_ref, validate, validate_selector,
+                                    with_stage)
+    pool = Pool.init(tmp / "pst", uno_bin=binp, seed=21)
+    pool.add_request(make_problems(tmp / "probs-st", ["s1", "s2", "s3"]), CFGS, tags=["st"])
+    w = pool.work()
+    sids = sorted(w.solves)
+    prio = Priority(pool)
+    held = sids[:2]
+    rel = prio.store_stage(held)
+    v = prio.apply(lambda v: with_stage(v, rel), via="check", change="stage two")
+    c("a version with Stage keeps to the keys older TRES accepts (its runners ignore Stage, obey the rest)",
+      set(v) <= OLD_TOP and all(set(x) <= OLD_SELECTOR for x in v["park"]) and not validate(v, pool), v["park"])
+    rk = Ranking(w, prio.current(), pool.seed, [])
+    c("held solves are parked (\"held\"), the others not", all(rk.parked(x) for x in held)
+      and not any(rk.parked(x) for x in sids[2:]) and rk.parked_by(held[0]) == "held")
+    prio.apply(op_park({"tags": ["st"], "name": "all st"}), via="check", change="park all")
+    rel2 = prio.store_stage(held, released=[sids[2]])
+    prio.apply(lambda v: with_stage(v, rel2), via="check", change="release one")
+    rk = Ranking(w, prio.current(), pool.seed, [])
+    c("released overrides a park rule; held stays held; the rest are parked by the rule", not rk.parked(sids[2])
+      and rk.parked(held[0]) and rk.parked(sids[3]) and rk.parked_by(sids[3]) == "rule: all st", rk.parked_by(sids[3]))
+    rk = Ranking(w, prio.current(), pool.seed, [held[0]])
+    c("a held solve in the first list is still parked", rk.parked(held[0]) and rk.tier(held[0]) == 0)
+    c("the same sets, the same file, read back the same", prio.store_stage(held, released=[sids[2]]) == rel2
+      and prio.read_stage(rel2) == (frozenset(held), frozenset([sids[2]])))
+    kept = []
+    for op in (op_first({"tags": ["st"]}), op_unpark({"tags": ["st"], "name": "all st"}), op_unpark(None), op_clear):
+        kept.append(stage_ref(prio.apply(op, via="check", change="op")) == rel2)
+    cur = prio.current()
+    c("first, unpark, unpark --all and clear keep Stage (clear: nothing else)", all(kept) and not cur["tiers"]
+      and cur["park"] == [{"name": "stage", "solves": rel2}] and cur["first"] is None, (kept, cur["park"]))
+    c("a stage list anywhere else is refused (selectors, tiers, a second entry)",
+      validate_selector({"solves": rel2}) and validate({**EMPTY, "tiers": [{"solves": rel2}]})
+      and validate({**EMPTY, "park": [{"name": "stage", "solves": rel2}] * 2}, pool))
+    n = prio.latest_number()
+    bad = "stage/" + "f" * 40 + ".csv"
+    vfile = pool.path("priority.d", f"{n + 1:06d}.json")
+    vfile.write_text(json.dumps({**cur, "version": n + 1, "park": [{"name": "stage", "solves": bad}]}))
+    errs: list = []
+    got = Priority(pool).current(errs)
+    c("a missing stage list makes that version invalid; the one before stays", got["version"] == n
+      and any("is missing" in e for e in errs), errs)
+    vfile.unlink()
+    ids = [f"{i:016x}" for i in range(50000)]
+    stub = type("W", (), {"solves": {i: {"tags": set()} for i in ids}})()
+    m, sel = Matcher(stub), {"solves": ids[::2]}
+    t0 = time.time()
+    hits = sum(m.matches(sel, i) for i in ids)
+    dt = time.time() - t0
+    c("a 25,000-id solves list over 50,000 solves matches fast (a set, not a scan)", hits == 25000 and dt < 0.5, dt)
+    old = prio.store_stage([sids[5]])
+    young = prio.store_stage([sids[6]])
+    prio.apply(lambda v: with_stage(v, old), via="check", change="old stage")
+    vold = prio.latest_number()
+    prio.apply(lambda v: with_stage(v, rel2), via="check", change="back")
+    t = time.time() - 7200
+    for r in (old, rel2):
+        os.utime(pool.path("priority.d", r), (t, t))
+    out = prio.prune_files(keep_versions=1, min_age_s=3600)
+    hist = {h["version"]: h for h in Priority(pool).history()}
+    c("prune: an old file no recent version names goes; the current one and young ones stay; history says pruned",
+      out == [old] and pool.path("priority.d", rel2).is_file() and pool.path("priority.d", young).is_file()
+      and hist[vold].get("pruned") and not hist[vold]["valid"], (out, hist.get(vold)))
 
 
 def modes(root: Path) -> tuple[list, list]:

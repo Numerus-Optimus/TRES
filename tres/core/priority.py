@@ -23,7 +23,15 @@ Selectors (AND between keys, OR inside a list):
 Ranking key of a pending attempt: (0, position) if its solve is in `first`; else (1 + i, base)
 for the first tier i it matches; else (1 + len(tiers), base). The base rank goes problem by
 problem (hash of the seed and the problem), then by solve (hash of the seed and the solve id),
-so adding work never reorders what was already there (decision Q1). Stdlib only.
+so adding work never reorders what was already there (decision Q1).
+
+Stage (the Queue board's held-back solves, plans/queue_board.md) is one entry of `park`:
+{"name": "stage", "solves": "stage/<sha1>.csv"}, a content-addressed file of `solve,state` rows,
+state `held` (not run until released) or `released` (run although a park rule matches it). Kept
+in `park` so a version stays valid to older TRES, whose Matcher reads it as a list of one id that
+matches nothing: older runners ignore Stage but keep obeying the rest. A parked solve:
+held, or (not released and a park rule matches). `clear` and `unpark --all` keep Stage. Stdlib
+only.
 """
 from __future__ import annotations
 
@@ -34,6 +42,8 @@ import hashlib
 import io
 import json
 import os
+import re
+import time
 from pathlib import Path
 
 from .pool import Pool, PoolError, create_exclusive, iso, stable_rank, write_atomic
@@ -47,6 +57,31 @@ SELECTOR_KEYS = {"name", "solves", "tags", "problems", "configs", "settings"}
 PROBLEM_KEYS = {"names", "set", "min_vars", "max_vars", "min_cons", "max_cons"}
 CONFIG_KEYS = {"ids", "labels", "preset", "where"}
 SETTING_KEYS = {"uno", "time_limit", "threads", "repeat"}
+STAGE_NAME = "stage"
+STAGE_RE = re.compile(r"stage/[0-9a-f]{40}\.csv")
+FEATURES = ("stage", "rerun-solves")       # what this TRES's runners understand (their status says so)
+
+
+def is_stage_entry(sel) -> bool:
+    """The park entry that holds Stage: exactly {"name": "stage", "solves": "stage/<sha1>.csv"}."""
+    return (isinstance(sel, dict) and set(sel) == {"name", "solves"} and sel.get("name") == STAGE_NAME
+            and isinstance(sel.get("solves"), str))
+
+
+def stage_ref(version: dict) -> str | None:
+    for p in version.get("park", []) or []:
+        if is_stage_entry(p):
+            return p["solves"]
+    return None
+
+
+def with_stage(version: dict, rel: str | None) -> dict:
+    """The version with its Stage entry set to `rel` (none if None), always last in `park`."""
+    park = [p for p in version.get("park", []) or [] if not is_stage_entry(p)]
+    if rel:
+        park.append({"name": STAGE_NAME, "solves": rel})
+    version["park"] = park
+    return version
 
 
 def _as_list(v):
@@ -63,8 +98,18 @@ def validate(version: dict, pool: Pool | None = None) -> list[str]:
         if not isinstance(version.get(field, []), list):
             errs.append(f"{field} must be a list")
             continue
+        stages = 0
         for i, sel in enumerate(version.get(field, [])):
+            if field == "park" and is_stage_entry(sel):
+                stages += 1
+                if not STAGE_RE.fullmatch(sel["solves"]):
+                    errs.append(f"park[{i}]: the stage list must be 'stage/<sha1>.csv'")
+                elif pool is not None and not pool.path("priority.d", sel["solves"]).is_file():
+                    errs.append(f"stage list {sel['solves']} is missing")
+                continue
             errs += [f"{field}[{i}]: {e}" for e in validate_selector(sel)]
+        if stages > 1:
+            errs.append("more than one stage entry in park")
     first = version.get("first")
     if first is not None:
         if not (isinstance(first, str) and first.startswith("first/") and first.endswith(".csv")):
@@ -84,6 +129,8 @@ def validate_selector(sel: dict) -> list[str]:
     extra = set(sel) - SELECTOR_KEYS
     if extra:
         errs.append(f"unknown selector keys {sorted(extra)}")
+    if any(isinstance(x, str) and x.startswith("stage/") for x in _as_list(sel.get("solves", []))):
+        errs.append("solves: a stage list belongs only in the order's own stage entry")
     for key, allowed in (("problems", PROBLEM_KEYS), ("configs", CONFIG_KEYS),
                          ("settings", SETTING_KEYS)):
         sub = sel.get(key)
@@ -206,9 +253,11 @@ class Priority:
                 try:
                     v = json.loads(f.read_text())
                     by = v.get("by") or {}
+                    errs = validate(v, self.pool)
                     h = {"version": n, "user": by.get("user"), "via": by.get("via"),
-                         "time": by.get("time"), "change": by.get("change"),
-                         "valid": not validate(v, self.pool)}
+                         "time": by.get("time"), "change": by.get("change"), "valid": not errs}
+                    if errs and all(e.endswith(" is missing") for e in errs):
+                        h["pruned"] = True           # its first/stage file was pruned (prune_files)
                     self._history[n] = h             # a version file never changes once written
                 except (OSError, ValueError):
                     h = {"version": n, "valid": False, "change": "unreadable"}
@@ -216,14 +265,59 @@ class Priority:
         return out
 
     # ---- first lists ----
-    def store_first(self, solve_ids: list[str]) -> str:
-        text = "solve\n" + "".join(f"{s}\n" for s in solve_ids)
-        sha = hashlib.sha1(text.encode()).hexdigest()
-        rel = f"first/{sha}.csv"
+    def _store(self, sub: str, text: str) -> str:
+        """A content-addressed list file (first/ or stage/); an existing one is touched, so
+        prune_files never deletes a file a new version is about to name again."""
+        rel = f"{sub}/{hashlib.sha1(text.encode()).hexdigest()}.csv"
         path = self.dir / rel
-        if not path.exists():
+        if path.exists():
+            try:
+                os.utime(path)
+            except OSError:
+                pass
+        else:
             write_atomic(path, text)
         return rel
+
+    def store_first(self, solve_ids: list[str]) -> str:
+        return self._store("first", "solve\n" + "".join(f"{s}\n" for s in solve_ids))
+
+    def store_stage(self, held, released=()) -> str | None:
+        """Stage's file (held and released solves); None when both are empty."""
+        rows = sorted([("held", s) for s in set(held)] + [("released", s) for s in set(released) - set(held)])
+        if not rows:
+            return None
+        return self._store("stage", "solve,state\n" + "".join(f"{s},{st}\n" for st, s in rows))
+
+    def read_stage(self, rel: str | None) -> tuple[frozenset, frozenset]:
+        return read_stage_file(self.pool, rel)
+
+    def prune_files(self, keep_versions: int = 20, min_age_s: float = 3600.0) -> list[str]:
+        """Delete first/ and stage/ files that none of the newest `keep_versions` versions (nor the
+        current valid one) names and that are older than `min_age_s`. Versions older than that
+        can then no longer be restored (their history says pruned). Never called by runners."""
+        refs = set()
+        versions = [f for _, f in self.version_files()[-keep_versions:]]
+        for f in versions:
+            try:
+                v = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            refs |= {r for r in (v.get("first"), stage_ref(v)) if r}
+        cur = self.current()
+        refs |= {r for r in (cur.get("first"), stage_ref(cur)) if r}
+        now, out = time.time(), []
+        for sub in ("first", "stage"):
+            for f in sorted((self.dir / sub).glob("*.csv")):
+                rel = f"{sub}/{f.name}"
+                try:
+                    if rel in refs or now - f.stat().st_mtime < min_age_s:
+                        continue
+                    f.unlink()
+                    out.append(rel)
+                except OSError:
+                    continue
+        return out
 
     def read_first(self, rel: str | None) -> list[str]:
         if not rel:
@@ -234,6 +328,31 @@ class Priority:
             return []
         rows = list(csv.reader(io.StringIO(text)))
         return [r[0] for r in rows[1:] if r]
+
+
+_STAGE_CACHE: dict = {}                    # (pool root, rel) -> (held, released); the files never change
+
+
+def read_stage_file(pool, rel: str | None) -> tuple[frozenset, frozenset]:
+    """Stage's held and released solves (empty sets when there is no stage list or no file)."""
+    if not rel or pool is None:
+        return frozenset(), frozenset()
+    key = (str(pool.root), rel)
+    hit = _STAGE_CACHE.get(key)
+    if hit is None:
+        held, released = set(), set()
+        try:
+            lines = pool.path("priority.d", rel).read_text().splitlines()
+        except OSError:
+            return frozenset(), frozenset()
+        for line in lines[1:]:
+            sid, _, state = line.partition(",")
+            (released if state.strip() == "released" else held).add(sid.strip())
+        hit = (frozenset(held), frozenset(released))
+        while len(_STAGE_CACHE) >= 4:
+            _STAGE_CACHE.pop(next(iter(_STAGE_CACHE)))
+        _STAGE_CACHE[key] = hit
+    return hit
 
 
 # --------------------------------------------------------------------------- #
@@ -259,8 +378,9 @@ def op_park(sel: dict):
 
 
 def op_unpark(sel: dict | None):
+    """Lift one park rule, or every rule (None); Stage stays (it is not a rule)."""
     def op(v):
-        v["park"] = [] if sel is None else [p for p in v.get("park", []) if p != sel]
+        v["park"] = [p for p in v.get("park", []) if (is_stage_entry(p) if sel is None else p != sel)]
         return v
     return op
 
@@ -284,7 +404,9 @@ def op_stop(v):
 
 
 def op_clear(v):
-    v["tiers"], v["park"], v["first"] = [], [], None
+    """Back to the base order: no tiers, park rules or first list. Stage stays."""
+    v["tiers"], v["first"] = [], None
+    v["park"] = [p for p in v.get("park", []) if is_stage_entry(p)]
     return v
 
 
@@ -314,6 +436,7 @@ class Matcher:
         self._sizes: dict = {}
         self._sets: dict = {}
         self._eff: dict = {}
+        self._solvesets: dict = {}
 
     def size(self, sha):
         if sha not in self._sizes:
@@ -337,9 +460,17 @@ class Matcher:
                               effective_ingredients(self.work.configs[cid]["options"]).items()}
         return self._eff[cid]
 
+    def solve_set(self, sel: dict) -> frozenset:
+        """A selector's `solves` as a set, once per selector (a long list scanned per solve was
+        quadratic)."""
+        hit = self._solvesets.get(id(sel))
+        if hit is None or hit[0] is not sel:
+            hit = self._solvesets[id(sel)] = (sel, frozenset(_as_list(sel["solves"])))
+        return hit[1]
+
     def matches(self, sel: dict, sid: str) -> bool:
         s = self.work.solves[sid]
-        if "solves" in sel and sid not in _as_list(sel["solves"]):
+        if "solves" in sel and sid not in self.solve_set(sel):
             return False
         if "tags" in sel and not (s["tags"] & set(_as_list(sel["tags"]))):
             return False
@@ -386,12 +517,15 @@ class Matcher:
 class Ranking:
     """The dispatch order of a pool's pending attempts under one version of the order."""
 
-    def __init__(self, work, version: dict, seed: int, first_ids: list[str]):
+    def __init__(self, work, version: dict, seed: int, first_ids: list[str], stage=None):
         self.work, self.version, self.seed = work, version, seed
         self.matcher = Matcher(work)
         self.first_pos = {sid: i for i, sid in enumerate(first_ids)}
         self.tiers = version.get("tiers", [])
-        self.park = version.get("park", [])
+        self.park = [p for p in version.get("park", []) if not is_stage_entry(p)]
+        if stage is None:                    # Stage's file, read here so every caller sees it
+            stage = read_stage_file(getattr(work, "pool", None), stage_ref(version))
+        self.held, self.released = stage
         self._cache: dict = {}
         self._parked: dict = {}
 
@@ -401,10 +535,23 @@ class Ranking:
                 stable_rank(self.seed, "solve", sid), s["repeat"])
 
     def parked(self, sid: str) -> bool:
+        """Held in Stage, or (not released from Stage and) matched by a park rule."""
         p = self._parked.get(sid)
         if p is None:
-            p = self._parked[sid] = any(self.matcher.matches(x, sid) for x in self.park)
+            p = self._parked[sid] = sid in self.held or (
+                sid not in self.released and any(self.matcher.matches(x, sid) for x in self.park))
         return p
+
+    def parked_by(self, sid: str) -> str | None:
+        """Why a solve is held back: "held" (Stage), "rule: <name or selector>", or None."""
+        if sid in self.held:
+            return "held"
+        if sid in self.released:
+            return None
+        for x in self.park:
+            if self.matcher.matches(x, sid):
+                return "rule: " + (x.get("name") or json.dumps(x, sort_keys=True))
+        return None
 
     def tier(self, sid: str) -> int | None:
         if sid in self.first_pos:
