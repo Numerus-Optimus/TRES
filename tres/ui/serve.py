@@ -350,6 +350,7 @@ class Handler(BaseHTTPRequestHandler):
         self._dispatch()
 
     def _dispatch(self) -> None:
+        self.server.last_request = time.monotonic()            # for --idle-exit
         if self.headers.get("Host", "") not in self.cfg.hosts:
             return self._json(403, {"error": "this helper answers only to 127.0.0.1 / localhost"})
         u = urllib.parse.urlsplit(self.path)
@@ -604,7 +605,8 @@ def _running_pid() -> int | None:
     return pid if _alive(pid) and _is_helper(pid) else None
 
 
-def _health(sock: Path, token: str, public_port: int) -> bool:
+def _health(sock: Path, token: str, public_port: int) -> dict | None:
+    """The helper's /api/health over its socket, or None if it does not answer."""
     class Conn(http.client.HTTPConnection):
         def connect(self):
             self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -614,9 +616,11 @@ def _health(sock: Path, token: str, public_port: int) -> bool:
         c = Conn("localhost", timeout=5)
         c.request("GET", "/api/health", headers={"Host": f"127.0.0.1:{public_port}",
                                                  "X-TRES-Token": token})
-        return c.getresponse().status == 200
-    except OSError:
-        return False
+        r = c.getresponse()
+        body = r.read()
+        return json.loads(body) if r.status == 200 else None
+    except (OSError, ValueError):
+        return None
 
 
 def stop_background(wait: float = 10.0) -> bool:
@@ -632,19 +636,34 @@ def stop_background(wait: float = 10.0) -> bool:
     return True
 
 
-def ensure_background(argv: list, sock: Path, public_port: int) -> int:
-    """Start the helper in the background unless it is already running; print the link."""
+def _ensured(state: str, pid: int, sock: Path, token: str, public_port: int, health: dict,
+             as_json: bool) -> None:
+    if as_json:      # for a hub on another machine: where to forward to, and the token
+        print(json.dumps({"state": state, "pid": pid, "socket": str(sock), "token": token,
+                          "public_port": public_port, "node_tag": node_tag(),
+                          "commit": ((health or {}).get("tres") or {}).get("commit")}))
+        return
+    print(f"Mission Control {'is running' if state == 'running' else 'started'} (pid {pid}): "
+          f"http://127.0.0.1:{public_port}/?token={token}")
+    if state != "running":
+        print(f"  log: {state_files()['log']}")
+
+
+def ensure_background(argv: list, sock: Path, public_port: int, as_json: bool = False) -> int:
+    """Start the helper in the background unless it is already running; print the link (or,
+    with as_json, one JSON line: state, pid, socket, token, public_port, node_tag, commit)."""
     f = state_files()
     pid = _running_pid()
     token = f["token"].read_text().strip() if f["token"].is_file() else ""
-    if pid and token and _health(sock, token, public_port):
-        print(f"Mission Control is running (pid {pid}): http://127.0.0.1:{public_port}/?token={token}")
+    health = _health(sock, token, public_port) if pid and token else None
+    if health:
+        _ensured("running", pid, sock, token, public_port, health, as_json)
         return 0
     if pid:
         stop_background()
     f["dir"].mkdir(parents=True, exist_ok=True)
     os.chmod(f["dir"], 0o700)
-    child = [a for a in argv if a not in ("--ensure", "--restart")] + ["--background-child"]
+    child = [a for a in argv if a not in ("--ensure", "--restart", "--json")] + ["--background-child"]
     fd = os.open(f["log"], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     os.fchmod(fd, 0o600)                  # it holds the link with its token
     with os.fdopen(fd, "a") as log:
@@ -653,15 +672,37 @@ def ensure_background(argv: list, sock: Path, public_port: int) -> int:
     t0 = time.time()
     while time.time() - t0 < 20:
         token = f["token"].read_text().strip() if f["token"].is_file() else ""
-        if token and _health(sock, token, public_port):
-            print(f"Mission Control started (pid {proc.pid}): http://127.0.0.1:{public_port}/?token={token}")
-            print(f"  log: {f['log']}")
+        health = _health(sock, token, public_port) if token else None
+        if health:
+            _ensured("started", proc.pid, sock, token, public_port, health, as_json)
             return 0
         if proc.poll() is not None:
             break
         time.sleep(0.2)
     print(f"error: Mission Control did not start; see {f['log']}", file=sys.stderr)
     return 1
+
+
+def show_status() -> int:
+    """The background helpers' state files in ~/.tres (shared by every login node of a cluster):
+    which node each belongs to, and whether this node's is running."""
+    d = Path.home() / ".tres"
+    tags = sorted({p.name[3:].rsplit(".", 1)[0] for p in d.glob("mc.*.*")}) if d.is_dir() else []
+    if not tags:
+        print("no Mission Control state files in ~/.tres")
+        return 0
+    here = node_tag()
+    for tag in tags:
+        pidf, tokf, logf = (d / f"mc.{tag}.{x}" for x in ("pid", "token", "log"))
+        pid = pidf.read_text().strip() if pidf.is_file() else ""
+        if tag == here:
+            state = f"running (pid {_running_pid()})" if _running_pid() else "not running"
+        else:
+            state = f"on another node or an earlier boot (pid {pid or '-'}; check from that node)"
+        seen = time.strftime("%Y-%m-%d %H:%M", time.localtime(logf.stat().st_mtime)) if logf.is_file() else "-"
+        print(f"{tag}{' (this node)' if tag == here else ''}: {state}; token {'kept' if tokf.is_file() else 'none'}; "
+              f"log last written {seen}")
+    return 0
 
 
 def main(argv=None) -> int:
@@ -686,12 +727,21 @@ def main(argv=None) -> int:
                     help="with --socket: start in the background unless already running")
     ap.add_argument("--restart", action="store_true", help="stop the background helper, then --ensure")
     ap.add_argument("--stop", action="store_true", help="stop the background helper")
+    ap.add_argument("--status", action="store_true",
+                    help="list the background helpers' state files (one per login node and boot)")
+    ap.add_argument("--json", action="store_true",
+                    help="with --ensure: print one JSON line (socket, token, node, commit) for a hub")
+    ap.add_argument("--idle-exit", type=float, metavar="SECONDS",
+                    help="exit after this long without a request (default: 24 h in the background, "
+                         "never in the foreground; 0 = never)")
     ap.add_argument("--background-child", action="store_true", help=argparse.SUPPRESS)
     raw = list(sys.argv[1:] if argv is None else argv)
     args = ap.parse_args(argv)
     if args.stop:
         print("stopped" if stop_background() else "not running")
         return 0
+    if args.status:
+        return show_status()
     if args.ensure or args.restart:
         if not args.socket:
             print("error: --ensure and --restart need --socket", file=sys.stderr)
@@ -700,7 +750,7 @@ def main(argv=None) -> int:
             stop_background()
         if "--socket" in raw and (raw.index("--socket") + 1 >= len(raw) or raw[raw.index("--socket") + 1].startswith("--")):
             raw.insert(raw.index("--socket") + 1, args.socket)
-        return ensure_background(raw, Path(args.socket), args.public_port)
+        return ensure_background(raw, Path(args.socket), args.public_port, as_json=args.json)
 
     cat = load_catalog()
     uno = UnoRepo(args.uno or settings.uno_src(), args.commit or uno_commit(cat))
@@ -747,6 +797,17 @@ def main(argv=None) -> int:
     print("Ctrl-C to stop.", flush=True)
     if args.open:
         webbrowser.open(url)
+    idle = args.idle_exit if args.idle_exit is not None else (86400.0 if args.background_child else 0.0)
+    httpd.last_request = time.monotonic()
+    if idle > 0:
+        def _idle_watch():
+            while True:
+                time.sleep(min(60.0, max(0.2, idle / 10)))
+                if time.monotonic() - httpd.last_request > idle:
+                    print(f"no request for {idle:g} s: exiting (--idle-exit)", flush=True)
+                    httpd.shutdown()
+                    return
+        threading.Thread(target=_idle_watch, daemon=True).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -756,7 +817,13 @@ def main(argv=None) -> int:
         if args.socket:
             Path(args.socket).unlink(missing_ok=True)
         if args.background_child:
-            state_files()["pid"].unlink(missing_ok=True)
+            f = state_files()
+            f["pid"].unlink(missing_ok=True)
+            try:                                   # the link dies with this helper (not a newer one's)
+                if f["token"].read_text().strip() == cfg.token:
+                    f["token"].unlink()
+            except OSError:
+                pass
     return 0
 
 

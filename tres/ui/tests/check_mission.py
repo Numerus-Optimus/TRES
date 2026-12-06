@@ -221,6 +221,25 @@ def run(ctx) -> Checks:
         other.kill()
         other.wait()
 
+        # --ensure --json (what a hub reads), --status, and --idle-exit
+        r6 = run_("--ensure", "--json", "--idle-exit", "2")
+        try:
+            info = json.loads(r6.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            info = {}
+        c("--ensure --json: one JSON line with the socket, the token, the node and the commit",
+          r6.returncode == 0 and info.get("socket") == str(sock2) and len(info.get("token", "")) > 20
+          and info.get("node_tag") == node_tag() and info.get("state") == "started" and "commit" in info,
+          r6.stdout + r6.stderr)
+        r7 = subprocess.run([sys.executable, "-m", "tres.ui.serve", "--status"], cwd=REPO, env=env,
+                            capture_output=True, text=True, timeout=60)
+        c("--status: this node's helper is running", r7.returncode == 0
+          and f"{node_tag()} (this node): running" in r7.stdout, r7.stdout)
+        gone = wait_for(lambda: not home.joinpath(".tres", f"mc.{node_tag()}.pid").exists(), 15)
+        c("--idle-exit: a helper nobody asks anything exits by itself, and its token goes with it",
+          gone and not home.joinpath(".tres", f"mc.{node_tag()}.token").exists() and not sock2.exists(),
+          sorted(f.name for f in home.joinpath(".tres").iterdir()))
+
         independence(c, tmp)
     return c
 
