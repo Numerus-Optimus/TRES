@@ -258,6 +258,15 @@ def api_checks(c: Checks, tmp: Path) -> None:
         st, d3 = api("POST", "/api/pool/jobs-stop", {"job": d["submitted"][0]["job"], "how": "now", "via": "page"})
         ok = wait_for(lambda: not api("GET", "/api/pool/jobs")[1]["live"], 20, 0.3)
         c("stop now: deleted, and its slot closes", st == 200 and ok, d3)
+        api("POST", "/api/pool/jobs-limits", {"changes": {"max_jobs": 2}, "via": "page"})
+        st, d4 = api("POST", "/api/pool/jobs-submit", {"count": 3, "via": "agent"})
+        c("three asked, two allowed at once: two submitted, the third refused (the two stand), with the node hours",
+          st == 200 and len(d4["submitted"]) == 2 and len(d4["refused"]) == 1 and "at most 2" in d4["refused"][0]
+          and d4["usage"]["live_node_hours"] > 0 and d4["node_hour_cap"] is not None and d4["walltime"], d4)
+        for x in d4.get("submitted", []):
+            api("POST", "/api/pool/jobs-stop", {"job": x["job"], "how": "now", "via": "page"})
+        ok = wait_for(lambda: not api("GET", "/api/pool/jobs")[1]["live"], 20, 0.3)
+        c("…and both stopped", ok)
         st, d = api("POST", "/api/pool/runner-start", {"cores": 1})
         c("no runner on a PBS machine (its login node): 409", st == 409 and "PBS jobs" in d["error"], d)
     finally:

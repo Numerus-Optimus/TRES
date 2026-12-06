@@ -288,7 +288,8 @@ const tres = (() => {
       async ({ pool, count = 1 } = {}, { via = "page" } = {}) => {
         const r = parseRef(pool);
         const d = await api(poolPath(r, "jobs-submit"), { method: "POST", body: { count, via } });
-        log("job", { value: "submitted", jobs: d.submitted.map(x => x.job), hours: d.submitted.reduce((t, x) => t + x.node_hours, 0), pool: refText(r) }, via);
+        log("job", { value: "submitted", jobs: d.submitted.map(x => x.job), hours: d.submitted.reduce((t, x) => t + x.node_hours, 0), pool: refText(r),
+          used: d.usage && d.usage.node_hours, cap: d.node_hour_cap }, via);
         emit("changed", r);
         return d;
       }),
@@ -356,7 +357,8 @@ registerEventDescriber("order", e => `changed the order of ${e.pool}: ${e.change
 registerEventDescriber("add", e => `added work to ${e.pool}: tag ${e.value}, ${e.solves} solves (${e.new_attempts} new)`);
 registerEventDescriber("push", e => `pushed ${e.value} to ${e.machine}`);
 registerEventDescriber("runner", e => `${e.value} the runner ${e.runner} (${e.pool})`);
-registerEventDescriber("job", e => `${e.value} PBS job(s) ${(e.jobs || []).join(", ")} for ${e.pool}${e.hours ? ` (up to ${e.hours.toFixed(2)} node hours)` : ""}`);
+registerEventDescriber("job", e => `${e.value} PBS job(s) ${(e.jobs || []).join(", ")} for ${e.pool}${e.hours ? ` (up to ${e.hours.toFixed(2)} node hours`
+  + (e.used != null && e.cap != null ? `; the pool now at ${Number(e.used).toFixed(2)} of its ${e.cap} node-hour cap, live jobs counted in full)` : ")") : ""}`);
 registerEventDescriber("limits", e => `changed the job limits of ${e.pool}: ${e.value} (version ${e.version})`);
 registerEventDescriber("create", e => `created the pool ${e.value} (${e.pool})${e.shared ? ", shared with its group" : ""}`);
 registerEventDescriber("selection", e => `${e.value} the Build selection ${e.name}`);

@@ -51,7 +51,7 @@ GROUPS = [("privacy", "py"), ("probe", "py"), ("skills", "py"), ("serve", "py"),
           ("commands", "page"), ("select", "page"), ("hide", "page"), ("setup", "setup"),
           ("chat_fake", "page"), ("chat_live", "live"), ("mission", "py"), ("mission_control", "mission"), ("queue", "mission"), ("build", "mission"), ("jobs_panel", "mission"), ("agent_pools", "mission"), ("agent_build", "mission"),
           ("agent_jobs", "mission"), ("hub_page", "mission"), ("results", "mission"),
-          ("agent_results", "mission"),
+          ("agent_results", "mission"), ("agent_turns", "mission"),
           ("finish", "page")]
 CHECK_MODULES = {"probe": "agents.core.tests.check_probe", "skills": "agents.core.tests.check_skills",
                  "serve": "tres.ui.tests.check_serve", "pool": "tres.core.tests.check_pool",

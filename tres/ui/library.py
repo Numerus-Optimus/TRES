@@ -13,6 +13,7 @@ UNO configurations, read from this checkout. Stdlib only.
 from __future__ import annotations
 
 import csv
+import os
 import itertools
 import json
 import re
@@ -141,10 +142,10 @@ def problem_files(paths: list) -> list[Path]:
     """Problem paths a client chose (repo-relative, under problems/, .nl): checked, not required to exist."""
     if not isinstance(paths, list) or not paths:
         raise LibraryError("choose at least one problem")
-    root = (REPO_ROOT / "problems").resolve()
+    root = REPO_ROOT / "problems"
     out = []
-    for x in paths:
-        p = (REPO_ROOT / str(x)).resolve()
+    for x in paths:                       # by name, not resolved: problems/ may hold links
+        p = Path(os.path.normpath(REPO_ROOT / str(x)))
         if root not in p.parents or p.suffix != ".nl":
             raise LibraryError(f"a problem must be an .nl file under problems/: {x}")
         out.append(p)

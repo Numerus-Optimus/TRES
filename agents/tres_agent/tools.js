@@ -59,7 +59,7 @@ const tresAgentDef = (() => {
 
   /** A tool over a window.tres command. kind: "read" answers at once; "pool" changes something. */
   const tool = (name, command, kind, description, parameters, run, skill) =>
-    ({ name, command, kind, description, parameters, run, skill });
+    ({ name, command, kind, description, parameters, run, skill, changes: kind === "pool" });
 
   function compactOverview(o, r) {
     const s = o.status || {}, p = s.priority || {};
@@ -249,6 +249,15 @@ const tresAgentDef = (() => {
       async a => tres.build.pushMissing({ machine: a.machine, paths: a.paths }, AGENT), "build"),
   ];
 
+  // node hours: a line in the chat (and the page's events, from window.tres) whenever the agent spends them
+  const submitTool = poolTools.find(t => t.name === "job_submit");
+  submitTool.notice = d => {
+    const h = d.submitted.reduce((t, x) => t + x.node_hours, 0);
+    return `Node hours: submitted ${d.submitted.map(x => x.job).join(", ")}, up to ${h.toFixed(2)} node hours `
+      + `(walltime ${d.walltime}${d.chain ? ", chaining" : ""}). The pool is now at ${d.usage.node_hours.toFixed(2)} of its ${d.node_hour_cap} node-hour cap, live jobs counted in full.`
+      + ((d.refused || []).length ? ` Then refused: ${d.refused[0]}` : "");
+  };
+
   function systemPrompt(ctx) {
     const graph = G.systemPrompt(Object.assign({}, ctx, { skills: "" }));     // the skills go in the outer part
     return String(TRES_AGENT_PROMPT || "You help with TRES's solve pools and UNO's options.\n\n{{SKILLS}}\n\n{{GRAPH}}")
@@ -256,6 +265,28 @@ const tresAgentDef = (() => {
   }
 
   /** The chosen pool now, then the graph agent's block (the user's actions on every tab and the graph's view). */
+  /** What the Build form and the Results tab hold, once the user has opened them. */
+  function tabLines() {
+    const out = [];
+    try {
+      const B = window.tresBuild && tresBuild.B;
+      if (B && B.started && B.spec) {
+        const sp = B.spec, n = tresBuild.chosenPaths().length, c = tresBuild.configCount().configs;
+        const pv = B.preview;
+        out.push(`Build form: ${n} problem(s)${sp.problems && sp.problems.set ? ` from ${sp.problems.set}` : ""} × ${c} configuration(s)`
+          + ` × time limit ${sp.settings.time_limit} s, ${sp.settings.threads} thread(s), ${sp.settings.repeats} repeat(s)${sp.settings.again ? ", a new round" : ""}`
+          + `${sp.settings.tag ? `, tag ${sp.settings.tag}` : ""}` + (pv ? `; last dry run: ${pv.new} new, ${pv.already_done} done, ${pv.already_pending} pending` : ""));
+      }
+      const R = window.tresResults && tresResults.R;
+      if (R && R.ranking) {
+        const lab = id => ((R.ranking.rows || []).find(x => x.config_id === id) || {}).label || id;
+        out.push(`Results tab: group ${R.group}, ${R.source} time${R.common ? ", common problems only" : ""}; `
+          + `chosen: ${R.chosen.length ? R.chosen.map(lab).join("; ") : "none"}`);
+      }
+    } catch (e) { /* a tab not built yet */ }
+    return out;
+  }
+
   function contextBlock(opts = {}) {
     const r = tres.pools.current();
     if (opts.commit) turn.pool = r;
@@ -271,6 +302,9 @@ const tresAgentDef = (() => {
       const others = tres.state.pools.filter(x => !tres.sameRef(x.ref, r));
       if (others.length) lines.push(`Other pools: ${others.slice(0, 6).map(x => `${x.name} (${tres.refText(x.ref)}, ${x.state})`).join("; ")}`);
     }
+    const down = (tres.state.machines || []).filter(m => m.reachable === false);
+    if (down.length) lines.push(`Machines not reachable now: ${down.map(m => `${m.name} (${m.error || "no answer"})`).join("; ")}`);
+    lines.push(...tabLines());
     lines.push("[End of pool context]");
     return lines.join("\n") + "\n" + G.contextBlock(opts);
   }

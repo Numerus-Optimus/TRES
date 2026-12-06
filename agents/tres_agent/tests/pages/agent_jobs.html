@@ -48,6 +48,30 @@ T.main(async () => {
   T.check("the limits are unchanged", lim.limits.version === 0 && lim.limits.max_jobs === 2, lim.limits);
   T.check("its job actions are logged as the agent's", w.tresPage.eventLog.items.filter(e => e.type === "job").every(e => e.actor === "agent")
     && w.tresPage.eventLog.items.filter(e => e.type === "job").length === 2);
+
+  // node hours: a person lowers the pool's cap; the agent asks for two jobs, gets one, then none
+  await w.tres.jobs.setLimits({ changes: { node_hour_cap: 0.3 } }, { via: "page" });
+  const before = A().history.filter(m => m.role === "note" && m.kind === "notice").length;
+  T.check("the first turn's submission posted a node-hour line", before === 1);
+  const notes = () => A().history.filter(m => m.role === "note" && m.kind === "notice").slice(before).map(m => m.content);
+  const fake2 = w.fakeAdapter((messages, n) => {
+    if (n === 1) return { content: "", tool_calls: [{ name: "job_submit", arguments: { count: 2 } }] };
+    if (n === 2) return { content: "", tool_calls: [{ name: "job_submit", arguments: { count: 1 } }] };
+    return { content: "One job submitted; the cap refused the others." };
+  });
+  A().useAdapter(fake2, "fake-model");
+  d.getElementById("chat-input").value = "submit two more jobs";
+  d.getElementById("chat-form").requestSubmit();
+  T.check("the second turn ends", await waitIdle());
+  const s2 = toolResults(fake2.calls[1].messages).at(-1), s3 = toolResults(fake2.calls[2].messages).at(-1);
+  T.check("two asked under a 0.3 node-hour cap: one submitted, the second refused by the cap", s2.submitted.length === 1
+    && /node-hour cap/.test((s2.refused || [])[0] || ""), s2);
+  T.check("the chat shows a node-hour line for it: the cost, the pool against its cap, the refusal",
+    notes().length === 1 && /up to 0\.17 node hours/.test(notes()[0]) && /of its 0\.3 node-hour cap/.test(notes()[0]) && /Then refused/.test(notes()[0]), notes());
+  T.check("one more: refused outright, with how much (and no node-hour line)", /node-hour cap/.test(s3.error || "") && notes().length === 1, s3);
+  const ev = w.tresPage.eventLog.items.filter(e => e.type === "job" && e.value === "submitted").at(-1);
+  T.check("the page's events say the node hours too", ev && ev.actor === "agent" && /up to 0\.17 node hours; the pool now at/.test(w.describeEvent(ev)),
+    ev && w.describeEvent(ev));
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
 });
 </script></body></html>

@@ -15,6 +15,10 @@
 //                                                      a step; consecutive actions run via batch()
 //                              available?(ctx), skill? }]  offered only when true; a tool with
 //                                                    a `skill` only once that skill is loaded
+//                              changes?, notice?(result, args)  a `run` tool that changes something
+//                                                    (changes: true): Stop while it runs gives
+//                                                    "outcome unknown" (the request may have
+//                                                    landed); notice: a line for the chat after it
 //   systemPrompt(ctx)       its instructions (built once per chat); ctx.skills is the skills
 //                           section, to place where {{SKILLS}} is (else it is added at the end)
 //   skills?                 [{ name, description, load: "always" | "on_demand", body }]
@@ -173,11 +177,43 @@ function createAgent(def) {
         if (!o.ok) throw o.error;
         return { ok: true, result: o.result };
       }
-      return { ok: true, result: await tool.run(p.args, ctx()) };
+      const result = await untilStopped(tool, p.args, Promise.resolve(tool.run(p.args, ctx())));
+      if (tool.notice) { const n = tool.notice(result, p.args); if (n) note(n, false, "notice"); }
+      return { ok: true, result };
     } catch (e) {
       if (e && e.name === "AbortError") throw e;
+      if (e && e.name === "OutcomeUnknown") return { ok: false, error: { error: e.message } };
       return { ok: false, error: toolError(e) };
     }
+  }
+
+  /** A run tool's promise, or Stop: a read just stops; a change may have reached the server
+   *  already, so it reports "outcome unknown", and the chat says how it ended when it does. */
+  function untilStopped(tool, args, work) {
+    const sig = agent.controller && agent.controller.signal;
+    if (!sig) return work;
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const onAbort = () => {
+        if (done) return;
+        done = true;
+        if (!tool.changes) { reject(stoppedError()); return; }
+        const what = def.describeCall ? def.describeCall(tool.name, args) : tool.name;
+        work.then(() => note(`After you stopped me, this finished: ${what}.`, false, "late"),
+          e => note(`After you stopped me, this failed: ${what}: ${String((e && e.message) || e)}`, true, "late"));
+        reject(Object.assign(new Error(`stopped while it was running: the change ("${what}") may or may not have been made; read the pool to see`),
+          { name: "OutcomeUnknown" }));
+      };
+      if (sig.aborted) { onAbort(); return; }
+      sig.addEventListener("abort", onAbort, { once: true });
+      work.then(v => { if (!done) { done = true; sig.removeEventListener("abort", onAbort); resolve(v); } },
+        e => { if (!done) { done = true; sig.removeEventListener("abort", onAbort); reject(e); } });
+    });
+  }
+
+  function stoppedError() {
+    try { return new DOMException("the user stopped the agent", "AbortError"); }
+    catch (e) { return Object.assign(new Error("the user stopped the agent"), { name: "AbortError" }); }
   }
 
   /** Actions called together: each checked, then all run together (runSteps).
@@ -303,7 +339,7 @@ function createAgent(def) {
         rounds++;
         const tcs = msg.tool_calls;
         for (let i = 0; i < tcs.length;) {
-          if (signal.aborted) { cancelRest(tcs.slice(i)); throw abortError(); }
+          if (signal.aborted) { cancelRest(tcs.slice(i)); throw stoppedError(); }
           const group = [tcs[i]];                // actions in a row run together
           if (isAct(tcs[i])) while (i + group.length < tcs.length && isAct(tcs[i + group.length])) group.push(tcs[i + group.length]);
           for (const tc of group) emit("onToolStart", tc);

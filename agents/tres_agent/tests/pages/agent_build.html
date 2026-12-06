@@ -48,6 +48,20 @@ T.main(async () => {
   T.check("…as the agent's, with its settings", mine && mine.via === "agent" && mine.time_limit === 10, mine);
   T.check("the agent's changes are logged as the agent's", w.tresPage.eventLog.items.some(e => e.type === "build" && e.actor === "agent")
     && w.tresPage.eventLog.items.some(e => e.type === "add" && e.actor === "agent"));
+
+  // the form's options on the option graph, from the chat
+  const fake2 = w.fakeAdapter([
+    { content: "", tool_calls: [{ name: "build_fill", arguments: { configs: { matrix: { hessian_model: "all", globalization_mechanism: "all" }, presets: ["ipopt"] } } }] },
+    { content: "", tool_calls: [{ name: "show_build_on_graph", arguments: {} }] },
+    { content: "These are the options your configurations set." },
+  ]);
+  A().useAdapter(fake2, "fake-model");
+  d.getElementById("chat-input").value = "show me those options on the graph";
+  d.getElementById("chat-form").requestSubmit();
+  T.check("the second turn ends", await waitIdle());
+  const hl = w.tresGraph.view().highlight;
+  T.check("the Build form's options highlighted on the graph (the ingredients and the preset)", hl && ["preset", "hessian_model", "globalization_mechanism"]
+    .every(id => hl.ids.includes(id)), hl);
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
 });
 </script></body></html>

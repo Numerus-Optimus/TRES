@@ -291,7 +291,8 @@ const tresMission = (() => {
     $("mc-start").addEventListener("click", () => act(() => tres.runners.start({ cores: Number($("mc-cores").value) || 1 }, { via: "page" }),
       d => `started ${d.runner} (${d.cores} cores)`));
     $("mc-submit").addEventListener("click", () => act(() => tres.jobs.submit({ count: Number($("mc-submit-n").value) || 1 }, { via: "page" }),
-      d => `submitted ${d.submitted.map(x => x.job).join(", ")} (up to ${d.submitted.reduce((t, x) => t + x.node_hours, 0).toFixed(2)} node hours)`));
+      d => `submitted ${d.submitted.map(x => x.job).join(", ")} (up to ${d.submitted.reduce((t, x) => t + x.node_hours, 0).toFixed(2)} node hours)`
+        + ((d.refused || []).length ? `; then refused: ${d.refused[0]}` : "")));
     $("mc-l-save").addEventListener("click", saveLimits);
     tres.on("overview", o => { if (o && tresShell.active() === "home") loadJobs(); });
     tres.on("pool", () => { M.jobs = null; });

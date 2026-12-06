@@ -440,7 +440,20 @@ class PoolApi:
         if not 1 <= n <= 15:
             raise ApiFail(400, "count is 1 to 15")
         via = via_of(body)
-        return {"submitted": [self._jobs().submit(via=via) for _ in range(n)]}
+        j = self._jobs()
+        out = []
+        for _ in range(n):
+            try:
+                out.append(j.submit(via=via))
+            except PoolError as e:
+                if not out:
+                    raise
+                out.append({"refused": str(e)})        # the ones before it stand
+                break
+        lim = j.limits.current()
+        return {"submitted": [x for x in out if "job" in x], "refused": [x["refused"] for x in out if "refused" in x],
+                "usage": j.usage(), "node_hour_cap": lim.get("node_hour_cap"), "total_cap": lim.get("total_cap"),
+                "walltime": lim.get("walltime"), "chain": lim.get("chain")}
 
     def post_jobs_stop(self, q, body):
         body = body or {}

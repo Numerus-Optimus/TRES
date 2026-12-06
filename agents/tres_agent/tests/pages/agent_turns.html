@@ -1,0 +1,97 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>agent checks: turns across the page (fake model)</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// The agent across the page, with the scripted fake model against a fixture pool:
+//   - the context block before a message says what the Build form and the Results tab hold, and
+//     the user's actions on any tab since their last message;
+//   - the user picks another pool while the agent works: its change still goes to the pool chosen
+//     when the turn started;
+//   - the user stops the agent while a change is in flight: the tool says "outcome unknown", the
+//     calls after it are not run, and the chat says how the change ended when it does.
+// Run by tres.ui.tests.run (group agent_turns).
+
+async function until(pred, ms = 15000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { try { if (await pred()) return true; } catch (e) { /* not yet */ } await T.sleep(120); }
+  return false;
+}
+
+T.main(async () => {
+  await T.load("");
+  const { w, d } = T;
+  const A = () => w.tresAgent;
+  const waitIdle = async (ms = 20000) => { const end = Date.now() + ms; await T.sleep(20); while (A().busy && Date.now() < end) await T.sleep(20); return !A().busy; };
+  const ask = text => { d.getElementById("chat-input").value = text; d.getElementById("chat-form").requestSubmit(); };
+  const toolResults = msgs => msgs.filter(m => m.role === "tool").map(m => JSON.parse(m.content));
+  T.check("the page found the pool", await until(() => w.tresMission.status && w.tres.pools.current()));
+  const first = w.tres.pools.current();
+
+  // the user opens Build and Results before asking
+  w.tresShell.show("build", { via: "click" });
+  T.check("Build is filled in", await until(() => w.tresBuild.B.spec && w.tresBuild.B.library.space));
+  w.tresShell.show("results", { via: "click" });
+  T.check("Results shows the ranking", await until(() => w.tresResults.R.ranking && w.tresResults.R.ranking.rows.length));
+  await fetch("/_tests/hook/new-pool");                       // a second pool appears
+  await w.tresPools.tick(false);
+  T.check("a second pool is listed", await until(async () => { await w.tresPools.tick(false); return w.tres.state.pools.length === 2; }));
+  const second = w.tres.state.pools.find(x => !w.tres.sameRef(x.ref, first)).ref;
+
+  // turn 1: the context; the user switches pools mid-turn; the change goes to the first pool
+  const fake = w.fakeAdapter((messages, n) => {
+    if (n === 1) return { content: "", tool_calls: [{ name: "use_skill", arguments: { name: "queue" } }] };
+    if (n === 2) {
+      w.tres.pools.choose({ pool: w.tres.refText(second) }, { via: "page" });     // the user picks another pool now
+      return { content: "Pausing the pool you asked about.", delay: 150, tool_calls: [{ name: "queue_order", arguments: { op: "pause" } }] };
+    }
+    return { content: "Paused it." };
+  });
+  A().useAdapter(fake, "fake-model");
+  w.chatUI.open();
+  ask("pause this pool");
+  T.check("the turn ends", await waitIdle());
+  const ctx = fake.calls[0].messages.filter(m => m.role === "user").at(-1).content;
+  T.check("the context block: the chosen pool, the Build form, the Results view", /Chosen pool: fixture/.test(ctx)
+    && /Build form: \d+ problem\(s\)/.test(ctx) && /Results tab: group .*, cpu time; chosen: none/.test(ctx), ctx);
+  T.check("…and the user's actions on other tabs since their last message", /User actions since their last message:/.test(ctx)
+    && /switched to the Results tab/.test(ctx.split("User actions")[1]), ctx.split("User actions")[1]);
+  T.check("the user's pick took effect", w.tres.sameRef(w.tres.pools.current(), second));
+  const statusOf = async r => (await w.tres.pools.overview({ pool: w.tres.refText(r) })).status;
+  const st1 = await statusOf(first), st2 = await statusOf(second);
+  T.check("the agent's change went to the pool chosen when the turn started, not the one picked meanwhile",
+    st1.priority.pause === true && !st2.priority.pause, [st1.priority, st2.priority]);
+
+  // turn 2: Stop while a change is in flight (its answer held back: the server has it already)
+  const realFetch = w.fetch;
+  let inFlight = false;
+  w.fetch = function (url, opts) {
+    const p = realFetch.apply(this, arguments);
+    if (/\/pool\/priority/.test(String(url)) && opts && opts.method === "POST") {
+      inFlight = true;
+      return p.then(r => new Promise(res => setTimeout(() => res(r), 1500)));
+    }
+    return p;
+  };
+  const fake2 = w.fakeAdapter((messages, n) => {
+    if (n === 1) return { content: "", tool_calls: [{ name: "queue_order", arguments: { op: "unpause", pool: w.tres.refText(first) } },
+      { name: "queue_next", arguments: { pool: w.tres.refText(first) } }] };
+    return { content: "(should not be asked again)" };
+  });
+  A().useAdapter(fake2, "fake-model");
+  ask("resume the first pool");
+  T.check("the change is in flight", await until(() => inFlight, 10000));
+  A().stop();
+  T.check("the turn ends at once", await waitIdle(1000));
+  w.fetch = realFetch;
+  const tools = A().history.filter(m => m.role === "tool").slice(-2).map(m => JSON.parse(m.content));
+  T.check("the stopped change says its outcome is unknown, and to read the pool", /may or may not have been made; read the pool/.test(tools[0].error || ""), tools);
+  T.check("…the call after it is not run", /not run: the user stopped/.test(tools[1].error || ""), tools[1]);
+  T.check("…no further model call", fake2.calls.length === 1, fake2.calls.length);
+  T.check("when the change lands, the chat says so", await until(() => A().history.some(m => m.role === "note" && m.kind === "late"
+    && /After you stopped me, this finished: unpause/.test(m.content)), 5000), A().history.filter(m => m.role === "note").map(m => m.content));
+  const st3 = await statusOf(first);
+  T.check("…and it did happen (the pool is unpaused)", !st3.priority.pause, st3.priority);
+  T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
+});
+</script></body></html>
