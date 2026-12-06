@@ -429,6 +429,9 @@ def shared_pools(c: Checks, tmp: Path) -> None:
     c("pool share: every file and folder of an existing pool becomes 0660 / 2770",
       r.returncode == 0 and "shared with its group" in r.stdout and not bad_f and not bad_d,
       (r.stdout, r.stderr[-200:], bad_f[:5], bad_d[:5]))
+    r2 = cli("share", priv.root)
+    c("pool share again: nothing to change, and it says so",
+      r2.returncode == 0 and "changed 0 folders and 0 files" in r2.stdout, r2.stdout)
     priv.add_request(probs[2:3], CFGS[:1], tags=["p2"])
     cli("run", priv.root, "--cores", 1, "--poll", 0.2, "--quiet")
     bad_f, bad_d = modes(priv.root)

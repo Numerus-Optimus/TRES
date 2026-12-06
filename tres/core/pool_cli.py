@@ -131,7 +131,7 @@ def cmd_share(a):
     share = "private" if a.private else "group"
     n = pool.set_share(share)
     print(f"{pool.root}: {'shared with its group (files 660, folders 2770)' if share == 'group' else 'private (files 600, folders 700)'}; "
-          f"changed {n['folders']} folders and {n['files']} files"
+          f"changed {n['folders']} folders and {n['files']} files ({n['already']} were already so)"
           + (f"; {n['not_mine']} belong to someone else and were left as they are (they can run this too)"
              if n["not_mine"] else ""))
 

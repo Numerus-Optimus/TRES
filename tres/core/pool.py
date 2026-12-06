@@ -319,25 +319,29 @@ class Pool:
 
     def set_share(self, share: str) -> dict:
         """Share the pool with its group ("group") or not ("private"): pool.json, then every
-        folder and file in it that this user owns (others' files stay as they are, and are
-        counted). Runners and helpers pick it up at their next write."""
+        folder and file in it that this user owns and that has another mode (others' files stay
+        as they are, and are counted). Runners and helpers pick it up at their next write."""
         if share not in ("group", "private"):
             raise PoolError(f"share must be group or private, not {share!r}")
         meta = self.meta()
         meta["share"] = share
         fmode, dmode = (SHARED_FILE_MODE, SHARED_DIR_MODE) if share == "group" else (0o600, 0o700)
         write_atomic(self.path("pool.json"), json.dumps(meta, indent=1) + "\n", mode=fmode)
-        uid, counts = os.getuid(), {"folders": 0, "files": 0, "not_mine": 0}
+        uid, counts = os.getuid(), {"folders": 0, "files": 0, "already": 0, "not_mine": 0}
         for p in [self.root, *self.root.rglob("*")]:
             try:
                 st = p.lstat()
                 if stat.S_ISLNK(st.st_mode):
                     continue
+                is_dir = stat.S_ISDIR(st.st_mode)
+                want = dmode if is_dir else fmode
+                if stat.S_IMODE(st.st_mode) == want:
+                    counts["already"] += 1
+                    continue
                 if st.st_uid != uid:
                     counts["not_mine"] += 1
                     continue
-                is_dir = stat.S_ISDIR(st.st_mode)
-                os.chmod(p, dmode if is_dir else fmode)
+                os.chmod(p, want)
                 counts["folders" if is_dir else "files"] += 1
             except OSError:
                 counts["not_mine"] += 1
