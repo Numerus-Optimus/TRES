@@ -14,7 +14,7 @@
   first POOL [selectors] [--name N] | park POOL [selectors] | unpark POOL [selectors|--all]
   edit POOL [--first JSON] [--park JSON] [--unpark JSON] [--pause] [--unpause] [--clear]
   pause POOL | unpause POOL | stop POOL | clear POOL | drain POOL --job JOBID
-  clear-runners POOL   (exited runners out of view; kept in status.d/cleared/)
+  clear-runners POOL   (status files of runners that left before TRES took them out itself)
   priority show|history|edit POOL
   order export POOL [--out FILE] | order import POOL FILE
   report POOL --name NAME [selectors] [--split] [--cutoff S] [--repeats min|median|first]
@@ -39,7 +39,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .pool import LogArchive, Pool, PoolError, clear_exited, read_events, read_statuses, write_atomic
+from .pool import LogArchive, Pool, PoolError, clear_exited, read_events, read_statuses, shown, write_atomic
 from .priority import (Priority, Ranking, chain, op_clear, op_first, op_park, op_pause, op_set_first,
                        op_stop, op_unpark, op_unpause, selector_from_args)
 from .uno_runner import DEFAULT_TIME_LIMIT
@@ -179,7 +179,7 @@ def cmd_run(a):
 
 def cmd_status(a):
     pool = Pool(a.pool).require()
-    sts = read_statuses(pool)
+    sts = shown(read_statuses(pool))                  # runners that left (exited, or killed here) are gone
     prio = Priority(pool)
     errs: list = []
     cur = prio.current(errs)
@@ -194,9 +194,6 @@ def cmd_status(a):
           + (" PAUSED" if cur.get("pause") else "") + (" STOP" if cur.get("stop") else ""))
     for e in errs:
         print(f"  order error: {e}")
-    n_cleared = len(list(pool.path("status.d", "cleared").glob("*.json")))
-    if n_cleared:
-        print(f"  ({n_cleared} exited runner(s) cleared from view: status.d/cleared/)")
     for s in sts:
         c = s.get("counts", {})
         age = s.get("age_s")
@@ -216,8 +213,8 @@ def cmd_status(a):
 
 def cmd_clear_runners(a):
     out = clear_exited(Pool(a.pool).require(), via="cli")
-    print(f"cleared {len(out)} exited runner(s) from view" + (f": {', '.join(out)}" if out else "")
-          + " (their status files are kept in status.d/cleared/)")
+    print(f"tidied {len(out)} status file(s) of runners that left" + (f": {', '.join(out)}" if out else "")
+          + " (moved to status.d/cleared/)")
 
 
 def cmd_events(a):
@@ -584,7 +581,7 @@ def build_parser():
     p("clear", cmd_simple(op_clear, "clear"))
     sp = p("drain", cmd_drain)
     sp.add_argument("--job", required=True)
-    p("clear-runners", cmd_clear_runners, "exited runners out of view (status, Mission Control); kept in status.d/cleared/")
+    p("clear-runners", cmd_clear_runners, "tidy status.d/: files of runners that left (older TRES) or were killed here")
     sp = sub.add_parser("priority", allow_abbrev=False)
     sp.add_argument("action", choices=["show", "history", "edit"])
     sp.add_argument("pool")

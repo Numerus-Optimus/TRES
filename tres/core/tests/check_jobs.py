@@ -299,17 +299,15 @@ def api_checks(c: Checks, tmp: Path) -> None:
                                   for x in api("GET", "/api/pool/status")[1]["runners"]), 20, 0.2)
         c("start a runner here: it runs", st == 200 and ok, r)
         st, d = api("POST", "/api/pool/runner-stop", {"runner": r["runner"], "via": "page"})
-        ok = wait_for(lambda: any(x["runner"] == r["runner"] and x["state"] == "exited"
-                                  for x in api("GET", "/api/pool/status")[1]["runners"]), 30, 0.2)
-        c("stop it (checked to be this pool's runner here): it exits", st == 200 and ok
+        ok = wait_for(lambda: not any(x["runner"] == r["runner"] for x in api("GET", "/api/pool/status")[1]["runners"]), 30, 0.2)
+        c("stop it (checked to be this pool's runner here): it exits and is gone from the runners", st == 200 and ok
           and any(e.get("reason") == "sigterm" for e in events(here, "exited")), d)
         st, r2 = api("POST", "/api/pool/runner-start", {"cores": 1, "via": "agent"})
         wait_for(lambda: any(x["runner"] == r2.get("runner") and x["state"] == "running"
                              for x in api("GET", "/api/pool/status")[1]["runners"]), 20, 0.2)
         st, d = api("POST", "/api/pool/runner-drain", {"runner": r2["runner"], "via": "agent"})
-        ok = wait_for(lambda: any(x["runner"] == r2["runner"] and x["state"] == "exited"
-                                  for x in api("GET", "/api/pool/status")[1]["runners"]), 30, 0.2)
-        c("drain another: it finishes its solves and leaves", st == 200 and ok
+        ok = wait_for(lambda: not any(x["runner"] == r2["runner"] for x in api("GET", "/api/pool/status")[1]["runners"]), 30, 0.2)
+        c("drain another: it finishes its solves and leaves (gone from the runners)", st == 200 and ok
           and any(e.get("reason") == "drain" for e in events(here, "exited")), d)
         st, d = api("POST", "/api/pool/runner-stop", {"runner": "nobody.pid1"})
         c("a runner that is not there: 404", st == 404, d)

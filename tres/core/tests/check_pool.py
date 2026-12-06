@@ -18,7 +18,8 @@ import threading
 import time
 from pathlib import Path
 
-from tres.core.pool import LogArchive, Pool, PoolError, clear_exited, pool_key, read_events, read_statuses
+from tres.core.pool import (LogArchive, Pool, PoolError, clear_exited, node_name, pool_key, read_events, read_statuses,
+                            shown, write_atomic)
 from tres.core.priority import (Priority, Ranking, op_first, op_park, op_pause, op_stop, op_unpark,
                                 op_unpause)
 from tres.core.report import build_report
@@ -108,8 +109,9 @@ def run(ctx) -> Checks:
           in logs[0][2])
         ev = [e["event"] for e in read_events(pool)]
         c("events: started, idle, exited", ev[:1] == ["started"] and ev[-1] == "exited", ev)
-        st = read_statuses(pool)
-        c("status written, state exited", st and st[0]["state"] == "exited")
+        st = read_statuses(pool, cleared=True)
+        c("status written; leaving, the runner took it out of view (kept: state exited)", st and st[0]["state"] == "exited"
+          and st[0].get("cleared") and not read_statuses(pool), st)
         rep = build_report(pool, "r1", {"tags": ["t1"]})
         md = Path(rep["report"], "ranking.md").read_text()
         c("report: both solve and cpu columns, a common-problems ranking",
@@ -283,7 +285,7 @@ def run(ctx) -> Checks:
         moved = tmp / "moved.nl"
         shutil.move(probs[0], moved)
         r = cli("run", pool4.root, "--poll", 0.2, "--quiet")
-        st = read_statuses(pool4)
+        st = read_statuses(pool4, cleared=True)                # the runner left: its last status, out of view
         blocked = " ".join(" ".join(s.get("blocked", {}).values()) for s in st)
         c("a missing problem file blocks its solves, with the reason", "no file here matches" in blocked,
           blocked[:200])
@@ -298,7 +300,7 @@ def run(ctx) -> Checks:
             fh.write("\n# changed\n")
         pool4.add_request([probs[4]], CFGS[2:], tags=["z2"])
         r = cli("run", pool4.root, "--poll", 0.2, "--quiet")
-        blocked = " ".join(" ".join(s.get("blocked", {}).values()) for s in read_statuses(pool4))
+        blocked = " ".join(" ".join(s.get("blocked", {}).values()) for s in read_statuses(pool4, cleared=True))
         c("a binary with another build blocks its solves", "binary changed" in blocked, blocked[:200])
 
         # ---- reports: comparability, split, cutoff, rounds, repeats, duplicates ----
@@ -409,15 +411,25 @@ def run(ctx) -> Checks:
         c("pool import brings a run_batch run in", r.returncode == 0 and res["imported_rows"] == 6
           and not pool7.work().pending(), (r.stderr[-200:], res))
 
-        # ---- exited runners cleared from view, kept as the record ----
-        exited = [s["runner"] for s in read_statuses(pool5) if s.get("state") == "exited"]
+        # ---- runners that left are gone: exited ones (older TRES left their files), killed ones here ----
+        c("every runner of pool5 took its status out of view as it left", not read_statuses(pool5)
+          and all(s.get("cleared") for s in read_statuses(pool5, cleared=True)))
+        now = time.time()
+        killed = f"{node_name()}.pid99999999"
+        for key, node, state in (("oldnode.42", "oldnode", "exited"), (killed, node_name(), "running"),
+                                 ("farnode.7", "farnode", "running")):
+            f = pool5.path("status.d", f"{key}.json")
+            write_atomic(f, json.dumps({"runner": key, "node": node, "job": key.split(".", 1)[1], "pid": 99999999,
+                                        "state": state, "time": "2026-01-01T00:00:00Z", "cores": 1, "running": []}))
+            os.utime(f, (now - 600, now - 600))
+        st = {s["runner"]: s for s in read_statuses(pool5)}
+        c("a runner killed here (its process gone) is gone; one not updating on another node is not",
+          st[killed]["gone"] and st["farnode.7"]["silent"] and not st["farnode.7"]["gone"], st)
+        c("shown(): neither a runner that left nor a killed one", [s["runner"] for s in shown(read_statuses(pool5))] == ["farnode.7"])
         out = clear_exited(pool5, via="check")
-        kept = [s["runner"] for s in read_statuses(pool5, cleared=True) if s.get("cleared")]
-        c("clear-runners: exited runners leave the view, their status files are kept",
-          exited and sorted(out) == sorted(exited) == sorted(kept)
-          and not [s for s in read_statuses(pool5) if s.get("state") == "exited"], (exited, out, kept))
-        c("clearing is recorded as an event", any(e["event"] == "runners-cleared" for e in read_events(pool5)))
-        c("clearing again finds nothing", clear_exited(pool5) == [])
+        c("clear-runners tidies the files of runners that left (older TRES) or were killed here, nothing else",
+          sorted(out) == sorted(["oldnode.42", killed]) and pool5.path("status.d", "farnode.7.json").is_file(), out)
+        c("tidying is recorded as an event", any(e["event"] == "runners-cleared" for e in read_events(pool5)))
 
         shared_pools(c, tmp)
     return c
@@ -459,7 +471,7 @@ def shared_pools(c: Checks, tmp: Path) -> None:
       r.returncode == 0 and rd.returncode == 0 and not bad_f and not bad_d and {"status.d", "results.d", "events.d", "logs.d",
       "live.d", "priority.d", "requests.d", "uno.d", "cpu.json", "drain.d", "reports"} <= kinds,
       (r.stderr[-300:], bad_f[:6], bad_d[:6], sorted(kinds)))
-    sts = [json.loads(f.read_text()) for f in sp.path("status.d").glob("*.json")]
+    sts = [json.loads(f.read_text()) for f in sp.path("status.d", "cleared").glob("*.json")]   # the runners left
     c("a runner's own solves are not counted as duplicates when it reads its file back",
       sts and all(s["counts"]["duplicates"] == 0 and s["counts"]["done"] == 9 for s in sts), [s["counts"] for s in sts])
     c("... and claims are made group-writable too (a claim file while held)",
@@ -468,7 +480,7 @@ def shared_pools(c: Checks, tmp: Path) -> None:
     priv = Pool.init(tmp / "private", uno_bin=binp, seed=6)
     priv.add_request(probs[:2], CFGS[:1], tags=["p"])
     cli("run", priv.root, "--cores", 1, "--poll", 0.2, "--quiet")
-    st_files = list(priv.path("status.d").glob("*.json"))
+    st_files = list(priv.path("status.d", "cleared").glob("*.json"))       # the runner left (its file kept)
     c("a pool made elsewhere is private, as before (its status file 0600)",
       priv.meta().get("share") == "private" and not priv.shared and st_files
       and all(stat.S_IMODE(f.stat().st_mode) == 0o600 for f in st_files))

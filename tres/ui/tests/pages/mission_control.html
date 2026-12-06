@@ -28,11 +28,8 @@ T.main(async () => {
   T.check("outcome counts (solved, unsolved, timeout, invalid, crash) add up to the done solves",
     /solved \d/.test(oc) && /crash \d/.test(oc) && [...$("mc-outcomes").querySelectorAll("strong")].reduce((t, x) => t + Number(x.textContent), 0) === 5, oc);
   const runners = [...$("mc-runners").querySelectorAll("tr")].slice(1).map(r => r.textContent);
-  T.check("the runners table lists the live runners, the exited ones folded under one line", runners.length === 1
-    && runners[0].includes("fixnode.777") && /^\d+ exited runner\(s\) ▸/.test($("mc-exited").textContent), [runners, $("mc-exited").textContent]);
-  $("mc-exited-toggle").click();
-  const all = [...$("mc-runners").querySelectorAll("tr")].slice(1).map(r => r.textContent);
-  T.check("…shown on a click", all.length >= 2 && all.some(t => /exited/.test(t)) && /▾/.test($("mc-exited").textContent), all);
+  T.check("the runners table lists the runners still there (the one that exited is gone)", runners.length === 1
+    && runners[0].includes("fixnode.777") && !/exited/.test(runners.join(" ")), runners);
   T.check("where it runs: this machine, and no other machine to send it to (no hub)", $("mc-send").hidden
     && /^This pool is on this machine/.test($("mc-place-here").textContent), $("mc-place-here").textContent);
   const reqs = [...$("mc-requests").querySelectorAll("tr")].slice(1).map(r => r.textContent);
@@ -53,11 +50,6 @@ T.main(async () => {
   T.check("clicking it shows its live output", await until(() => !$("mc-livebox").hidden && /OPT/.test($("mc-live").textContent)),
     $("mc-live").textContent.slice(0, 200));
   T.check("next up: a few, in order", [...$("mc-next").querySelectorAll("tr")].length >= 4);
-  $("mc-exited-clear").click();
-  T.check("Clear: the exited runners leave the table (their records stay: \"cleared earlier\")", await until(() =>
-    /^\d+ cleared earlier$/.test($("mc-exited").textContent) && [...$("mc-runners").querySelectorAll("tr")].slice(1).length === 1),
-    $("mc-exited").textContent);
-  T.check("…logged as the user's", w.tresPage.eventLog.items.some(e => e.type === "runners-clear" && e.actor === "user"));
 
   // the big switches go through window.tres, logged as the user's
   d.querySelector('[data-mc-switch="pause"]').click();

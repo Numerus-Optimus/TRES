@@ -11,7 +11,7 @@
 const tresMission = (() => {
   const $ = id => document.getElementById(id);
   const M = { enabled: false, status: null, overview: null, events: [], alerts: [], live: null, liveMs: 1000,
-    showExited: false, sendFor: null };
+    sendFor: null };
 
   const el = (tag, text, cls) => {
     const e = document.createElement(tag);
@@ -103,14 +103,12 @@ const tresMission = (() => {
       span.append(el("span", `${k} `, "k"), el("strong", fmt(n)));
       oc.append(span);
     }
-    const gone = (s.runners || []).filter(r => r.state === "exited");      // folded: live runners first
-    const shown = (s.runners || []).filter(r => r.state !== "exited").concat(M.showExited ? gone : []);
+    // only runners still there: one that exits or is stopped leaves the table (why: the events)
     table("mc-runners", ["Runner", "State", "Running", "Done", "Pending", "Parked", "Rate/min", "Time left", "Seen", ""],
-      shown.map(r => ({ cells: [`${r.runner}${tres.others(r.user) ? ` (${tres.others(r.user)})` : ""}`, r.silent ? `not updating (was ${r.state}); probably gone` : r.state,
+      (s.runners || []).filter(r => r.state !== "exited").map(r => ({ cells: [`${r.runner}${tres.others(r.user) ? ` (${tres.others(r.user)})` : ""}`, r.silent ? `not updating (was ${r.state}); probably gone` : r.state,
         r.silent ? "" : `${(r.running || []).length}/${r.cores}`,
         (r.counts || {}).done, (r.counts || {}).pending, (r.counts || {}).parked, r.rate_per_min,
         r.eta_s ? minutes(r.eta_s) : "", r.age_s != null ? `${Math.round(r.age_s)} s ago` : "", runnerActions(r)] })));
-    renderExited(gone, s.cleared || 0);
     renderPlace(s);
     table("mc-requests", ["Request", "Tags", "Size", "Progress", "By"],
       (o.requests || []).slice().reverse().map(x => {
@@ -174,27 +172,6 @@ const tresMission = (() => {
       ? `The TRES helper refuses this page's session token (${msg}): it was restarted with a new one; open the link it printed.`
       : `The TRES helper is not answering (${msg}). Start it with python -m tres.ui.serve and open the link it prints; `
         + `this page tries again every ${Math.round(tresPools.P.pollMs / 1000)} s. The runners do not need it.`;
-  }
-
-  // ---- exited runners: folded under one line, cleared on request (their records stay) ----
-  function renderExited(gone, cleared) {
-    const box = $("mc-exited");
-    box.replaceChildren();
-    box.hidden = !gone.length && !cleared;
-    if (gone.length) {
-      const t = button(`${gone.length} exited runner(s) ${M.showExited ? "▾" : "▸"}`, () => {
-        M.showExited = !M.showExited;
-        if (M.overview) renderOverview(M.overview);
-      }, M.showExited ? "hide them" : "show them");
-      t.className = "linkish";
-      t.id = "mc-exited-toggle";
-      const clear = button("Clear", () => act(() => tres.runners.clear({}, { via: "page" }),
-        d => `cleared ${d.cleared.length} exited runner(s) from the table (their records stay in the pool)`),
-        "take the exited runners out of this table; their records stay in the pool");
-      clear.id = "mc-exited-clear";
-      box.append(t, " ", clear);
-    }
-    if (cleared) box.append(el("span", `${gone.length ? " · " : ""}${cleared} cleared earlier`));
   }
 
   // ---- where the pool runs, and sending its work to another machine (tres/ui/send.py) ----
@@ -395,7 +372,7 @@ const tresMission = (() => {
         + ((d.refused || []).length ? `; then refused: ${d.refused[0]}` : "")));
     $("mc-l-save").addEventListener("click", saveLimits);
     tres.on("overview", o => { if (o && tresShell.active() === "home") loadJobs(); });
-    tres.on("pool", () => { M.jobs = null; M.showExited = false; $("mc-anyway").hidden = true; });
+    tres.on("pool", () => { M.jobs = null; $("mc-anyway").hidden = true; });
     tres.on("overview", onOverview);
     tres.on("helper", onHelper);
     tres.on("alerts", list => showAlerts(list, true));

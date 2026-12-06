@@ -1,6 +1,6 @@
 ---
 name: jobs
-description: Running a pool: where it runs (sending a pool's work to another machine), starting, stopping, draining and clearing runners on this machine, and on a cluster (Improv) submitting, draining and stopping PBS jobs within the pool's limits and node-hour caps. Load it before any of these.
+description: Running a pool: where it runs (sending a pool's work to another machine), starting, stopping and draining runners on this machine, and on a cluster (Improv) submitting, draining and stopping PBS jobs within the pool's limits and node-hour caps. Load it before any of these.
 load: on_demand
 ---
 # Runners and jobs
@@ -20,8 +20,9 @@ only the new requests and keeps the order there. After a send, run the pool *the
 pool sent elsewhere is refused unless `anyway`: use that only when the user asks to run it here
 too (the two machines' results are never mixed: each pool keeps its own).
 
-**Exited runners** stay in a pool's table until cleared: `clear_runners` takes them out (their
-records stay); do it when the user asks.
+**A runner that leaves is gone**: one that exits (drained, stopped, nothing left to run, ...)
+or is stopped leaves the pool's runners at once; why it left is in the events (`exited` with its
+reason).
 
 **Limits** (`job_limits`, set by people only; you cannot change them, and must not try another
 way): at most N jobs at once, a node-hour cap for the pool and a total cap across the user's pools,

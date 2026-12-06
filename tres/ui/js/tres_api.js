@@ -301,14 +301,6 @@ const tres = (() => {
         emit("changed", r);
         return d;
       }),
-    clear: command("runners", "clear", "Clear the exited runners from the pool's runner table (their records are kept).",
-      async ({ pool } = {}, { via = "page" } = {}) => {
-        const r = parseRef(pool);
-        const d = await api(poolPath(r, "runners-clear"), { method: "POST", body: { via } });
-        log("runners-clear", { value: d.cleared.length, pool: refText(r) }, via);
-        emit("changed", r);
-        return d;
-      }),
   };
   const jobs = {
     list: command("jobs", "list", "The pool's PBS jobs: its limits, the live jobs (state, host, time used, who submitted them), the ended ones, node hours used.",
@@ -391,7 +383,6 @@ registerEventDescriber("job", e => `${e.value} PBS job(s) ${(e.jobs || []).join(
 registerEventDescriber("limits", e => `changed the job limits of ${e.pool}: ${e.value} (version ${e.version})`);
 registerEventDescriber("send", e => `sent the work of ${e.from} to ${e.to} (${e.value}): ${e.requests} request(s), ${e.solves} solves`
   + `${e.created ? ", a new pool there" : ", into the pool it was sent to before"}${e.pushed ? `; ${e.pushed} problem file(s) pushed` : ""}`);
-registerEventDescriber("runners-clear", e => `cleared ${e.value} exited runner(s) from ${e.pool}'s table`);
 registerEventDescriber("create", e => `created the pool ${e.value} (${e.pool})${e.shared ? ", shared with its group" : ""}`);
 registerEventDescriber("selection", e => `${e.value} the Build selection ${e.name}`);
 registerEventDescriber("build-graph", e => `showed the Build form's options on the graph: ${(e.ids || []).join(", ")}`);

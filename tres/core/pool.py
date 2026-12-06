@@ -1118,14 +1118,26 @@ def read_events(pool: Pool, since: str | None = None) -> list[dict]:
 SILENT_AFTER = 120.0      # seconds; a runner rewrites its status about every second
 
 
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, OSError):
+        return True
+    return True
+
+
 def read_statuses(pool: Pool, cleared: bool = False) -> list[dict]:
-    """Every runner's status file, with `age_s` and `silent`: not exited, yet not updated for
-    SILENT_AFTER seconds (the runner was killed without notice, or hangs). cleared: also the
-    exited runners cleared from view (status.d/cleared/, marked "cleared": True)."""
+    """Every runner's status file, with `age_s`, `silent` (not exited, yet not updated for
+    SILENT_AFTER seconds: killed without notice, or hung) and `gone` (silent, on this machine,
+    and its process no longer exists: killed). A runner that exits moves its own file to
+    status.d/cleared/ (retire_runner), so it is read only with cleared=True ("cleared": True)."""
     out = []
     files = sorted(pool.path("status.d").glob("*.json"))
     if cleared:
         files += sorted(pool.path("status.d", "cleared").glob("*.json"))
+    here = node_name()
     for f in files:
         try:
             st = json.loads(f.read_text())
@@ -1137,35 +1149,51 @@ def read_statuses(pool: Pool, cleared: bool = False) -> list[dict]:
             age = None
         st["age_s"] = age
         st["silent"] = st.get("state") != "exited" and (age is None or age > SILENT_AFTER)
+        st["gone"] = bool(st["silent"] and st.get("node") == here and st.get("pid")
+                          and not _pid_alive(int(st["pid"])))
         if f.parent.name == "cleared":
             st["cleared"] = True
         out.append(st)
     return out
 
 
-def clear_exited(pool: Pool, via: str = "cli") -> list[str]:
-    """Clear exited runners from view (Mission Control's runner table, `pool status`): their
-    status files move to status.d/cleared/, kept as the record (jobs' node hours still read them).
-    Live runners, and those not updating (perhaps hung), stay. Returns the runners cleared."""
-    out = []
+def shown(statuses: list[dict]) -> list[dict]:
+    """The runners to show: neither exited nor gone (a runner that left is out of view)."""
+    return [s for s in statuses if s.get("state") != "exited" and not s.get("gone") and not s.get("cleared")]
+
+
+def _retire(pool: Pool, f: Path) -> bool:
+    """A status file into status.d/cleared/, kept as the record (jobs' node hours read it)."""
     dest = pool.path("status.d", "cleared")
-    for f in sorted(pool.path("status.d").glob("*.json")):
-        try:
-            st = json.loads(f.read_text())
-        except (OSError, ValueError):
+    make_dir(dest)
+    target, n = dest / f.name, 1
+    while target.exists():                       # a job id seen twice (a requeued job)
+        n += 1
+        target = dest / f"{f.stem}.{n}.json"
+    try:
+        os.replace(f, target)
+        return True
+    except OSError:
+        return False
+
+
+def retire_runner(pool: Pool, key: str) -> bool:
+    """A runner leaving takes its own status file out of view (its last words: state exited)."""
+    f = pool.path("status.d", f"{key}.json")
+    return f.is_file() and _retire(pool, f)
+
+
+def clear_exited(pool: Pool, via: str = "cli") -> list[str]:
+    """Tidy status.d/: the files of runners that left before they took their own out (older
+    TRES), and of runners on this machine that were killed (gone), move to status.d/cleared/.
+    Runners still alive, or not updating elsewhere (perhaps hung), stay. Returns those moved."""
+    out = []
+    for st in read_statuses(pool):
+        if st.get("state") != "exited" and not st.get("gone"):
             continue
-        if st.get("state") != "exited":
-            continue
-        make_dir(dest)
-        target, n = dest / f.name, 1
-        while target.exists():                       # a job id seen twice (a requeued job)
-            n += 1
-            target = dest / f"{f.stem}.{n}.json"
-        try:
-            os.replace(f, target)
-        except OSError:
-            continue
-        out.append(st.get("runner") or f.stem)
+        key = st.get("runner") or f"{st.get('node')}.{st.get('job')}"
+        if retire_runner(pool, key):
+            out.append(key)
     if out:
         append_event(pool, "runners-cleared", node=node_name(), job="mc", via=via, runners=out)
     return out

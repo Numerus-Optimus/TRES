@@ -169,15 +169,14 @@ def run(ctx) -> Checks:
             c("?pool=KEY reaches the same pool", st == 200 and d["done"] == 5)
             st, d = api("GET", "/api/pool/status?pool=0123456789ab")
             c("an unknown pool key is refused", st == 404, d)
-            exited = [s["runner"] for s in read_statuses(pool) if s.get("state") == "exited"]
-            st, d = api("POST", "/api/pool/runners-clear", {"via": "page"})
+            left = [s for s in read_statuses(pool, cleared=True) if s.get("cleared")]
             st2, s2 = api("GET", "/api/pool/status")
-            c("runners-clear: exited runners leave the table, the live one stays, how many were cleared",
-              st == 200 and exited and sorted(d["cleared"]) == sorted(exited) and s2["cleared"] == len(exited)
-              and [r["runner"] for r in s2["runners"]] == [LIVE_RUNNER], (d, s2.get("runners")))
+            c("the status lists the runners still there: the one that exited is gone (its file kept, out of view)",
+              st2 == 200 and [r["runner"] for r in s2["runners"]] == [LIVE_RUNNER] and left
+              and all(s["state"] == "exited" for s in left), (s2.get("runners"), left))
             st, d = api("GET", "/api/pools")
-            c("…the pool list still shows it as run (its runners cleared from view, not forgotten)",
-              st == 200 and d["pools"][0]["state"] == "running" and d["pools"][0]["runners"] == len(exited) + 1, d)
+            c("…the pool list still knows it ran", st == 200 and d["pools"][0]["state"] == "running"
+              and d["pools"][0]["runners"] == len(left) + 1, d)
             st, d = api("POST", "/api/pool/import-work", {"bundle": "not base64!", "via": "page"})
             st2, d2 = api("POST", "/api/pool/import-work", {"bundle": "aGVsbG8=", "check": True, "via": "page"})
             c("import-work refuses what is not a work bundle", st == 400 and st2 == 400, (d, d2))

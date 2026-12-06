@@ -80,7 +80,6 @@ const tresAgentDef = (() => {
       sent_to: (s.sent || []).slice(-5).map(x => ({ machine: (x.to || {}).machine, name: (x.to || {}).name, key: (x.to || {}).key,
         time: x.time, requests: x.requests })),
       came_from: (s.received || []).slice(-5).map(x => ({ machine: (x.from || {}).machine, name: (x.from || {}).name, time: x.time })),
-      runners_cleared: s.cleared || 0,
     };
   }
 
@@ -238,8 +237,6 @@ const tresAgentDef = (() => {
       obj({ pool: POOL, cores: int("Solves at once (default: the machine's cores less one).", { minimum: 1 }),
         anyway: { type: "boolean", description: "Run here although the work was sent elsewhere (only when the user said so)." } }),
       async a => tres.runners.start({ pool: poolOf(a), cores: a.cores, anyway: !!a.anyway }, AGENT), "jobs"),
-    tool("clear_runners", "runners.clear", "pool", "Clear the exited runners from the pool's runner table (their records stay in the pool).",
-      obj({ pool: POOL }), async a => tres.runners.clear({ pool: poolOf(a) }, AGENT), "jobs"),
     tool("send_pool", "pools.send", "pool",
       "Send a pool's work (requests and order; never results) to another machine to run there: a new pool of the same name there, or the one it was sent to before (then only the new requests go, and the order there is kept). Problem files the far machine lacks are pushed from this one. The pool stays here, marked sent.",
       obj({ pool: POOL, to: str("The machine to send it to (list_pools names them; local is the machine serving this page)."),

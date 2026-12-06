@@ -18,7 +18,7 @@ import threading
 from pathlib import Path
 
 from tres.core.pool import (LogArchive, Pool, PoolError, node_name, pool_key, read_statuses,
-                            registered_pools)
+                            registered_pools, shown)
 from tres.core.priority import (Priority, Ranking, op_clear, op_first, op_park, op_pause, op_stop,
                                 op_unpark, op_unpause, validate_selector)
 from tres.core.utils import REPO_ROOT
@@ -365,22 +365,15 @@ class PoolApi:
     def get_status(self, q):
         v = self.view()
         w, cur, errs = self._work, v["cur"], v["errors"]
-        sts = read_statuses(self.pool)
-        alive = [s for s in sts if s.get("state") != "exited" and not s.get("silent")]
+        sts = shown(read_statuses(self.pool))          # a runner that exited or was killed is out of view
+        alive = [s for s in sts if not s.get("silent")]
         return {"pool": self.root, "name": self.pool.meta().get("name"), "attempts": len(w.attempts),
                 **self.counts(), "shared": self.pool.shared,
                 "duplicates": sum(w.duplicates.values()), "runners": sts, "alive": len(alive),
                 "priority": {k: cur.get(k) for k in ("version", "pause", "stop", "tiers", "park", "first", "by")},
                 "priority_errors": errs, "cpu": self.pool.cpu(),
                 "uno": {k: {"build": b["build"]} for k, b in self.pool.uno_bindings().items()},
-                "tags": self._tag_list(w), "sent": self.pool.sends()[-10:], "received": self.pool.receipts()[-10:],
-                "cleared": self._cleared()}
-
-    def _cleared(self) -> int:
-        try:
-            return sum(1 for f in os.scandir(self.pool.path("status.d", "cleared")) if f.name.endswith(".json"))
-        except OSError:
-            return 0
+                "tags": self._tag_list(w), "sent": self.pool.sends()[-10:], "received": self.pool.receipts()[-10:]}
 
     def _tag_list(self, w) -> list:
         if self._tags[0] != len(w.request_ids):
@@ -552,7 +545,7 @@ class PoolApi:
         for st in read_statuses(self.pool):
             if st.get("runner") == runner:
                 return st
-        raise ApiFail(404, f"no runner {runner!r} in this pool")
+        raise ApiFail(404, f"no runner {runner!r} in this pool (a runner that left is gone)")
 
     def post_runner_stop(self, q, body):
         """SIGTERM to a runner on this machine, checked: its status names it here, and the process
@@ -587,11 +580,6 @@ class PoolApi:
         write_atomic(self.pool.path("drain.d", job), f"drain requested via {via_of(body)}\n")
         append_event(self.pool, "runner-drain", node=node_name(), job="mc", via=via_of(body), runner=st["runner"])
         return {"runner": st["runner"], "drain": job}
-
-    def post_runners_clear(self, q, body):
-        """Exited runners out of the table (kept in status.d/cleared/ as the record)."""
-        from tres.core.pool import clear_exited
-        return {"cleared": clear_exited(self.pool, via=via_of(body))}
 
     # ---- sending the work to another machine (tres/ui/send.py) ----
     def get_export_work(self, q):
