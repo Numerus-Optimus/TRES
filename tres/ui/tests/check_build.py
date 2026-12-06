@@ -59,6 +59,7 @@ def run(ctx) -> Checks:
             c(f"refused: {why}", why in str(ex), str(ex))
     e = library.expand_configs({"matrix": None, "list": [{"preset": "ipopt", "hessian_model": "bogus"}]}, "2.9.3")
     c("an invalid option value is reported, not requested", not e["configs"] and e["errors"], e)
+    options_checks(c)
     chosen = library.choose({"set": "problems/sets/hs_model_all.json", "names": ["hs071", "hs001"]})
     c("choose by names", sorted(p.name for p in chosen) == ["hs001.nl", "hs071.nl"])
     c("choose by filters", all(library.problems("problems/sets/hs_model_all.json")[0] for _ in [0])
@@ -168,6 +169,85 @@ def run(ctx) -> Checks:
         except ApiFail as ex:
             c("a helper with no folder for new pools refuses to make one", ex.status == 409, str(ex))
     return c
+
+
+CANON = [("double", 1e-8, "1e-08"), ("double", "1e-3", "0.001"), ("double", 1e10, "10000000000"), ("double", "1E+16", "1e+16"),
+         ("double", 0.0001, "0.0001"), ("double", "-0", "0"), ("double", "2.50", "2.5"), ("double", "inf", "inf"),
+         ("integer", "7", "7"), ("integer", 2.5, "3"), ("integer", "-2.5", "-2"), ("boolean", True, "true")]
+RANGES = [({"range": [1e-8, 1e-4], "n": 5, "scale": "log"}, "double", ["1e-08", "1e-07", "1e-06", "1e-05", "0.0001"]),
+          ({"range": [0.1, 0.9], "n": 3, "scale": "linear"}, "double", ["0.1", "0.5", "0.9"]),
+          ({"range": [1, 3], "n": 5}, "integer", ["1", "2", "3"]), ({"range": [5, 5], "n": 1}, "double", ["5"])]
+
+
+def options_checks(c: Checks) -> None:
+    """Any UNO option in Build (plans/build_options.md): values, ranges, what is settable, the
+    product with presets, the options UNO would ignore, constraints, the caps."""
+    import time
+    from tres.core.pool import config_id
+    from tres.core.search_space import all_configs
+    meta = {"double": {"kind": "double"}, "integer": {"kind": "integer"}, "boolean": {"kind": "boolean", "values": ["true", "false"]}}
+    got = [library.canon_value("x", meta[k], v) for k, v, _ in CANON]
+    c("values written one way (the page writes them the same)", got == [w for _, _, w in CANON], list(zip(got, CANON)))
+    notes: list = []
+    got = [library.range_points("x", meta[k], spec, notes) for spec, k, _ in RANGES]
+    c("ranges: log and linear points, ends exact; integers rounded and deduplicated (said)", got == [w for _, _, w in RANGES]
+      and any("distinct integers" in n for n in notes), (got, notes))
+    ids = lambda cs: {config_id(x) for x in cs}
+    dflt = library.expand_configs(library.defaults()["configs"], "2.9.3")
+    c("the default (six ingredients, every value): 180, the same configurations (ids) as before", dflt["counts"]["configs"] == 180
+      and ids(dflt["configs"]) == ids(library.expand_configs("all", "2.9.3")["configs"]) == ids(all_configs(include_deferred=False)))
+    ings = {k: "all" for k in library.ingredients()}
+    ings["hessian_model"] = ["exact", "LBFGS", "LSR1", "identity"]
+    spec = {"options": {**ings, "TR_radius": {"range": [1, 100], "n": 3, "scale": "log"}}, "presets": ["ipopt"]}
+    e = library.expand_configs(spec, "2.9.3")
+    tr = next((x for x in e["inactive"] if x["option"] == "TR_radius"), {})
+    c("TR_radius over 1, 10, 100 with four Hessians and ipopt: 435 configurations (144 deferred); UNO ignores TR_radius in 291 "
+      "(a line search), 194 of them duplicates", e["counts"]["configs"] == 435 and e["counts"]["deferred"] == 144
+      and tr.get("configs") == 291 and tr.get("duplicates") == 194 and tr.get("reason") == "not read" and tr.get("decision") == "keep",
+      (e["counts"], tr))
+    m = library.expand_configs({**spec, "inactive": {"TR_radius": "merge"}}, "2.9.3")
+    legacy = ids(library.expand_configs({"matrix": {"hessian_model": ["exact", "LBFGS", "LSR1", "identity"]}}, "2.9.3")["configs"])
+    ls = [x for x in m["configs"] if x.get("globalization_mechanism") == "LS"]
+    c("…merged: 241, and the line-search ones are today's configurations (their ids)", m["counts"]["configs"] == 241
+      and m["counts"]["merged"] == 194 and ls and ids(ls) <= legacy, m["counts"])
+    for bad, why in (({"options": {"TR_radius": {"range": [0, 1], "n": 3, "scale": "log"}}}, "both ends > 0"),
+                     ({"options": {"TR_radius": {"range": [1, 2], "n": 0}}}, "points"),
+                     ({"options": {"TR_radius": {"range": [1, 2], "n": 101}}}, "points"),
+                     ({"options": {"TR_radius": ["abc"]}}, "not a number"),
+                     ({"options": {"logger": ["INFO"]}}, "not varied"), ({"options": {"time_limit": [5]}}, "not varied"),
+                     ({"options": {"nope_option": [1]}}, "unknown UNO option"),
+                     ({"options": {"hessian_model": ["nope"]}}, "unknown value"),
+                     ({"options": {**ings, "TR_radius": {"range": [1, 2], "n": 100}, "LS_backtracking_ratio": {"range": [0.1, 0.9], "n": 9}}},
+                      "at most 10,000"),
+                     ({"options": {}, "matrix": "all"}, "not both")):
+        try:
+            library.expand_configs(bad, "2.9.3")
+            c(f"refused: {why}", False)
+        except library.LibraryError as ex:
+            c(f"refused: {why}", why in str(ex), str(ex))
+    e = library.expand_configs({"options": {"globalization_mechanism": "all", "TR_radius": [-1]}}, "2.9.3")
+    c("TR_radius = -1: refused with a trust region (UNO's rule), kept with a line search", len(e["configs"]) == 1
+      and e["configs"][0]["globalization_mechanism"] == "LS" and any("TR_radius=-1" in x and "refused" in x for x in e["errors"]),
+      (e["configs"], e["errors"]))
+    e = library.expand_configs({"options": {"max_iterations": [-1]}}, "2.9.3")
+    c("max_iterations = -1: refused (unsigned)", not e["configs"] and e["errors"], e["errors"])
+    e = library.expand_configs({"options": {"TR_radius": [1, 10]}}, "2.9.3")
+    c("TR_radius alone: two configurations; with no ingredients UNO picks its preset, so nothing counts as ignored",
+      e["counts"]["configs"] == 2 and not e["inactive"], e)
+    e = library.expand_configs({"options": {"linear_solver": ["MA57"]}, "product": False, "presets": ["ipopt", "filtersqp"]}, "2.9.3")
+    c("presets with the other rows (the product off): each preset with linear_solver", sorted(map(str, e["configs"])) ==
+      sorted(map(str, [{"preset": "ipopt", "linear_solver": "MA57"}, {"preset": "filtersqp", "linear_solver": "MA57"}])), e["configs"])
+    t0 = time.time()
+    e = library.expand_configs({"options": {**{k: "all" for k in library.ingredients()}, "TR_radius": {"range": [0.1, 100], "n": 8, "scale": "log"},
+                                            "LS_backtracking_ratio": {"range": [0.2, 0.8], "n": 5}}}, "2.9.3")
+    dt = time.time() - t0
+    c("9,600 combinations (7,200 run), checked and analysed, in under 3 s", e["counts"]["asked"] == 9600
+      and e["counts"]["configs"] == 7200 and dt < 3, (e["counts"], dt))
+    rows = library.space()["options"]
+    off = {k for k, v in rows.items() if not v["settable"]}
+    c("every option listed (140); not varied: output, the preset, free text, time_limit, single-valued, not in 2.9.3",
+      len(rows) == 140 and {"logger", "preset", "option_file", "time_limit", "barrier_function", "filter_type"} <= off
+      and rows["TR_radius"]["settable"] and rows["hessian_model"]["kind"] == "ingredient", sorted(off))
 
 
 def activity_checks(c: Checks) -> None:
