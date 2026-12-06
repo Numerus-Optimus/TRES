@@ -11,12 +11,19 @@ numbers are the helper's alone. The budget (plans/frontend.md, "Light enough for
   rerank         the first refresh after a new version of the order        <= RERANK_S
 
     python -m tres.ui.tests.check_light          # also prints the numbers
+    python -m tres.ui.tests.check_light --pool DIR   # the same refreshes on an existing pool,
+                                                     # read-only (nothing appended, no new order)
+
+The helper listens on a Unix socket in a private folder (never a TCP port: on a cluster's login
+node any user could reach one). TRES_SYNTH_CACHE moves the synthetic pool (e.g. to /tmp there).
 """
 from __future__ import annotations
 
+import argparse
 import http.client
 import json
 import os
+import socket
 import statistics
 import subprocess
 import sys
@@ -27,7 +34,7 @@ from pathlib import Path
 from tres.core.pool import Work, pool_key
 from tres.core.priority import Priority, op_first
 from tres.core.tests import synth_pool
-from tres.ui.tests.common import Checks, free_port, main_for
+from tres.ui.tests.common import Checks, main_for
 
 REPO = Path(__file__).resolve().parents[3]
 WARM_S, MEMORY_MB, COLD_S, RERANK_S = 0.1, 500, 6.0, 1.5
@@ -47,15 +54,28 @@ def peak_mb(pid: int) -> float:
     return float("nan")
 
 
+class _UnixConn(http.client.HTTPConnection):
+    def __init__(self, path, **kw):
+        super().__init__("localhost", **kw)
+        self._path = str(path)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self._path)
+
+
 class Helper:
-    """python -m tres.ui.serve on a free port, as its own process."""
+    """python -m tres.ui.serve on a Unix socket in a private temporary folder, as its own process."""
 
     def __init__(self, pool_root: Path, env: dict):
-        self.port = free_port()
+        self.port = 8899                                   # the Host it answers to (no TCP port opened)
+        self._dir = tempfile.mkdtemp(prefix="tres-light-sock-")
+        self.sock = Path(self._dir) / "mc.sock"
         self.proc = subprocess.Popen(
-            [sys.executable, "-m", "tres.ui.serve", "--no-llm", "--quiet", "--port", str(self.port),
-             "--pool", str(pool_root)], cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True)
+            [sys.executable, "-m", "tres.ui.serve", "--no-llm", "--quiet", "--socket", str(self.sock),
+             "--public-port", str(self.port), "--idle-exit", "600", "--pool", str(pool_root)],
+            cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.token = None
         t0 = time.time()
         while time.time() - t0 < 60 and self.token is None:
@@ -68,7 +88,7 @@ class Helper:
             raise RuntimeError("the helper did not start")
 
     def get(self, path: str):
-        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=120)
+        c = _UnixConn(self.sock, timeout=120)
         c.request("GET", path, headers={"Host": f"127.0.0.1:{self.port}", "X-TRES-Token": self.token})
         r = c.getresponse()
         body = r.read()
@@ -81,6 +101,8 @@ class Helper:
             self.proc.wait(10)
         except subprocess.TimeoutExpired:
             self.proc.kill()
+        import shutil
+        shutil.rmtree(self._dir, ignore_errors=True)
 
 
 def refresh(h: Helper, key: str, since: str | None) -> tuple[float, dict]:
@@ -123,6 +145,26 @@ def measure() -> dict:
     return out
 
 
+def measure_existing(root: Path) -> dict:
+    """The same refreshes on an existing pool, read-only: cold, 10 warm (whatever runners add
+    meanwhile), peak memory."""
+    key = pool_key(Path(root))
+    with tempfile.TemporaryDirectory(prefix="tres-light-") as reg:
+        env = {**os.environ, "TRES_POOL_REGISTRY": reg, "TRES_HUB_NO_REMOTE": "1"}
+        h = Helper(Path(root), env)
+        try:
+            cold, d = refresh(h, key, None)
+            warm = []
+            for _ in range(TICKS):
+                time.sleep(1)
+                warm.append(refresh(h, key, None)[0])
+            return {"pool": str(root), "attempts": d["status"]["attempts"], "done": d["status"]["done"],
+                    "cold_s": cold, "warm_median_s": statistics.median(warm), "warm_max_s": max(warm),
+                    "peak_mb": peak_mb(h.proc.pid)}
+        finally:
+            h.stop()
+
+
 def run(ctx) -> Checks:
     c = Checks("light")
     m = measure()
@@ -141,4 +183,10 @@ def run(ctx) -> Checks:
 
 
 if __name__ == "__main__":
-    main_for(run)
+    ap = argparse.ArgumentParser(allow_abbrev=False)
+    ap.add_argument("--pool", help="measure this existing pool, read-only, instead of the checks")
+    a = ap.parse_args()
+    if a.pool:
+        print(json.dumps({k: (round(v, 3) if isinstance(v, float) else v) for k, v in measure_existing(Path(a.pool)).items()}))
+    else:
+        main_for(run)
