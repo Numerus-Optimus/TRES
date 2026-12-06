@@ -269,7 +269,28 @@ def run(ctx) -> Checks:
 
         independence(c, tmp)
         back_compat(c, tmp)
+        signals(c, tmp)
     return c
+
+
+def signals(c: Checks, tmp: Path) -> None:
+    """A helper in the foreground stops cleanly on SIGTERM, and on SIGINT even when it was started
+    with SIGINT ignored (setsid nohup ... &): its socket goes with it."""
+    import signal as _signal
+    for sig, ignore in ((_signal.SIGTERM, False), (_signal.SIGINT, True)):
+        sock = tmp / f"sig-{sig}" / "mc.sock"
+        p = subprocess.Popen([sys.executable, "-m", "tres.ui.serve", "--no-llm", "--quiet", "--socket", str(sock),
+                              "--public-port", "8816"], cwd=REPO, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             preexec_fn=(lambda: _signal.signal(_signal.SIGINT, _signal.SIG_IGN)) if ignore else None)
+        up = wait_for(lambda: sock.exists(), 30, 0.1)
+        p.send_signal(sig)
+        try:
+            code = p.wait(15)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            code = None
+        c(f"a helper stops cleanly on {sig.name}{' (started with SIGINT ignored)' if ignore else ''}, its socket removed",
+          up and code == 0 and not sock.exists(), (up, code, sock.exists()))
 
 
 def back_compat(c: Checks, tmp: Path) -> None:

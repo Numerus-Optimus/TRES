@@ -168,6 +168,12 @@ def checks(c: Checks, tmp: Path) -> None:
     c("…and the ended jobs hold their node hours", len(jc.ended()) == len(subs) and sum(e["node_hours"] for e in jc.ended()) > 0,
       [(e["job"], e["node_hours"], e["from"]) for e in jc.ended()])
     c("a requeued job (same id) does not chain twice", jc.chain(first["job"], work_left=True) is None)
+    outs = sorted(f.name for f in chain.path("log.d").glob("tres-chain-1.o*"))
+    c("each job writes its own output file in the pool (<name>.o<number>), not one per slot", len(outs) >= len(subs) - 1, outs)
+    fj = fake_pbs.jobs_of(tmp / "pbs")
+    c("no email from the jobs (-m n), private pool: the default umask", all(fj[e["job"].split(".")[0]].get("mail") == "n" for e in subs)
+      and all(fj[e["job"].split(".")[0]].get("umask") == 0o022 for e in subs), [(e["job"], fj[e["job"].split(".")[0]].get("umask")) for e in subs])
+    c("ended jobs say so", all(e.get("state") == "ended" for e in jc.ended()))
 
     # ---- stop now; drain ----
     os.environ["FAKE_UNO_SLEEP"] = "0.5"
@@ -190,6 +196,18 @@ def checks(c: Checks, tmp: Path) -> None:
               and any(e.get("reason") == "drain" for e in exited), exited)
         else:
             c("now: PBS stopped the runner (SIGTERM)", any(e.get("reason") == "sigterm" for e in exited), exited)
+    # a shared pool (a setgid folder): its jobs' output is group-writable too
+    os.environ["FAKE_PBS_MAX_RUN"] = "0"
+    proj = tmp / "project"
+    proj.mkdir()
+    os.chmod(proj, 0o2770)
+    sp = Pool.init(proj / "shared", uno_bin=fake_bin(tmp / "bin-shared"), seed=8)
+    jsp = Jobs(sp)
+    limits(jsp, max_jobs=1)
+    sj = jsp.submit(via="page")["job"]
+    c("a shared pool's jobs are submitted with umask 007 (output 660)", fake_pbs.jobs_of(tmp / "pbs")[sj.split(".")[0]].get("umask") == 0o007)
+    jsp.stop(sj, "now", via="page")
+    os.environ["FAKE_PBS_MAX_RUN"] = "6"
     # a paused pool: the runner does not chain
     p = make_pool(tmp, "paused", problems=2)
     Priority(p).apply(op_pause, via="check", change="pause")

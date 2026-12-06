@@ -852,9 +852,10 @@ def main(argv=None) -> int:
         with os.fdopen(fd, "w") as fh:
             fh.write(cfg.token + "\n")
 
-        def _term(*_):
-            threading.Thread(target=httpd.shutdown, daemon=True).start()
-        signal.signal(signal.SIGTERM, _term)
+    def _term(*_):                  # any helper: SIGTERM and Ctrl-C stop it cleanly (its socket removed)
+        threading.Thread(target=httpd.shutdown, daemon=True).start()
+    signal.signal(signal.SIGTERM, _term)
+    signal.signal(signal.SIGINT, _term)       # also when started with SIGINT ignored (setsid nohup ... &)
     port = args.public_port if args.socket else args.port
     url = f"http://127.0.0.1:{port}/?token={cfg.token}"
     print(f"TRES front end: {url}" + (f"  (listening on {args.socket})" if args.socket else ""))

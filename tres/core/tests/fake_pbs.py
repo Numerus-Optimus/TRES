@@ -167,8 +167,15 @@ def _start(d: Path, j: dict) -> None:
                 "TRES_QDEL": str(d / "bin" / "qdel"), "FAKE_PBS_DIR": str(d),
                 "PATH": f"{d / 'bin'}{os.pathsep}{env.get('PATH', '')}"})
     out = j.get("out") or str(d / f"{j['n']}.out")
+    if out.endswith("/") or Path(out).is_dir():           # a folder: <name>.o<number>, as PBS names it
+        out = str(Path(out) / f"{j['name']}.o{j['n']}")
     Path(out).parent.mkdir(parents=True, exist_ok=True)
-    with open(out, "ab") as fh:
+    old = os.umask(j.get("umask", 0o022))
+    try:
+        fh = open(out, "ab")
+    finally:
+        os.umask(old)
+    with fh:
         p = subprocess.Popen(["bash", "-c", 'bash "$0"; echo $? > "$1"', j["script"], str(d / f"{j['n']}.exit")],
                              cwd=j["cwd"], env=env, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                              start_new_session=True)
@@ -183,7 +190,7 @@ def qsub(argv) -> int:
     d = _dir()
     tick(d)
     j = {"account": "", "queue": "workq", "select": "1:ncpus=1", "walltime_s": None, "name": None, "out": None,
-         "depend": [], "vars": {}, "user_hold": False, "rerun": "n"}
+         "depend": [], "vars": {}, "user_hold": False, "rerun": "n", "umask": 0o022, "mail": "a"}
     i, script = 0, None
     while i < len(argv):
         a = argv[i]
@@ -200,12 +207,18 @@ def qsub(argv) -> int:
                 j["out"] = v
             elif a == "-r":
                 j["rerun"] = v
+            elif a == "-m":
+                j["mail"] = v
             elif a == "-W":
                 m = re.fullmatch(r"depend=afterany:(.+)", v)
-                if not m:
+                u = re.fullmatch(r"umask=(0?[0-7]{3})", v)
+                if m:
+                    j["depend"] = [x.split("@")[0] for x in m.group(1).split(":")]
+                elif u:
+                    j["umask"] = int(u.group(1), 8)
+                else:
                     print(f"qsub: illegal -W value {v}", file=sys.stderr)
                     return 2
-                j["depend"] = [x.split("@")[0] for x in m.group(1).split(":")]
             elif a == "-l":
                 for part in v.split(","):
                     k, _, val = part.partition("=")
@@ -258,6 +271,7 @@ def _fmt(j: dict, scale: float) -> str:
         lines.append("    depend = afterany:" + ":".join(f"{x}@fake" for x in j["depend"]))
     lines.append(f"    Hold_Types = {'u' if j.get('user_hold') else 's' if j['state'] == 'H' else 'n'}")
     lines.append(f"    Rerunable = {'True' if j.get('rerun') == 'y' else 'False'}")
+    lines.append(f"    Mail_Points = {j.get('mail', 'a')}")
     lines.append(f"    Resource_List.select = {j['select']}")
     lines.append(f"    Resource_List.walltime = {_hms(j['walltime_s'])}")
     if j.get("start"):

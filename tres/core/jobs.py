@@ -276,7 +276,8 @@ class Jobs:
             info = self._ended_hours(job, s)
             make_dir(self.dir / "ended")
             write_atomic(self.dir / "ended" / f"{job_number(job)}.json",
-                         json.dumps({**{k: v for k, v in s.items() if k not in ("slot", "next")}, **info, "closed": iso()}, indent=1) + "\n")
+                         json.dumps({**{k: v for k, v in s.items() if k not in ("slot", "next")}, **info, "state": "ended",
+                                     "closed": iso()}, indent=1) + "\n")
             nxt = s.get("next") if isinstance(s.get("next"), dict) else None
             if nxt and nxt.get("job") and pbs_job_gone(nxt["job"]) is not True:
                 self._write_slot(name, {**nxt, "chained_from": job})      # the chain goes on in this slot
@@ -291,7 +292,7 @@ class Jobs:
         info = self._ended_hours(rec["job"], rec)
         make_dir(self.dir / "ended")
         write_atomic(self.dir / "ended" / f"{job_number(rec['job'])}.json",
-                     json.dumps({**rec, **info, "closed": iso()}, indent=1) + "\n")
+                     json.dumps({**rec, **info, "state": "ended", "closed": iso()}, indent=1) + "\n")
 
     # ---- submitting ----
     def _check_caps(self, lim: dict, extra: float) -> None:
@@ -338,9 +339,14 @@ class Jobs:
             else:
                 name = into_slot
             job_name = f"tres-{self.pool.meta().get('name', 'pool')}-{name.split('-')[1]}"[:200]
+            make_dir(self.pool.path("log.d"))
+            # output: a folder, so PBS names each job's file <name>.o<number> (one per job, not one per
+            # slot); group-writable in a shared pool (Improv's default qsub arguments say umask 0022);
+            # no email (pool_job.pbs asks for one at the end, -m ae)
             args = [pbs("qsub"), "-A", lim["account"], "-q", lim["queue"], "-l", f"select={lim['select']}",
-                    "-l", f"walltime={lim['walltime']}", "-N", job_name, "-r", "n",
-                    "-o", str(self.pool.path("log.d", f"{job_name}.out")), "-j", "oe",
+                    "-l", f"walltime={lim['walltime']}", "-N", job_name, "-r", "n", "-m", "n",
+                    "-o", str(self.pool.path("log.d")) + "/", "-j", "oe",
+                    *(["-W", "umask=007"] if self.pool.shared else []),
                     "-v", ",".join([f"POOL={self.pool.root}", f"TRES_CHECKOUT={Path(checkout or REPO_ROOT)}",
                                     f"TRES_CORES={lim['cores']}"])]
             if after:

@@ -414,6 +414,9 @@ def shared_pools(c: Checks, tmp: Path) -> None:
       r.returncode == 0 and rd.returncode == 0 and not bad_f and not bad_d and {"status.d", "results.d", "events.d", "logs.d",
       "live.d", "priority.d", "requests.d", "uno.d", "cpu.json", "drain.d", "reports"} <= kinds,
       (r.stderr[-300:], bad_f[:6], bad_d[:6], sorted(kinds)))
+    sts = [json.loads(f.read_text()) for f in sp.path("status.d").glob("*.json")]
+    c("a runner's own solves are not counted as duplicates when it reads its file back",
+      sts and all(s["counts"]["duplicates"] == 0 and s["counts"]["done"] == 9 for s in sts), [s["counts"] for s in sts])
     c("... and claims are made group-writable too (a claim file while held)",
       stat.S_IMODE(os.stat(_claim_probe(sp)).st_mode) == 0o660)
 

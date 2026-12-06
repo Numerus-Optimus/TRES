@@ -784,6 +784,7 @@ class Work:
         self.solves: dict = {}        # sid -> {...}
         self.attempts: dict = {}      # "sid@round" -> (sid, round)
         self.done: dict = {}          # attempt -> first row (slim: a Done record)
+        self._mine: set = set()       # attempts this process recorded (mark_done): not duplicates when read back
         self.duplicates: dict = {}    # attempt -> extra row count
         self.request_ids: list = []
         self.errors: list = []
@@ -861,7 +862,9 @@ class Work:
         """A row this process wrote itself (a runner's finished solve); False if already done."""
         if attempt in self.done:
             return False
-        self.done[sys.intern(attempt)] = self._record(row)
+        attempt = sys.intern(attempt)
+        self.done[attempt] = self._record(row)
+        self._mine.add(attempt)
         return True
 
     def read_results(self, on_row=None) -> list:
@@ -893,6 +896,11 @@ class Work:
                 if not a:
                     continue
                 a = sys.intern(a)
+                if a in self._mine:               # this process's own row, read back from its file
+                    self._mine.discard(a)
+                    if on_row is not None:
+                        on_row(row)
+                    continue
                 if a in self.done:
                     self.duplicates[a] = self.duplicates.get(a, 0) + 1
                     if not self.slim:
