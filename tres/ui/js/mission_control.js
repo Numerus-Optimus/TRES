@@ -90,7 +90,8 @@ const tresMission = (() => {
     const rate = alive.reduce((t, r) => t + (Number(r.rate_per_min) || 0), 0);
     const eta = rate > 0 ? s.pending / rate * 60 : null;
     $("mc-summary").textContent =
-      `${s.name}: ${fmt(s.done)} of ${fmt(s.attempts)} solves done (${pct}%), ${fmt(s.pending)} to go, ${s.alive} runner(s) alive`
+      `${s.name}: ${fmt(s.done)} of ${fmt(s.attempts)} solves done (${pct}%), ${fmt(s.pending)} to go`
+      + (s.parked ? ` (${fmt(s.parked)} parked)` : "") + `, ${s.alive} runner(s) alive`
       + (rate ? `; ${fmt(Math.round(rate))} solves/min, about ${minutes(eta)} left` : "")
       + `; order version ${p.version || 0}${p.pause ? ", PAUSED" : ""}${p.stop ? ", STOP" : ""}`;
     const oc = $("mc-outcomes");

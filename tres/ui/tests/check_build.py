@@ -105,6 +105,20 @@ def run(ctx) -> Checks:
                 st, d3 = api("POST", "/api/pool/add", {"dry_run": True, "problems": {"set": "problems/sets/hs_model_all.json", "names": ["hs071"]},
                                                        "configs": {"matrix": None, "presets": ["ipopt"]}, "again": True})
                 c("…and again: a new round", st == 200 and d3["new"] == 1, d3)
+                c("…the estimate says how long on this machine (runners here)", d3["estimate"].get("minutes_here") is not None, d3["estimate"])
+                st, _ = api("POST", "/api/pool/priority", {"op": "park", "selector": {"tags": ["b1"]}, "via": "page"})
+                st2, ov = api("GET", "/api/pool/overview")
+                st3, ps = api("GET", "/api/pools")
+                mine = next((x for x in ps["pools"] if x["path"] == str(pool.root)), {})
+                c("parked attempts counted: the status and the pool list (live, not a runner's last snapshot)", st == st2 == st3 == 200
+                  and ov["status"]["parked"] == 4 and ov["status"]["pending"] >= 4 and mine.get("parked") == 4
+                  and mine.get("pending") == ov["status"]["pending"] and mine.get("shared") is False, (ov["status"].get("parked"), mine))
+                from tres.ui.pool_api import PoolApi
+                pb = PoolApi(str(pool.root), {"account": "x", "queue": "debug"})
+                pb.work()
+                est = pb._estimate(10, "problems/sets/hs_model_all.json", 10.0)
+                c("…on a PBS machine the estimate gives no minutes on its login node (jobs only)", "minutes_here" not in est
+                  and est["solve_seconds"] > 0, est)
             st, d = api("POST", "/api/pool/add", {"dry_run": True, "problems": {"paths": fx_probs[:1] + ["problems/HS_model/nope.nl"]},
                                                   "configs": "all"})
             c("dry run lists problem files missing here", st == 400 or (st == 200 and "nope" in d["missing"]), d)

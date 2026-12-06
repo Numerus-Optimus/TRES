@@ -90,13 +90,19 @@ class PoolIndex:
         state = "running" if alive else ("stopped" if sts else "not run yet")
         return {"key": key, "name": meta.get("name") or Path(root).name, "path": root, "state": state,
                 "alive": len(alive), "runners": len(sts), "done": counts.get("done"),
-                "pending": counts.get("pending"), "last": (latest or {}).get("time") or meta.get("created"),
+                "pending": counts.get("pending"), "parked": counts.get("parked"),
+                "shared": meta.get("share") == "group",
+                "last": (latest or {}).get("time") or meta.get("created"),
                 "age_s": None if latest is None else latest.get("age_s")}
 
     def list(self) -> dict:
         """The pools (running first, then the most recently active) and the one to show first: the
         helper's own pool, else the most recently active running one, else the most recent."""
         pools = [self.summary(k, p) for k, p in self.paths().items()]
+        for x in pools:                       # a pool this helper has read: its live counts, not a runner's last snapshot
+            api = self._apis.get(x["key"])
+            if api is not None and api._work is not None:
+                x.update(api.counts())
         pools.sort(key=lambda x: x["last"] or "", reverse=True)
         pools.sort(key=lambda x: x["state"] != "running")
         for x in pools:
@@ -304,13 +310,24 @@ class PoolApi:
                 return 409, {"error": str(e)}
 
     # ---- reading ----
+    def counts(self) -> dict:
+        """Done, pending and parked (pending attempts whose solve is parked), from the cached view."""
+        with self._lock:
+            v = self.view()
+            w, rk = self._work, v["rk"]
+            if "parked" not in v:                 # once per view (requests and order version)
+                v["parked"] = [a for a in v["order"] if rk.parked(w.attempts[a][0])]
+            done = w.done
+            return {"done": len(done), "pending": len(w.attempts) - len(done),
+                    "parked": sum(1 for a in v["parked"] if a not in done)}
+
     def get_status(self, q):
         v = self.view()
         w, cur, errs = self._work, v["cur"], v["errors"]
         sts = read_statuses(self.pool)
         alive = [s for s in sts if s.get("state") != "exited" and not s.get("silent")]
         return {"pool": self.root, "name": self.pool.meta().get("name"), "attempts": len(w.attempts),
-                "done": len(w.done), "pending": len(w.attempts) - len(w.done),
+                **self.counts(), "shared": self.pool.shared,
                 "duplicates": sum(w.duplicates.values()), "runners": sts, "alive": len(alive),
                 "priority": {k: cur.get(k) for k in ("version", "pause", "stop", "tiers", "park", "first", "by")},
                 "priority_errors": errs, "cpu": self.pool.cpu(),
@@ -621,9 +638,11 @@ class PoolApi:
         cores = d.get("cores") or {}
         ci, here = int(cores.get("improv", 127)), os.cpu_count() or 1
         sh = new * per / 3600
-        return {"per_solve_s": round(per, 4), "from": src, "solve_seconds": round(new * per, 3),
-                "solve_hours": round(sh, 6), "cores_improv": ci, "node_hours_improv": round(sh / ci, 6),
-                "cores_here": here, "minutes_here": round(sh * 60 / here, 3)}
+        out = {"per_solve_s": round(per, 4), "from": src, "solve_seconds": round(new * per, 3),
+               "solve_hours": round(sh, 6), "cores_improv": ci, "node_hours_improv": round(sh / ci, 6)}
+        if not self.pbs:                      # runners here: how long on this machine (never on a PBS login node)
+            out.update(cores_here=here, minutes_here=round(sh * 60 / here, 3))
+        return out
 
     def _add(self, body):
         a = self._work_args(body)

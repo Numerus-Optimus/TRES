@@ -143,10 +143,10 @@ def push_problems(remote: Remote, *, yes, dry, all_files=False, only=None) -> in
     dest = remote.cfg["cluster_checkout"].rstrip("/")
     remote.mkdir(dest + "/problems", dry=dry)
     if only is not None:
-        root = (REPO_ROOT / "problems").resolve()
+        root = REPO_ROOT / "problems"
         rel = []
-        for x in only:
-            f = (REPO_ROOT / str(x)).resolve()
+        for x in only:                        # by name, not resolved: problems/ may hold links
+            f = Path(os.path.normpath(REPO_ROOT / str(x)))
             if root not in f.parents or f.suffix != ".nl" or not f.is_file():
                 raise PoolError(f"not a problem file here: {x}")
             rel.append(str(f.relative_to(REPO_ROOT)))
