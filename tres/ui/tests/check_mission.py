@@ -270,6 +270,7 @@ def run(ctx) -> Checks:
 
         independence(c, tmp)
         back_compat(c, tmp)
+        snapshot_counts(c, tmp)
         signals(c, tmp)
     return c
 
@@ -292,6 +293,19 @@ def signals(c: Checks, tmp: Path) -> None:
             code = None
         c(f"a helper stops cleanly on {sig.name}{' (started with SIGINT ignored)' if ignore else ''}, its socket removed",
           up and code == 0 and not sock.exists(), (up, code, sock.exists()))
+
+
+def snapshot_counts(c: Checks, tmp: Path) -> None:
+    """A pool the helper has not read is listed with its last runner's counts, marked as a snapshot;
+    once the order changes after it, as counted before later changes."""
+    from tres.core.priority import Priority, op_park
+    from tres.ui.pool_api import PoolIndex
+    pool = make_fixture_pool(tmp / "snap")
+    before = PoolIndex.summary(pool_key(pool.root), str(pool.root))
+    Priority(pool).apply(op_park({"tags": ["fx"]}), via="page", change="park fx")
+    after = PoolIndex.summary(pool_key(pool.root), str(pool.root))
+    c("the pool list's counts before a read: the last runner's (a snapshot), marked stale once the order changes after it",
+      before["counts"] == "snapshot" and before["counts_stale"] is False and after["counts_stale"] is True, (before, after))
 
 
 def back_compat(c: Checks, tmp: Path) -> None:

@@ -13,6 +13,7 @@ import getpass
 import json
 import os
 import re
+import time
 import threading
 from pathlib import Path
 
@@ -88,10 +89,25 @@ class PoolIndex:
         alive = [s for s in sts if s.get("state") != "exited" and not s.get("silent")]
         latest = max(sts, key=lambda s: s.get("time") or "", default=None)
         counts = (latest or {}).get("counts") or {}
+        stale = False
+        if latest is not None:              # the order or the work changed after that runner counted?
+            try:
+                versions = [int(f.name[:-5]) for f in os.scandir(pool.path("priority.d"))
+                            if f.name.endswith(".json") and f.name[:-5].isdigit()]
+            except OSError:
+                versions = []
+            if (max(versions, default=0) or None) != ((latest.get("priority") or {}).get("version") or None):
+                stale = True
+            try:
+                req = os.stat(pool.path("requests.d")).st_mtime
+                stale = stale or (time.time() - float(latest.get("age_s") or 0)) < req - 1
+            except (OSError, ValueError, TypeError):
+                pass
         state = "running" if alive else ("stopped" if sts else "not run yet")
         return {"key": key, "name": meta.get("name") or Path(root).name, "path": root, "state": state,
                 "alive": len(alive), "runners": len(sts), "done": counts.get("done"),
                 "pending": counts.get("pending"), "parked": counts.get("parked"),
+                "counts": "snapshot" if latest is not None else None, "counts_stale": stale,
                 "shared": meta.get("share") == "group",
                 "last": (latest or {}).get("time") or meta.get("created"),
                 "age_s": None if latest is None else latest.get("age_s")}
@@ -103,7 +119,7 @@ class PoolIndex:
         for x in pools:                       # a pool this helper has read: its live counts, not a runner's last snapshot
             api = self._apis.get(x["key"])
             if api is not None and api._work is not None:
-                x.update(api.counts())
+                x.update(api.counts(), counts="live", counts_stale=False)
         pools.sort(key=lambda x: x["last"] or "", reverse=True)
         pools.sort(key=lambda x: x["state"] != "running")
         for x in pools:
