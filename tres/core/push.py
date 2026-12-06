@@ -34,6 +34,9 @@ from .pool import Pool, PoolError
 from .utils import REPO_ROOT
 
 OWNER_ONLY = "Du=rwx,Dgo=,Fu=rw,Fgo="
+# code and problems: never writable by the group or others there, whatever this machine's umask
+# (here 002 makes files 664): in project space the project's group may read them, not change them
+NO_SHARED_WRITE = "go-w"
 
 
 class Remote:
@@ -59,7 +62,7 @@ class Remote:
             if r.returncode != 0:
                 print(f"(would create {path} on {self.host})")
             return
-        mode = "-m 700 " if private else ""
+        mode = "-m 700 " if private else f"-m {NO_SHARED_WRITE} "   # only the last folder; others stay
         r = self.run(f"mkdir -p {mode}{shlex.quote(path)}")
         if r.returncode != 0:
             raise PoolError(f"could not create {path} on {self.host}: {r.stderr.strip()}")
@@ -116,10 +119,10 @@ def push_code(remote: Remote, *, yes, dry, delete=False) -> None:
         lst = fh.name
     try:
         extra = ["--delete"] if delete else []
-        _push(remote, "code (tracked files)", ["--from0", f"--files-from={lst}"] + extra
-              + [f"{REPO_ROOT}/", remote.dest(dest + "/")], yes=yes, dry=dry)
-        _push(remote, "code (.git)", extra + [f"{REPO_ROOT}/.git/", remote.dest(dest + "/.git/")],
-              yes=yes, dry=dry)
+        _push(remote, "code (tracked files)", ["--from0", f"--files-from={lst}", f"--chmod={NO_SHARED_WRITE}"]
+              + extra + [f"{REPO_ROOT}/", remote.dest(dest + "/")], yes=yes, dry=dry)
+        _push(remote, "code (.git)", [f"--chmod={NO_SHARED_WRITE}"] + extra
+              + [f"{REPO_ROOT}/.git/", remote.dest(dest + "/.git/")], yes=yes, dry=dry)
     finally:
         os.unlink(lst)
 
@@ -140,7 +143,7 @@ def push_problems(remote: Remote, *, yes, dry, all_files=False) -> None:
         fh.write("\n".join(rel) + "\n")
         lst = fh.name
     try:
-        args = ([f"--files-from={lst}", "-r"] if all_files else [f"--files-from={lst}"])
+        args = ([f"--files-from={lst}", "-r"] if all_files else [f"--files-from={lst}"]) + [f"--chmod={NO_SHARED_WRITE}"]
         _push(remote, "problems", args + [f"{REPO_ROOT}/", remote.dest(dest + "/")], yes=yes, dry=dry)
     finally:
         os.unlink(lst)
