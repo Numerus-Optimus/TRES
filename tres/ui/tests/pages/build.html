@@ -6,7 +6,8 @@
 // The Build tab against a fixture pool: the default selection (all of hs_model_all × every
 // runnable combination), the product bar and the dry run, dropping an ingredient value, filters
 // and choosing problems, settings, the review, adding the work (logged as the user's), saved
-// selections, a new pool, and showing the form's options on the graph. Needs this checkout's
+// selections, a new pool, and showing the form's options on the graph; the Configurations' two
+// columns (a tick on the left is a row on the right, both ways; no presets). Needs this checkout's
 // problems/HS_model. Run by tres.ui.tests.run (group build).
 
 async function until(pred, ms = 10000) {
@@ -37,8 +38,7 @@ T.main(async () => {
     && /5 values/.test(d.querySelector('.b-orow[data-option="hessian_model"]').textContent));
   d.querySelector('#b-rows .b-chip[data-option="hessian_model"][data-value="zero"]').click();
   T.check("dropping a value narrows the combinations", /^144 configurations/.test($("b-ncfg").textContent) && $("b-n-configs").textContent === "144", $("b-ncfg").textContent);
-  d.querySelector('#b-presets input[data-preset="ipopt"]').click();
-  T.check("a preset adds one", $("b-n-configs").textContent === "145", $("b-n-configs").textContent);
+  T.check("no Add button, no Presets, no combine switch", !$("b-opt-add") && !$("b-presets") && !$("b-combine") && !d.querySelector(".b-presets"));
 
   d.querySelector('[data-b-sub="problems"]').click();
   $("b-search").value = "hs00";
@@ -57,7 +57,7 @@ T.main(async () => {
   $("b-tl").dispatchEvent(new w.Event("change"));
   T.check("settings in the form", B.spec.settings.tag === "page-build" && B.spec.settings.time_limit === 7, B.spec.settings);
   d.querySelector('[data-b-sub="review"]').click();
-  T.check("the review", await until(() => /Solves: 16,240: 16,240 new/.test($("b-review").textContent)), $("b-review").textContent);
+  T.check("the review", await until(() => /Solves: 16,128: 16,128 new/.test($("b-review").textContent)), $("b-review").textContent);
 
   try { w.localStorage.removeItem(w.tresBuild.TO_KEY); } catch (e) { /* none */ }
   $("b-add").click();
@@ -65,9 +65,9 @@ T.main(async () => {
     && /Stage/.test($("b-to").textContent) && /remember my choice/.test($("b-to").textContent));
   $("b-to-remember").checked = true;
   d.querySelector('[data-b-to="stage"]').click();
-  T.check("Add to Stage: the request is added, held in Stage", await until(() => /^added to fixture: request .*, 16,240 solves, 16,240 new, in Stage/.test($("b-note").textContent)), $("b-note").textContent);
+  T.check("Add to Stage: the request is added, held in Stage", await until(() => /^added to fixture: request .*, 16,128 solves, 16,128 new, in Stage/.test($("b-note").textContent)), $("b-note").textContent);
   const bd = await w.tres.queue.board({ columns: "stage", limit: 1 });
-  T.check("…the board's Stage holds the 16,240", bd.counts.stage === 16240, bd.counts);
+  T.check("…the board's Stage holds the 16,128", bd.counts.stage === 16128, bd.counts);
   T.check("…the choice remembered, and the bar says so", w.tresBuild.addTo() === "stage" && !$("b-to-note").hidden
     && /adds to Stage/.test($("b-to-note").textContent));
   $("b-tag").value = "page-build-2";
@@ -85,8 +85,8 @@ T.main(async () => {
   $("b-tag").dispatchEvent(new w.Event("change"));
   const reqs = await w.tres.queue.requests({});
   const mine = reqs.requests.find(r => (r.tags || []).includes("page-build"));
-  T.check("…as the page's, with the settings", mine && mine.via === "page" && mine.time_limit === 7 && mine.problems === 112 && mine.configs === 145, mine);
-  T.check("…and the dry run now finds it pending", await until(() => /^0 new, 0 already done, 16,240 already pending/.test($("b-dry").textContent)), $("b-dry").textContent);
+  T.check("…as the page's, with the settings", mine && mine.via === "page" && mine.time_limit === 7 && mine.problems === 112 && mine.configs === 144, mine);
+  T.check("…and the dry run now finds it pending", await until(() => /^0 new, 0 already done, 16,128 already pending/.test($("b-dry").textContent)), $("b-dry").textContent);
   T.check("the form's changes and the add are in the event log, as the user's", w.tresPage.eventLog.items.some(e => e.type === "build" && e.actor === "user")
     && w.tresPage.eventLog.items.some(e => e.type === "add" && e.actor === "user"));
 
@@ -103,15 +103,14 @@ T.main(async () => {
   $("b-create").click();
   T.check("create a pool: it is chosen", await until(() => /created the pool fresh/.test($("b-note").textContent)
     && /^fresh \(not run yet/.test($("pool-select").selectedOptions[0].textContent)), [$("b-note").textContent, $("pool-select").selectedOptions[0] && $("pool-select").selectedOptions[0].textContent]);
-  T.check("…and the dry run is for it now", await until(() => /^16,240 new/.test($("b-dry").textContent)), $("b-dry").textContent);
+  T.check("…and the dry run is for it now", await until(() => /^16,128 new/.test($("b-dry").textContent)), $("b-dry").textContent);
 
   d.querySelector('[data-b-sub="configs"]').click();
   $("b-graph").click();
-  T.check("show on the graph: the ingredients and the preset, highlighted, as the user's", await until(() => !d.querySelector('[data-tab-view="graph"]').hidden
-    && w.tresPage.state.highlight && w.tresPage.state.highlight.ids.includes("hessian_model") && w.tresPage.state.highlight.ids.includes("preset"))
+  T.check("show on the graph: the ingredients (no preset), highlighted, as the user's", await until(() => !d.querySelector('[data-tab-view="graph"]').hidden
+    && w.tresPage.state.highlight && w.tresPage.state.highlight.ids.includes("hessian_model") && !w.tresPage.state.highlight.ids.includes("preset"))
     && w.tresPage.eventLog.items.some(e => e.type === "build-graph" && e.actor === "user"), w.tresPage.state.highlight);
-  T.check("…each labelled with how many values (×N)", w.tresPage.state.highlight.labels.hessian_model === "×4"
-    && w.tresPage.state.highlight.labels.preset === "×1", w.tresPage.state.highlight.labels);
+  T.check("…each labelled with how many values (×N)", w.tresPage.state.highlight.labels.hessian_model === "×4", w.tresPage.state.highlight.labels);
 
   // ---- any UNO option (plans/build_options.md) ----
   w.tresShell.show("build");
@@ -122,7 +121,12 @@ T.main(async () => {
   $("b-opt-settable").dispatchEvent(new w.Event("change"));
   T.check("the left column lists every option (140) when not only the variable ones", optRows().length === 140, optRows().length);
   const logger = d.querySelector('#b-opt-list input[data-option="logger"]');
-  T.check("…an output option is listed but cannot be added, with why", logger && logger.disabled && /prints/.test(logger.closest("tr").title));
+  T.check("…an output option is listed but cannot be ticked, with why", logger && logger.disabled && /prints/.test(logger.closest("tr").title));
+  logger.closest("tr").querySelector("td:nth-child(2)").click();
+  await T.sleep(150);
+  T.check("…a click on its line adds nothing", !w.tresBuild.hasRow("logger"));
+  const preset = d.querySelector('#b-opt-list input[data-option="preset"]');
+  T.check("…nor the preset: Build varies options, not presets", preset && preset.disabled && /not presets/.test(preset.closest("tr").title));
   $("b-opt-group").value = "group:Filter method";
   $("b-opt-group").dispatchEvent(new w.Event("change"));
   T.check("…a catalogue group", optRows().length === Object.values(sp.options).filter(m => m.group === "Filter method").length && optRows().length > 3, optRows().length);
@@ -131,24 +135,33 @@ T.main(async () => {
   $("b-opt-search").value = "TR_radius";
   $("b-opt-search").dispatchEvent(new w.Event("input"));
   T.check("…a search", optRows().every(r => /TR_radius/.test(r.dataset.option)) && optRows().length >= 1, optRows().map(r => r.dataset.option));
-  d.querySelector('#b-opt-list input[data-option="TR_radius"]').click();
-  $("b-opt-add").click();
-  T.check("Add: TR_radius becomes a row, a double with its default (the count unchanged)", await until(() => w.tresBuild.hasRow("TR_radius"))
-    && /double/.test(d.querySelector('.b-orow[data-option="TR_radius"]').textContent) && $("b-n-configs").textContent === "145",
-    $("b-n-configs").textContent);
+  const trBox = () => d.querySelector('#b-opt-list input[data-option="TR_radius"]');
   const trRow = () => d.querySelector('.b-orow[data-option="TR_radius"]');
+  trBox().click();
+  T.check("tick TR_radius: at once a row on the right, a double with its default (the count unchanged); ticked on the left",
+    await until(() => w.tresBuild.hasRow("TR_radius") && trBox().checked) && /double/.test(trRow().textContent)
+    && $("b-n-configs").textContent === "144", $("b-n-configs").textContent);
+  trBox().click();
+  T.check("untick it: the row goes", await until(() => !w.tresBuild.hasRow("TR_radius") && !trRow() && !trBox().checked));
+  trBox().closest("tr").querySelector("td:nth-child(2)").click();
+  T.check("a click on the option's line ticks it too", await until(() => w.tresBuild.hasRow("TR_radius") && trBox().checked));
+  [...trRow().querySelectorAll("button")].find(b => b.textContent === "×").click();
+  T.check("removed on the right: unticked on the left", await until(() => !w.tresBuild.hasRow("TR_radius") && !trBox().checked));
+  trBox().click();
+  await until(() => w.tresBuild.hasRow("TR_radius"));
+  T.check("ticks and removals are the user's (event log)", w.tresPage.eventLog.items.filter(e => e.type === "build-vary" && e.actor === "user").length >= 4);
   trRow().querySelector(".b-mode").value = "range";
   trRow().querySelector(".b-mode").dispatchEvent(new w.Event("change"));
   const setv = (cls, v) => { const x = trRow().querySelector(cls); x.value = v; x.dispatchEvent(new w.Event("change")); };
   setv(".b-lo", "1"); setv(".b-hi", "100"); setv(".b-n", "3"); setv(".b-scale", "log");
-  T.check("a log range 1 to 100 in 3 points: 1, 10, 100; 435 configurations", /1, 10, 100/.test(trRow().textContent)
-    && $("b-n-configs").textContent === "435", [trRow().textContent, $("b-n-configs").textContent]);
-  T.check("the dry run warns: UNO ignores TR_radius in 291 (a line search), 194 duplicates", await until(() => !$("b-inactive").hidden
-    && /TR_radius is not read in 291 of 435/.test($("b-inactive").textContent) && /194 of them duplicate/.test($("b-inactive").textContent)),
+  T.check("a log range 1 to 100 in 3 points: 1, 10, 100; 432 configurations", /1, 10, 100/.test(trRow().textContent)
+    && $("b-n-configs").textContent === "432", [trRow().textContent, $("b-n-configs").textContent]);
+  T.check("the dry run warns: UNO ignores TR_radius in 288 (a line search), 192 duplicates", await until(() => !$("b-inactive").hidden
+    && /TR_radius is not read in 288 of 432/.test($("b-inactive").textContent) && /192 of them duplicate/.test($("b-inactive").textContent)),
     $("b-inactive").textContent);
   d.querySelector('#b-inactive input[data-option="TR_radius"][value="merge"]').click();
-  T.check("merge duplicates: 241 configurations", await until(() => /^241 configurations/.test($("b-ncfg").textContent)
-    && /194 duplicates merged/.test($("b-ncfg").textContent)), $("b-ncfg").textContent);
+  T.check("merge duplicates: 240 configurations", await until(() => /^240 configurations/.test($("b-ncfg").textContent)
+    && /192 duplicates merged/.test($("b-ncfg").textContent)), $("b-ncfg").textContent);
   [...d.querySelectorAll("#b-inactive button")].find(b => /Why/.test(b.textContent)).click();
   T.check("why: the graph, TR_radius focused (its panel says when UNO reads it)", await until(() => !d.querySelector('[data-tab-view="graph"]').hidden
     && w.tresPage.state.focus === "TR_radius") && w.tresPage.eventLog.items.some(e => e.type === "build-why"), w.tresPage.state.focus);
@@ -170,9 +183,13 @@ T.main(async () => {
     configs: { matrix: { hessian_model: ["exact"], globalization_mechanism: ["LS"] }, presets: ["ipopt"], fixed: "linear_solver=MA57" },
     settings: { time_limit: 5, tag: "legacy" } } } });
   await w.tres.build.load({ name: "legacy" });
-  T.check("a selection saved in the older shape loads as rows: the same 25 configurations", await until(() => $("b-n-configs").textContent === "25")
-    && w.tresBuild.hasRow("linear_solver") && JSON.stringify(w.tresBuild.B.spec.configs.options.linear_solver) === '{"values":["MA57"]}',
-    [$("b-n-configs").textContent, w.tresBuild.B.spec.configs.options]);
+  T.check("a selection saved in the older shape loads as rows: its 24 configurations, the preset dropped and said",
+    await until(() => $("b-n-configs").textContent === "24") && /presets ipopt dropped/.test($("b-note").textContent)
+    && w.tresBuild.hasRow("linear_solver") && JSON.stringify(w.tresBuild.B.spec.configs.options.linear_solver) === '{"values":["MA57"]}'
+    && !("presets" in w.tresBuild.B.spec.configs), [$("b-n-configs").textContent, $("b-note").textContent, w.tresBuild.B.spec.configs]);
+  $("b-opt-search").value = "linear_solver";
+  $("b-opt-search").dispatchEvent(new w.Event("input"));
+  T.check("…and ticked on the left", d.querySelector('#b-opt-list input[data-option="linear_solver"]').checked);
   const table = [[{ kind: "double" }, 1e-8, "1e-08"], [{ kind: "double" }, "1e-3", "0.001"], [{ kind: "double" }, 1e10, "10000000000"],
     [{ kind: "double" }, "1E+16", "1e+16"], [{ kind: "double" }, 0.0001, "0.0001"], [{ kind: "double" }, "-0", "0"], [{ kind: "double" }, "2.50", "2.5"],
     [{ kind: "double" }, "inf", "inf"], [{ kind: "integer" }, "7", "7"], [{ kind: "integer" }, 2.5, "3"], [{ kind: "integer" }, "-2.5", "-2"],

@@ -989,7 +989,7 @@ class PoolApi:
     def post_add(self, q, body):
         """Add a request, or with dry_run say what it would do. The work: "problems" (a Build
         spec: {set, names | filters | paths}; or "problem_set", a set's path) × "configs" ("all",
-        a list of option objects, or {matrix, presets, list, fixed, include_deferred}) with
+        a list of option objects, or {options, list, include_deferred, inactive}; no presets) with
         time_limit, threads, repeats, again and a tag. A repeated client_key returns the first
         answer (a POST the page or the agent retried after an abort must not add the work twice)."""
         body = body or {}

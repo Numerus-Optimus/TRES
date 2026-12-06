@@ -41,10 +41,8 @@ const tresAgentDef = (() => {
       m_min: int("Constraints at least."), m_max: int("Constraints at most."), constrained: { type: "boolean", description: "Only (un)constrained problems." },
       class: str("CUTE classification contains, e.g. QQR2."), uno_subset: { type: "boolean", description: "Only UNO's benchmark subset." } }) });
   PROBLEMS.description = "Which problems: a set, narrowed by names or filters; or exact paths.";
-  const CONFIGS = obj({ options: { type: "object", description: "The rows: {option: values} for any UNO option Build can vary (config_space lists them). Values: \"all\" (a discrete option's every value), a list [v, ...] (one value = fixed in every configuration), or a numeric range {\"range\": [lo, hi], \"n\": points, \"scale\": \"linear\" | \"log\"}. Given, it replaces every row; the six ingredients with \"all\" are the default." },
-    product: { type: "boolean", description: "Combine the rows into every combination (default true); false: the rows only go with the presets." },
-    presets: strs("Preset configurations (ipopt, filtersqp, funnelsqp, filterslp): each one with the non-ingredient rows."),
-    list: { type: "array", items: { type: "object" }, description: "Extra configurations, each an object of options, as given." },
+  const CONFIGS = obj({ options: { type: "object", description: "The rows: {option: values} for any UNO option Build can vary (config_space lists them). Values: \"all\" (a discrete option's every value), a list [v, ...] (one value = fixed in every configuration), or a numeric range {\"range\": [lo, hi], \"n\": points, \"scale\": \"linear\" | \"log\"}. Given, it replaces every row; the six ingredients with \"all\" are the default. Every combination of the rows' values is built. Build runs no presets: to rebuild one, give the options it sets (config_space's preset_options) as one-value rows, or as a list item." },
+    list: { type: "array", items: { type: "object" }, description: "Extra configurations, each an object of options, as given (no \"preset\")." },
     include_deferred: { type: "boolean", description: "Keep the combinations UNO refuses for now (interior_point + TR)." },
     inactive: { type: "object", description: "For options UNO would ignore in some configurations (a dry run's inactive): {option: \"merge\"} drops the duplicates; absent = keep all." } });
   CONFIGS.description = "Which configurations.";
@@ -180,12 +178,12 @@ const tresAgentDef = (() => {
         return { set: a.set, count: rows.length, problems: rows.slice(0, a.limit || 60).map(p => ({ name: p.name, n: p.n, m: p.m, class: p.class,
           uno_subset: p.uno_subset, here: p.here })) };
       }, "build"),
-    tool("config_space", "build.space", "read", "The configuration space: the six ingredients and their values, the presets, the deferred combinations, counts and limits; with query, kind or group, the UNO options Build can vary (name, kind, group, default, values, or why not).",
+    tool("config_space", "build.space", "read", "The configuration space: the six ingredients and their values, the options each UNO preset sets (preset_options: Build runs no presets, so rebuild one from these), the deferred combinations, counts and limits; with query, kind or group, the UNO options Build can vary (name, kind, group, default, values, or why not).",
       obj({ query: str("Words in the option's name or group, e.g. \"TR_radius\" or \"filter\"."), kind: str("ingredient, discrete or numeric.", { enum: ["ingredient", "discrete", "numeric"] }),
         group: str("A catalogue group, e.g. \"Filter method\"."), limit: int("At most this many options (default 40).", { minimum: 1, maximum: 140 }) }),
       async a => {
         const d = await tres.build.space({});
-        const out = { uno_version: d.uno_version, ingredients: d.ingredients, presets: Object.keys(d.presets || {}), deferred: d.deferred,
+        const out = { uno_version: d.uno_version, ingredients: d.ingredients, preset_options: d.preset_options || {}, deferred: d.deferred,
           combinations: d.combinations, runnable: d.runnable, limits: d.limits, defaults: d.defaults };
         const cls = { ingredient: "ingredient", double: "numeric", integer: "numeric" };
         const opts = Object.entries(d.options || {});
@@ -332,8 +330,8 @@ const tresAgentDef = (() => {
           + `${sp.settings.tag ? `, tag ${sp.settings.tag}` : ""}` + (pv ? `; last dry run: ${pv.new} new, ${pv.already_done} done, ${pv.already_pending} pending` : ""));
         const rows = Object.entries(sp.configs.options || {}).map(([k, v]) => v.range ? `${k} ${v.n} ${v.scale || "linear"} ${v.range[0]}–${v.range[1]}`
           : v.values === "all" ? `${k} all` : `${k} ×${(v.values || []).length}`);
-        out.push(`Build's configuration rows: ${rows.join("; ") || "none"}${(sp.configs.presets || []).length ? `; presets ${sp.configs.presets.join(", ")}` : ""}`
-          + `${sp.configs.product === false ? "; rows not combined (presets only)" : ""}`
+        out.push(`Build's configuration rows: ${rows.join("; ") || "none"}`
+          + ((sp.configs.list || []).length ? `; and ${sp.configs.list.length} configuration(s) in its list` : "")
           + ((pv && pv.inactive || []).length ? `; UNO would ignore: ${pv.inactive.map(x => `${x.option} in ${x.configs} (${x.decision})`).join(", ")}` : ""));
       }
       const QS = window.tresQueue && tresQueue.Q;

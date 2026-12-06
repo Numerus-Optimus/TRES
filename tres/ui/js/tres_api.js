@@ -213,9 +213,8 @@ const tres = (() => {
       else if (Array.isArray(v.values) && v.values.length === 1) fixed[k] = String(v.values[0]);
       else bad();
     }
-    if (configs.product !== false && !ings.every(k => k in matrix)) bad();
-    return { matrix: configs.product === false ? null : matrix, fixed, presets: configs.presets || [], list: configs.list || [],
-      include_deferred: !!configs.include_deferred };
+    if (!ings.every(k => k in matrix)) bad();
+    return { matrix, fixed, list: configs.list || [], include_deferred: !!configs.include_deferred };
   }
 
   /** A Build spec ({problems, configs, settings}) as the body of POST add. */
@@ -235,11 +234,11 @@ const tres = (() => {
       async () => api(lib("sets"))),
     problems: command("build", "problems", "A problem set's problems: name, variables, constraints, CUTE class, best known objective, in UNO's benchmark subset, file here.",
       async ({ set } = {}) => api(lib(`problems?set=${encodeURIComponent(set || "")}`))),
-    space: command("build", "space", "The configuration space: the six ingredients and their values, the presets, the deferred combinations, counts; and the default selection.",
+    space: command("build", "space", "The configuration space: the six ingredients and their values, every UNO option (whether Build may vary it), the options each preset sets (Build runs no presets: rebuild one from them), the deferred combinations, counts and limits; and the default selection.",
       async () => api(lib("space"))),
     form: command("build", "form", "What the Build form says now (problems, configurations, settings).",
       async () => { if (window.tresBuild) await tresBuild.ensure(); return form(); }),
-    fill: command("build", "fill", "Set the Build form, whole or in part: problems {set, names | paths | null = all}, configs {matrix, presets, fixed, list, include_deferred}, settings {time_limit, threads, repeats, again, tag}.",
+    fill: command("build", "fill", "Set the Build form, whole or in part: problems {set, names | paths | null = all}, configs {options, list, include_deferred, inactive}, settings {time_limit, threads, repeats, again, tag}.",
       async (part = {}, { via = "page" } = {}) => tresBuild.fill(part, via)),
     preview: command("build", "preview", "Dry run: what adding this work (the form, or a spec) to a pool would do: new solves, already done or pending, left out, files missing, an estimate.",
       async ({ pool, spec } = {}) => {
@@ -314,7 +313,6 @@ const tres = (() => {
           const n = v.range ? Number(v.n) : v.values === "all" ? ((meta && meta.values) || []).length : (v.values || []).length;
           labels[k] = n ? `×${n}` : "";
         }
-        if ((c.presets || []).length && byId.has("preset")) labels.preset = `×${c.presets.length}`;
         const ids = Object.keys(labels).slice(0, 40);
         if (!ids.length) throw new Error("no option of the form is on the graph");
         const lab = Object.fromEntries(ids.filter(id => labels[id]).map(id => [id, labels[id]]));

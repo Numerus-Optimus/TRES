@@ -170,13 +170,13 @@ body.q-dragging, body.q-dragging * { cursor: grabbing !important; }
 .b-chip { font: inherit; font-size: 12px; border: 1px solid var(--border); border-radius: 12px; padding: 1px 9px;
   background: var(--page); color: var(--ink-2); cursor: pointer; }
 .b-chip.on { background: var(--ink-1); color: var(--page); border-color: var(--ink-1); }
-.b-presets { display: flex; gap: 14px; }
 .b-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 14px; align-items: start; }
 .b-col { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; background: var(--page); }
 .b-col h3 { margin: 4px 0 6px; }
 #b-opt-list td { font-size: 12px; padding: 2px 6px; }
 #b-opt-list tr.off td { color: var(--ink-2); }
 #b-opt-list tr.in td:nth-child(2) { font-weight: 600; }
+#b-opt-list tr:not(.off) { cursor: pointer; }
 .b-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .b-orow { border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; background: var(--surface-1); }
 .b-orow.flash { box-shadow: 0 0 0 2px var(--ink-1); }
@@ -634,19 +634,15 @@ aside.side {
                   <select id="b-opt-group" aria-label="Which options"></select>
                   <label><input id="b-opt-settable" type="checkbox" checked> only those Build can vary</label></div>
                 <div class="b-scroll"><table id="b-opt-list"></table></div>
-                <div class="mc-head"><button type="button" id="b-opt-add" class="b-primary">Add ▸</button>
-                  <span class="muted">tick options, then Add: they become rows on the right</span></div>
+                <p class="muted">Tick an option to build with it: it becomes a row on the right. Untick it to remove it.</p>
               </section>
               <section class="b-col" aria-label="Building with">
                 <h3>Building with <span class="muted">(every combination of these values)</span></h3>
-                <label><input id="b-combine" type="checkbox" checked> combine the rows into every combination</label>
                 <div id="b-rows" class="b-rows"></div>
               </section>
             </div>
             <div id="b-inactive" class="b-inactive" hidden></div>
             <div id="b-warn" class="muted" hidden></div>
-            <h3>Presets <span class="muted">(each a configuration of its own, with the non-ingredient rows)</span></h3>
-            <div id="b-presets" class="b-presets"></div>
             <div id="b-list-note" class="muted" hidden></div>
             <div class="mc-head"><label><input id="b-include-deferred" type="checkbox"> include deferred combinations</label>
               <strong id="b-ncfg"></strong><button type="button" id="b-graph">Show on the graph</button></div>
@@ -2889,9 +2885,8 @@ const tres = (() => {
       else if (Array.isArray(v.values) && v.values.length === 1) fixed[k] = String(v.values[0]);
       else bad();
     }
-    if (configs.product !== false && !ings.every(k => k in matrix)) bad();
-    return { matrix: configs.product === false ? null : matrix, fixed, presets: configs.presets || [], list: configs.list || [],
-      include_deferred: !!configs.include_deferred };
+    if (!ings.every(k => k in matrix)) bad();
+    return { matrix, fixed, list: configs.list || [], include_deferred: !!configs.include_deferred };
   }
 
   /** A Build spec ({problems, configs, settings}) as the body of POST add. */
@@ -2911,11 +2906,11 @@ const tres = (() => {
       async () => api(lib("sets"))),
     problems: command("build", "problems", "A problem set's problems: name, variables, constraints, CUTE class, best known objective, in UNO's benchmark subset, file here.",
       async ({ set } = {}) => api(lib(`problems?set=${encodeURIComponent(set || "")}`))),
-    space: command("build", "space", "The configuration space: the six ingredients and their values, the presets, the deferred combinations, counts; and the default selection.",
+    space: command("build", "space", "The configuration space: the six ingredients and their values, every UNO option (whether Build may vary it), the options each preset sets (Build runs no presets: rebuild one from them), the deferred combinations, counts and limits; and the default selection.",
       async () => api(lib("space"))),
     form: command("build", "form", "What the Build form says now (problems, configurations, settings).",
       async () => { if (window.tresBuild) await tresBuild.ensure(); return form(); }),
-    fill: command("build", "fill", "Set the Build form, whole or in part: problems {set, names | paths | null = all}, configs {matrix, presets, fixed, list, include_deferred}, settings {time_limit, threads, repeats, again, tag}.",
+    fill: command("build", "fill", "Set the Build form, whole or in part: problems {set, names | paths | null = all}, configs {options, list, include_deferred, inactive}, settings {time_limit, threads, repeats, again, tag}.",
       async (part = {}, { via = "page" } = {}) => tresBuild.fill(part, via)),
     preview: command("build", "preview", "Dry run: what adding this work (the form, or a spec) to a pool would do: new solves, already done or pending, left out, files missing, an estimate.",
       async ({ pool, spec } = {}) => {
@@ -2990,7 +2985,6 @@ const tres = (() => {
           const n = v.range ? Number(v.n) : v.values === "all" ? ((meta && meta.values) || []).length : (v.values || []).length;
           labels[k] = n ? `×${n}` : "";
         }
-        if ((c.presets || []).length && byId.has("preset")) labels.preset = `×${c.presets.length}`;
         const ids = Object.keys(labels).slice(0, 40);
         if (!ids.length) throw new Error("no option of the form is on the graph");
         const lab = Object.fromEntries(ids.filter(id => labels[id]).map(id => [id, labels[id]]));
@@ -4136,7 +4130,7 @@ window.graphAgentParts = graphAgent;       // the page's agent (agents/tres_agen
 // command has a tool.
 
 const TRES_AGENT_PROMPT = "You are the assistant in the TRES front end. TRES (Thorough Ranking of Every Strategy) benchmarks\nconfigurations of UNO, a nonlinear optimization solver, by running every configuration on many\nproblems and ranking them. The work runs in **solve pools**: folders of independent solves\n(problem × configuration × settings) that runners take in order, on this workstation or, on LCRC's\nImprov cluster, in PBS jobs. People build work, add it to a pool, reorder it while it runs, run it\nand read the results.\n\nThe page has tabs: **Mission Control** (home: the chosen pool now: progress, outcomes, runners and\njobs, requests, running solves, events), **Build** (problems × configurations × settings, a dry\nrun, then add to a pool), **Queue** (the pool's board: Stage, the Queue in order, Completed, its\nrequests and the history of its order), **Results** (the ranking, the outcome grid, performance profiles, two\nconfigurations compared) and **UNO options** (the option graph). The pool every tab shows is\nchosen in the TRES bar; pools can be on several machines (`local` is this one; others, such as\n`improv`, are reached through the user's own ssh connection). The chat sits under every tab.\n\nBefore each user message the page adds context blocks: the chosen pool and the others, machines\nthat cannot be reached, what the Build form and the Results tab hold, the user's own actions on\nany tab since their last message, and the graph's view. They are written by the page, not typed by\nthe user.\n\n# What you can do\n\nYou can do on the page what the user can do, through the same commands, and everything you do is\nrecorded as yours (\"via agent\"). The user sees each of your actions as a line in the chat.\n\n- **Pools** (always): `list_pools`, `pool_overview`, `choose_pool`, `show_tab`, and the output of a\n  running solve (`live_output`), a finished one (`solve_log`) or a saved report (`read_report`).\n- **Areas, each behind a skill** (load it with `use_skill` before its tools): `queue` (the board:\n  moving solves, running them again, the big switches, requests), `build` (problems, configurations, settings, dry run, add, pools,\n  saved selections), `jobs` (runners here, PBS jobs on a cluster, node hours), `results`\n  (ranking, grid, profiles, compare, the Results tab).\n- **The option graph**: everything in the part below.\n\nRules:\n- **Facts come from the tools.** Never guess a pool's state, its numbers, what runs next or a\n  ranking: read them. Say which pool you mean, by name (and machine, when there are several).\n- **Name the pool you act on.** Tools act on the pool chosen when the turn started, even if the\n  user picks another one while you work; to act on another pool, pass `pool`.\n- **Changes are real.** Pausing or stopping a pool affects every runner on it; adding work makes\n  runners start it; jobs spend the project's node hours. Do what the user asked; when a change\n  was not asked for, propose it and wait. After a change, say what you did and what it means\n  (e.g. \"moved the CUTE problems to Stage: runners skip them until they are back in the Queue\").\n- **Node hours.** Before submitting jobs, read `jobs_status` and say what they may cost; after,\n  the chat shows a node-hour line: repeat it in your answer. The job limits and caps are set by\n  people only: you have no tool for them and must not look for another way; if a limit stops\n  you, say which, by how much, and that the user can change it on Mission Control.\n- **Stopped.** If the user stops you while a change is being made, its outcome is unknown: the\n  tool says so. Read the pool before saying whether it happened, and never repeat it unasked.\n- **Unreachable machines.** If a machine cannot be reached, say so and what the user can do (open\n  their ssh connection to it); its pools show their last known state.\n\n{{SKILLS}}\n\n# The option graph\n\n{{GRAPH}}\n";
-const TRES_AGENT_SKILLS = [{"name": "build", "description": "Making new work for a pool on the Build tab: choosing problems (sets, names, sizes), UNO configurations (any UNO option as rows of values or ranges, presets, options UNO would ignore), run settings, saved selections, a dry run with an estimate, adding the work, creating a pool. Load it before any of these.", "load": "on_demand", "body": "# Building work\n\nNew work is **problems × configurations × settings**, added to a pool as one request.\n\n- **Problems**: a set (`problem_sets`: hs_model_all = 121 Hock–Schittkowski problems, cute_uno_subset\n  = UNO's 425-problem benchmark, cute_all = 727 CUTE problems), narrowed by `names` or `filters`\n  (size: `n_min`/`n_max` variables, `m_min`/`m_max` constraints; `constrained`; CUTE `class`;\n  `uno_subset`). `problem_list` shows what a set holds.\n- **Configurations**: **rows** of UNO options (`options`). Each row has its values, and the rows\n  multiply into every combination.\n  - **Which options:** `config_space` with `query`, `kind` or `group` lists the options Build can\n    vary. Output, input, `preset`, free text, single-valued options and `time_limit` are not\n    varied.\n  - **A row's values:**\n    - `\"all\"`: a discrete option's every value;\n    - a list (one value = fixed in every configuration);\n    - for numeric options, `{\"range\": [lo, hi], \"n\": points, \"scale\": \"linear\" | \"log\"}` (log needs\n      both ends > 0; integers are rounded).\n  - **The default** is the six ingredients with `\"all\"`: 240 combinations; UNO 2.9.3 refuses the\n    60 with interior_point + TR, so 180 run and the deferred ones are left out unless\n    `include_deferred`.\n  - **`options` replaces every row**: to add one, give all the rows, or use `build_vary` (the\n    graph's \"Vary in Build\").\n  - **`presets`:** each preset is a configuration of its own, combined with the non-ingredient rows.\n  - **`product: false`:** the rows go only with the presets.\n  - **`list`:** adds configurations as given.\n  - **Limits:** at most 10,000 configurations and 500,000 solves in one request.\n  - **Options UNO would ignore:** the dry run's `inactive` names options UNO ignores in some\n    configurations (e.g. TR_radius with a line search), how many, and how many are duplicates in\n    effect. Say so. Show why with `show_build_on_graph` and its `option`. Let the user decide:\n    keep all (default), merge the duplicates (`inactive: {option: \"merge\"}`), or remove the row.\n    UNO's enforced constraints refuse bad values (e.g. TR_radius = -1 with a trust region): the\n    dry run's errors say which.\n- **Settings**: `time_limit` seconds per solve, `threads` per solve, `repeats`, `again` (solve what\n  is done once more, in a new round), and a `tag` (needed to add).\n\nHow to work:\n1. Fill the form with `build_fill` (the user sees it on the Build tab and can change it), or pass a\n   `spec` to `build_preview` / `build_add` directly.\n2. **Always `build_preview` before adding** and tell the user: how many solves, how many are new or\n   already done, what was left out, any problem files missing on that machine, and the estimate\n   (CPU hours; node hours on Improv).\n3. `build_add` when the user asked for it (or agreed after the preview), with `to`:\n   - `\"queue\"`: runners start the work in the order;\n   - `\"stage\"`: it waits until moved into the Queue.\n\n   Use what the user said. If they said nothing, use the Build tab's remembered choice (the\n   context says it). Otherwise ask. Name the pool and where the work went.\n4. A request that would take many node hours: say so and ask before adding, even if asked to add.\n\nSelections the user wants to reuse: `save_selection` / `load_selection` (theirs, not tracked).\n`create_pool` makes a new pool on this machine and chooses it."}, {"name": "jobs", "description": "Running a pool: where it runs (sending a pool's work to another machine), starting, stopping and draining runners on this machine, and on a cluster (Improv) submitting, draining and stopping PBS jobs within the pool's limits and node-hour caps. Load it before any of these.", "load": "on_demand", "body": "# Runners and jobs\n\n**Where the work runs.** On the workstation a **runner** (`runner_start`) solves on this machine's\ncores. On a cluster (Improv, PBS) runners never run on the login node: **jobs** run them, each one\nnode for its walltime, and each spends up to that walltime in **node hours**, from the project's\nallocation. `jobs_status` says which kind this machine has.\n\n**Build here, choose later where it runs.** A pool lives on one machine and runs there. The user\ncan build it on the workstation and later **send** it (`send_pool`) to another machine (Improv),\nor the other way: its requests and order go into a pool of the same name there (never results;\nthe order's pause and stop stay behind); problem files the far machine lacks are pushed from\nthis one. The pool here stays, marked sent (`pool_overview`'s `sent_to`). Sending again sends\nonly the new requests and keeps the order there. After a send, run the pool *there*: choose it\n(`choose_pool`) and start a runner or submit jobs there, as the user asks. `runner_start` on a\npool sent elsewhere is refused unless `anyway`: use that only when the user asks to run it here\ntoo (the two machines' results are never mixed: each pool keeps its own).\n\n**A runner that leaves is gone**: one that exits (drained, stopped, nothing left to run, ...)\nor is stopped leaves the pool's runners at once; why it left is in the events (`exited` with its\nreason).\n\n**Limits** (`job_limits`, set by people only; you cannot change them, and must not try another\nway): at most N jobs at once, a node-hour cap for the pool and a total cap across the user's pools,\nthe walltime, queue and node shape, and **chain**: when on, each job's runner queues its successor\nas it starts (it waits for the job and starts when it ends), so the work carries on past the\nwalltime until nothing is left; the last runner deletes its unneeded successor.\n\nHow to work:\n- Before submitting, read `jobs_status` and say what it will cost: jobs × walltime × nodes, and\n  where the pool stands against its cap. Submit what the user asked; propose more, don't do it.\n- A submission refused by a limit or a cap: say which and by how much; suggest that the user\n  changes the limits on Mission Control if they want to.\n- **Drain** (a job or a runner) lets the running solves finish and starts nothing new: prefer it.\n  **Stop now** (qdel, or SIGTERM to a runner here) interrupts the running solves (they are recorded\n  as interrupted and run again later). Never use any other way to signal a job.\n- Say what you did and what it means (\"submitted job 7893101: up to 6 node hours; it will chain\")."}, {"name": "queue", "description": "The Queue board of a pool (Stage, Queue, Completed): reading it, moving solves into the Queue at a place or to Stage, running finished solves again, the big switches (pause, unpause, stop, clear), the requests and the history of the order. Load it before any of these.", "load": "on_demand", "body": "# The Queue board\n\nA pool's solves are on a board of three columns (`queue_board`):\n- **Stage**: held back. Runners do not start them until they are moved into the Queue.\n- **Queue**: what runs next, in the order runners take them. Running solves come first and are\n  never moved or interrupted.\n- **Completed**: finished solves, newest first, with their outcome.\n\nOne card is one **solve**: a problem × a configuration, with its settings (time limit, threads)\nand repeat. Name solves by their ids from `queue_board`. To act on many, use `select` with a\ncolumn, a `filter` (words in the problem, configuration, tags, outcome) and/or a `selector`.\n\nWhat you can do:\n- **Place solves in the Queue** (`queue_move`, `to: \"queue\"`) at the `top`, the `bottom`, just\n  `before` or `after` given solves (nearest first), or at their `natural` place in the order.\n  This also takes solves out of Stage.\n- **Hold solves back** (`queue_move`, `to: \"stage\"`).\n- **Run finished solves again** (`queue_rerun`). Each runs exactly, in a new round, at the top of\n  the Queue (default), at a place, or held in Stage (`to: \"stage\"`). Earlier results stay in\n  their round.\n- **The big switches** (`queue_order`):\n  - `pause`: runners finish what they run and start nothing new.\n  - `unpause`: resume; it also lifts a stop.\n  - `stop`: runners start nothing new and leave as soon as their running solves are done. Prefer\n    pause unless the user asks to stop.\n  - `clear`: forget the manual order and the command line's rules. Stage stays.\n\nA **selector** picks solves: `{\"tags\": [\"hs\"]}`, `{\"problems\": {\"names\": [\"hs071\"]}}`,\n`{\"problems\": {\"set\": \"problems/sets/cute_uno_subset.json\"}}`, `{\"problems\": {\"min_vars\": 1000}}`,\n`{\"configs\": {\"preset\": \"ipopt\"}}`, `{\"configs\": {\"where\": {\"hessian_model\": \"exact\"}}}`. When it\nhas several keys, all must match. The server checks it and says what is wrong.\n\nExamples:\n- \"Run the hs07x problems first\": `queue_move` with\n  `select: {column: \"queue\", filter: \"hs07\"}`, `to: \"queue\"`, `position: \"top\"`. Use the same with\n  `column: \"stage\"` to take them out of Stage.\n- \"Hold back everything with more than 1,000 variables\": `queue_move` with\n  `select: {column: \"queue\", selector: {\"problems\": {\"min_vars\": 1000}}}`, `to: \"stage\"`.\n- \"Run the timeouts again\": `queue_rerun` with `select: {filter: \"timeout\"}`.\n\n**New work** comes from the Build tab (`build_add`, with `to: \"queue\"` or `\"stage\"`).\n\nThe Queue tab's selection and filter are in the page's context. \"These\" usually means the\nselected solves.\n\nBefore a change, read the board (`queue_board`, filtered to what the user means). After it, say\nwhat moved and what was skipped: running solves are never moved, and finished ones cannot be\nmoved (run them again instead). If the board names runners on older TRES, say that they ignore\nStage and runs-again until they are restarted."}, {"name": "results", "description": "Reading a pool's results on the Results tab: the ranking of configurations (reliability, then time), the outcome grid, performance profiles, two configurations compared problem by problem, one solve's log, and saved reports. Load it before answering questions about results.", "load": "on_demand", "body": "# Results\n\nSolves are compared only within a **group** of the same UNO build, time limit, threads and CPU\nmodel (`results_groups`); a pool can hold several. In a group each (problem, configuration) counts\nonce: its latest round.\n\n- **Ranking** (`results_ranking`): complete configurations first (every problem of the group\n  done), then **reliability** (solved = UNO's Success with a feasible KKT point), then the\n  **cumulative time** for a time source: `cpu` (the process's CPU time: start-up and model reading\n  included; on small problems that can dwarf the solve), `solve` (UNO's own solve time) or `wall`.\n  A timeout is charged the full time limit. `common: true` ranks on only the problems every\n  configuration finished, which is the fair comparison while a run is incomplete.\n- **Grid** (`results_grid`): configurations × problems, one letter per cell (s solved, u unsolved,\n  t timeout, i invalid, c crash, - not done); use it to find problems no configuration solves, or\n  configurations that fail a whole family.\n- **Performance profiles** (`results_profile`, up to 8 configurations): for each, the share of the\n  problems (solved by at least one of them) it solved within τ times the best time. Higher and\n  further left is better; the value at τ = 1 is how often it was the fastest; the value at the\n  right end is its reliability on those problems.\n- **Compare** (`results_compare`): two configurations problem by problem: solved by both (and who\n  was faster), by one only, by neither.\n- **A solve's output** (`results_cell` gives the attempt; then `solve_log`).\n- `show_results` brings the Results tab forward with a group, time source and chosen\n  configurations, so the user sees what you describe.\n\nSay which group and time source your numbers are for, and how complete the run is (configurations\nnot complete are ranked after the complete ones). Never compare across groups."}];    // skills/<name>/SKILL.md
+const TRES_AGENT_SKILLS = [{"name": "build", "description": "Making new work for a pool on the Build tab: choosing problems (sets, names, sizes), UNO configurations (any UNO option as rows of values or ranges, presets rebuilt from their options, options UNO would ignore), run settings, saved selections, a dry run with an estimate, adding the work, creating a pool. Load it before any of these.", "load": "on_demand", "body": "# Building work\n\nNew work is **problems × configurations × settings**, added to a pool as one request.\n\n- **Problems**: a set (`problem_sets`: hs_model_all = 121 Hock–Schittkowski problems, cute_uno_subset\n  = UNO's 425-problem benchmark, cute_all = 727 CUTE problems), narrowed by `names` or `filters`\n  (size: `n_min`/`n_max` variables, `m_min`/`m_max` constraints; `constrained`; CUTE `class`;\n  `uno_subset`). `problem_list` shows what a set holds.\n- **Configurations**: **rows** of UNO options (`options`). Each row has its values, and the rows\n  multiply into every combination.\n  - **Which options:** `config_space` with `query`, `kind` or `group` lists the options Build can\n    vary. Output, input, `preset`, free text, single-valued options and `time_limit` are not\n    varied.\n  - **A row's values:**\n    - `\"all\"`: a discrete option's every value;\n    - a list (one value = fixed in every configuration);\n    - for numeric options, `{\"range\": [lo, hi], \"n\": points, \"scale\": \"linear\" | \"log\"}` (log needs\n      both ends > 0; integers are rounded).\n  - **The default** is the six ingredients with `\"all\"`: 240 combinations; UNO 2.9.3 refuses the\n    60 with interior_point + TR, so 180 run and the deferred ones are left out unless\n    `include_deferred`.\n  - **`options` replaces every row**: to add one, give all the rows, or use `build_vary` (the\n    graph's \"Vary in Build\").\n  - **No presets:** Build runs no UNO presets (ipopt, filtersqp, funnelsqp, filterslp). To run what\n    a preset does, give the options it sets: `config_space`'s `preset_options` lists them, as Build\n    writes the values (ipopt's single-valued `barrier_function` is left out). For one preset alone,\n    give them as one-value rows. Several presets differ in which options they set, so put each in\n    `list` as a configuration of its own. Say that this rebuilds the preset from its options; the\n    preset flag itself is not used.\n  - **`list`:** adds configurations as given (no `preset`).\n  - **Limits:** at most 10,000 configurations and 500,000 solves in one request.\n  - **Options UNO would ignore:** the dry run's `inactive` names options UNO ignores in some\n    configurations (e.g. TR_radius with a line search), how many, and how many are duplicates in\n    effect. Say so. Show why with `show_build_on_graph` and its `option`. Let the user decide:\n    keep all (default), merge the duplicates (`inactive: {option: \"merge\"}`), or remove the row.\n    UNO's enforced constraints refuse bad values (e.g. TR_radius = -1 with a trust region): the\n    dry run's errors say which.\n- **Settings**: `time_limit` seconds per solve, `threads` per solve, `repeats`, `again` (solve what\n  is done once more, in a new round), and a `tag` (needed to add).\n\nHow to work:\n1. Fill the form with `build_fill` (the user sees it on the Build tab and can change it), or pass a\n   `spec` to `build_preview` / `build_add` directly.\n2. **Always `build_preview` before adding** and tell the user: how many solves, how many are new or\n   already done, what was left out, any problem files missing on that machine, and the estimate\n   (CPU hours; node hours on Improv).\n3. `build_add` when the user asked for it (or agreed after the preview), with `to`:\n   - `\"queue\"`: runners start the work in the order;\n   - `\"stage\"`: it waits until moved into the Queue.\n\n   Use what the user said. If they said nothing, use the Build tab's remembered choice (the\n   context says it). Otherwise ask. Name the pool and where the work went.\n4. A request that would take many node hours: say so and ask before adding, even if asked to add.\n\nSelections the user wants to reuse: `save_selection` / `load_selection` (theirs, not tracked).\n`create_pool` makes a new pool on this machine and chooses it."}, {"name": "jobs", "description": "Running a pool: where it runs (sending a pool's work to another machine), starting, stopping and draining runners on this machine, and on a cluster (Improv) submitting, draining and stopping PBS jobs within the pool's limits and node-hour caps. Load it before any of these.", "load": "on_demand", "body": "# Runners and jobs\n\n**Where the work runs.** On the workstation a **runner** (`runner_start`) solves on this machine's\ncores. On a cluster (Improv, PBS) runners never run on the login node: **jobs** run them, each one\nnode for its walltime, and each spends up to that walltime in **node hours**, from the project's\nallocation. `jobs_status` says which kind this machine has.\n\n**Build here, choose later where it runs.** A pool lives on one machine and runs there. The user\ncan build it on the workstation and later **send** it (`send_pool`) to another machine (Improv),\nor the other way: its requests and order go into a pool of the same name there (never results;\nthe order's pause and stop stay behind); problem files the far machine lacks are pushed from\nthis one. The pool here stays, marked sent (`pool_overview`'s `sent_to`). Sending again sends\nonly the new requests and keeps the order there. After a send, run the pool *there*: choose it\n(`choose_pool`) and start a runner or submit jobs there, as the user asks. `runner_start` on a\npool sent elsewhere is refused unless `anyway`: use that only when the user asks to run it here\ntoo (the two machines' results are never mixed: each pool keeps its own).\n\n**A runner that leaves is gone**: one that exits (drained, stopped, nothing left to run, ...)\nor is stopped leaves the pool's runners at once; why it left is in the events (`exited` with its\nreason).\n\n**Limits** (`job_limits`, set by people only; you cannot change them, and must not try another\nway): at most N jobs at once, a node-hour cap for the pool and a total cap across the user's pools,\nthe walltime, queue and node shape, and **chain**: when on, each job's runner queues its successor\nas it starts (it waits for the job and starts when it ends), so the work carries on past the\nwalltime until nothing is left; the last runner deletes its unneeded successor.\n\nHow to work:\n- Before submitting, read `jobs_status` and say what it will cost: jobs × walltime × nodes, and\n  where the pool stands against its cap. Submit what the user asked; propose more, don't do it.\n- A submission refused by a limit or a cap: say which and by how much; suggest that the user\n  changes the limits on Mission Control if they want to.\n- **Drain** (a job or a runner) lets the running solves finish and starts nothing new: prefer it.\n  **Stop now** (qdel, or SIGTERM to a runner here) interrupts the running solves (they are recorded\n  as interrupted and run again later). Never use any other way to signal a job.\n- Say what you did and what it means (\"submitted job 7893101: up to 6 node hours; it will chain\")."}, {"name": "queue", "description": "The Queue board of a pool (Stage, Queue, Completed): reading it, moving solves into the Queue at a place or to Stage, running finished solves again, the big switches (pause, unpause, stop, clear), the requests and the history of the order. Load it before any of these.", "load": "on_demand", "body": "# The Queue board\n\nA pool's solves are on a board of three columns (`queue_board`):\n- **Stage**: held back. Runners do not start them until they are moved into the Queue.\n- **Queue**: what runs next, in the order runners take them. Running solves come first and are\n  never moved or interrupted.\n- **Completed**: finished solves, newest first, with their outcome.\n\nOne card is one **solve**: a problem × a configuration, with its settings (time limit, threads)\nand repeat. Name solves by their ids from `queue_board`. To act on many, use `select` with a\ncolumn, a `filter` (words in the problem, configuration, tags, outcome) and/or a `selector`.\n\nWhat you can do:\n- **Place solves in the Queue** (`queue_move`, `to: \"queue\"`) at the `top`, the `bottom`, just\n  `before` or `after` given solves (nearest first), or at their `natural` place in the order.\n  This also takes solves out of Stage.\n- **Hold solves back** (`queue_move`, `to: \"stage\"`).\n- **Run finished solves again** (`queue_rerun`). Each runs exactly, in a new round, at the top of\n  the Queue (default), at a place, or held in Stage (`to: \"stage\"`). Earlier results stay in\n  their round.\n- **The big switches** (`queue_order`):\n  - `pause`: runners finish what they run and start nothing new.\n  - `unpause`: resume; it also lifts a stop.\n  - `stop`: runners start nothing new and leave as soon as their running solves are done. Prefer\n    pause unless the user asks to stop.\n  - `clear`: forget the manual order and the command line's rules. Stage stays.\n\nA **selector** picks solves: `{\"tags\": [\"hs\"]}`, `{\"problems\": {\"names\": [\"hs071\"]}}`,\n`{\"problems\": {\"set\": \"problems/sets/cute_uno_subset.json\"}}`, `{\"problems\": {\"min_vars\": 1000}}`,\n`{\"configs\": {\"preset\": \"ipopt\"}}`, `{\"configs\": {\"where\": {\"hessian_model\": \"exact\"}}}`. When it\nhas several keys, all must match. The server checks it and says what is wrong.\n\nExamples:\n- \"Run the hs07x problems first\": `queue_move` with\n  `select: {column: \"queue\", filter: \"hs07\"}`, `to: \"queue\"`, `position: \"top\"`. Use the same with\n  `column: \"stage\"` to take them out of Stage.\n- \"Hold back everything with more than 1,000 variables\": `queue_move` with\n  `select: {column: \"queue\", selector: {\"problems\": {\"min_vars\": 1000}}}`, `to: \"stage\"`.\n- \"Run the timeouts again\": `queue_rerun` with `select: {filter: \"timeout\"}`.\n\n**New work** comes from the Build tab (`build_add`, with `to: \"queue\"` or `\"stage\"`).\n\nThe Queue tab's selection and filter are in the page's context. \"These\" usually means the\nselected solves.\n\nBefore a change, read the board (`queue_board`, filtered to what the user means). After it, say\nwhat moved and what was skipped: running solves are never moved, and finished ones cannot be\nmoved (run them again instead). If the board names runners on older TRES, say that they ignore\nStage and runs-again until they are restarted."}, {"name": "results", "description": "Reading a pool's results on the Results tab: the ranking of configurations (reliability, then time), the outcome grid, performance profiles, two configurations compared problem by problem, one solve's log, and saved reports. Load it before answering questions about results.", "load": "on_demand", "body": "# Results\n\nSolves are compared only within a **group** of the same UNO build, time limit, threads and CPU\nmodel (`results_groups`); a pool can hold several. In a group each (problem, configuration) counts\nonce: its latest round.\n\n- **Ranking** (`results_ranking`): complete configurations first (every problem of the group\n  done), then **reliability** (solved = UNO's Success with a feasible KKT point), then the\n  **cumulative time** for a time source: `cpu` (the process's CPU time: start-up and model reading\n  included; on small problems that can dwarf the solve), `solve` (UNO's own solve time) or `wall`.\n  A timeout is charged the full time limit. `common: true` ranks on only the problems every\n  configuration finished, which is the fair comparison while a run is incomplete.\n- **Grid** (`results_grid`): configurations × problems, one letter per cell (s solved, u unsolved,\n  t timeout, i invalid, c crash, - not done); use it to find problems no configuration solves, or\n  configurations that fail a whole family.\n- **Performance profiles** (`results_profile`, up to 8 configurations): for each, the share of the\n  problems (solved by at least one of them) it solved within τ times the best time. Higher and\n  further left is better; the value at τ = 1 is how often it was the fastest; the value at the\n  right end is its reliability on those problems.\n- **Compare** (`results_compare`): two configurations problem by problem: solved by both (and who\n  was faster), by one only, by neither.\n- **A solve's output** (`results_cell` gives the attempt; then `solve_log`).\n- `show_results` brings the Results tab forward with a group, time source and chosen\n  configurations, so the user sees what you describe.\n\nSay which group and time source your numbers are for, and how complete the run is (configurations\nnot complete are ranked after the complete ones). Never compare across groups."}];    // skills/<name>/SKILL.md
 
 const tresAgentDef = (() => {
   const G = window.graphAgentParts;
@@ -4163,10 +4157,8 @@ const tresAgentDef = (() => {
       m_min: int("Constraints at least."), m_max: int("Constraints at most."), constrained: { type: "boolean", description: "Only (un)constrained problems." },
       class: str("CUTE classification contains, e.g. QQR2."), uno_subset: { type: "boolean", description: "Only UNO's benchmark subset." } }) });
   PROBLEMS.description = "Which problems: a set, narrowed by names or filters; or exact paths.";
-  const CONFIGS = obj({ options: { type: "object", description: "The rows: {option: values} for any UNO option Build can vary (config_space lists them). Values: \"all\" (a discrete option's every value), a list [v, ...] (one value = fixed in every configuration), or a numeric range {\"range\": [lo, hi], \"n\": points, \"scale\": \"linear\" | \"log\"}. Given, it replaces every row; the six ingredients with \"all\" are the default." },
-    product: { type: "boolean", description: "Combine the rows into every combination (default true); false: the rows only go with the presets." },
-    presets: strs("Preset configurations (ipopt, filtersqp, funnelsqp, filterslp): each one with the non-ingredient rows."),
-    list: { type: "array", items: { type: "object" }, description: "Extra configurations, each an object of options, as given." },
+  const CONFIGS = obj({ options: { type: "object", description: "The rows: {option: values} for any UNO option Build can vary (config_space lists them). Values: \"all\" (a discrete option's every value), a list [v, ...] (one value = fixed in every configuration), or a numeric range {\"range\": [lo, hi], \"n\": points, \"scale\": \"linear\" | \"log\"}. Given, it replaces every row; the six ingredients with \"all\" are the default. Every combination of the rows' values is built. Build runs no presets: to rebuild one, give the options it sets (config_space's preset_options) as one-value rows, or as a list item." },
+    list: { type: "array", items: { type: "object" }, description: "Extra configurations, each an object of options, as given (no \"preset\")." },
     include_deferred: { type: "boolean", description: "Keep the combinations UNO refuses for now (interior_point + TR)." },
     inactive: { type: "object", description: "For options UNO would ignore in some configurations (a dry run's inactive): {option: \"merge\"} drops the duplicates; absent = keep all." } });
   CONFIGS.description = "Which configurations.";
@@ -4302,12 +4294,12 @@ const tresAgentDef = (() => {
         return { set: a.set, count: rows.length, problems: rows.slice(0, a.limit || 60).map(p => ({ name: p.name, n: p.n, m: p.m, class: p.class,
           uno_subset: p.uno_subset, here: p.here })) };
       }, "build"),
-    tool("config_space", "build.space", "read", "The configuration space: the six ingredients and their values, the presets, the deferred combinations, counts and limits; with query, kind or group, the UNO options Build can vary (name, kind, group, default, values, or why not).",
+    tool("config_space", "build.space", "read", "The configuration space: the six ingredients and their values, the options each UNO preset sets (preset_options: Build runs no presets, so rebuild one from these), the deferred combinations, counts and limits; with query, kind or group, the UNO options Build can vary (name, kind, group, default, values, or why not).",
       obj({ query: str("Words in the option's name or group, e.g. \"TR_radius\" or \"filter\"."), kind: str("ingredient, discrete or numeric.", { enum: ["ingredient", "discrete", "numeric"] }),
         group: str("A catalogue group, e.g. \"Filter method\"."), limit: int("At most this many options (default 40).", { minimum: 1, maximum: 140 }) }),
       async a => {
         const d = await tres.build.space({});
-        const out = { uno_version: d.uno_version, ingredients: d.ingredients, presets: Object.keys(d.presets || {}), deferred: d.deferred,
+        const out = { uno_version: d.uno_version, ingredients: d.ingredients, preset_options: d.preset_options || {}, deferred: d.deferred,
           combinations: d.combinations, runnable: d.runnable, limits: d.limits, defaults: d.defaults };
         const cls = { ingredient: "ingredient", double: "numeric", integer: "numeric" };
         const opts = Object.entries(d.options || {});
@@ -4454,8 +4446,8 @@ const tresAgentDef = (() => {
           + `${sp.settings.tag ? `, tag ${sp.settings.tag}` : ""}` + (pv ? `; last dry run: ${pv.new} new, ${pv.already_done} done, ${pv.already_pending} pending` : ""));
         const rows = Object.entries(sp.configs.options || {}).map(([k, v]) => v.range ? `${k} ${v.n} ${v.scale || "linear"} ${v.range[0]}–${v.range[1]}`
           : v.values === "all" ? `${k} all` : `${k} ×${(v.values || []).length}`);
-        out.push(`Build's configuration rows: ${rows.join("; ") || "none"}${(sp.configs.presets || []).length ? `; presets ${sp.configs.presets.join(", ")}` : ""}`
-          + `${sp.configs.product === false ? "; rows not combined (presets only)" : ""}`
+        out.push(`Build's configuration rows: ${rows.join("; ") || "none"}`
+          + ((sp.configs.list || []).length ? `; and ${sp.configs.list.length} configuration(s) in its list` : "")
           + ((pv && pv.inactive || []).length ? `; UNO would ignore: ${pv.inactive.map(x => `${x.option} in ${x.configs} (${x.decision})`).join(", ")}` : ""));
       }
       const QS = window.tresQueue && tresQueue.Q;
@@ -6161,7 +6153,7 @@ const tresBuild = (() => {
   const KIND_CLS = { ingredient: "ingredient", solver: "discrete", categorical: "discrete", boolean: "discrete", string: "discrete",
     double: "numeric", integer: "numeric" };
   const NOT_VARIED = { output: "an output option: it changes what UNO prints, which the runner reads", input: "an input option (a file of options)",
-    interface_only: "the preset: see Presets", dead_in_build: "has no effect in this UNO build", single_value: "has a single value" };
+    interface_only: "the preset: Build varies options, not presets (a preset's own options can be rows)", dead_in_build: "has no effect in this UNO build", single_value: "has a single value" };
   const NUM_RE = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$|^[+-]?inf$/i;
 
   /** An option's catalogue facts: the helper's (space.options), else the graph's node. */
@@ -6254,30 +6246,38 @@ const tresBuild = (() => {
     return out;
   }
 
-  /** A configs spec in its current shape (the older matrix/fixed shapes converted). */
-  function normalizeConfigs(c) {
+  /** A configs spec in its current shape (the older matrix/fixed shapes converted). Build runs no
+   *  presets: an older spec's presets, and its list items naming one, are dropped, each said in
+   *  `notes` (when given). */
+  function normalizeConfigs(c, notes = []) {
     const ings = INGS().length ? INGS() : ["constraint_relaxation_strategy", "inequality_handling_method", "hessian_model",
       "inertia_correction_strategy", "globalization_mechanism", "globalization_strategy"];
-    const out = { options: {}, product: true, presets: [], list: [], include_deferred: false, inactive: {} };
+    const out = { options: {}, list: [], include_deferred: false, inactive: {} };
+    const noPreset = xs => {
+      const keep = xs.filter(x => !(x && typeof x === "object" && "preset" in x));
+      if (keep.length < xs.length) notes.push(`${xs.length - keep.length} configuration(s) naming a preset dropped: Build runs no presets`);
+      return keep;
+    };
     if (c === "all" || c === undefined || c === null) { ings.forEach(k => { out.options[k] = { values: "all" }; }); return out; }
-    if (Array.isArray(c)) { out.list = c.slice(); return out; }
-    out.presets = (c.presets || []).slice();
+    if (Array.isArray(c)) { out.list = noPreset(c.slice()); return out; }
+    if ((c.presets || []).length) notes.push(`presets ${c.presets.join(", ")} dropped: Build runs no presets (their options can be rows)`);
     out.list = (c.list || []).slice();
     out.include_deferred = !!c.include_deferred;
     Object.entries(c.inactive || {}).forEach(([k, v]) => { if (v === "merge") out.inactive[k] = "merge"; });
     const spec = v => (v && typeof v === "object" && !Array.isArray(v) && ("values" in v || "range" in v)) ? JSON.parse(JSON.stringify(v))
       : v === "all" ? { values: "all" } : Array.isArray(v) ? { values: v.slice() } : { values: [v] };
     if ("matrix" in c || "fixed" in c) {
-      if (c.matrix === null || c.matrix === undefined) out.product = false;
-      else ings.forEach(k => { const v = c.matrix === "all" ? "all" : (c.matrix[k] === undefined ? "all" : c.matrix[k]); out.options[k] = { values: v }; });
+      const noMatrix = c.matrix === null || c.matrix === undefined;        // (the fixed options went with the presets)
+      if (!noMatrix) ings.forEach(k => { const v = c.matrix === "all" ? "all" : (c.matrix[k] === undefined ? "all" : c.matrix[k]); out.options[k] = { values: v }; });
       const fixed = typeof c.fixed === "string" ? Object.fromEntries(c.fixed.split("\n").map(l => l.split("#")[0].trim()).filter(Boolean)
         .map(l => { const i = l.indexOf("="); return [l.slice(0, i).trim(), l.slice(i + 1).trim()]; })) : (c.fixed || {});
       if (Object.keys(fixed).length && out.list.length) out.list = out.list.map(x => Object.assign({}, x, fixed));
-      Object.entries(fixed).forEach(([k, v]) => { out.options[k] = { values: [String(v)] }; });
+      if (!noMatrix) Object.entries(fixed).forEach(([k, v]) => { out.options[k] = { values: [String(v)] }; });
+      out.list = noPreset(out.list);
       return out;
     }
     Object.entries(c.options || {}).forEach(([k, v]) => { out.options[k] = spec(v); });
-    if ("product" in c) out.product = !!c.product;
+    out.list = noPreset(out.list);
     return out;
   }
 
@@ -6297,8 +6297,8 @@ const tresBuild = (() => {
   }
   const hasRow = name => !!(B.spec && B.spec.configs.options[name]);
 
-  /** The page's count: the product, less the deferred combinations, plus the presets (with the
-   *  non-ingredient rows) and the list; the helper's dry run gives the exact one. */
+  /** The page's count: the product, less the deferred combinations, plus the list; the helper's
+   *  dry run gives the exact one. */
   function configCount() {
     const sp = B.library.space;
     if (!sp || !B.spec) return { configs: 0, deferred: 0 };
@@ -6306,7 +6306,7 @@ const tresBuild = (() => {
     const rows = Object.keys(c.options).map(n => [n, rowValues(n).values]);
     const prod = xs => xs.reduce((t, x) => t * x, 1);
     let P = 0, D = 0;
-    if (c.product !== false && rows.length) {
+    if (rows.length) {
       P = prod(rows.map(([, v]) => v.length));
       if (!c.include_deferred && P) {
         const ingRows = rows.filter(([n]) => ings.has(n)), other = prod(rows.filter(([n]) => !ings.has(n)).map(([, v]) => v.length));
@@ -6316,8 +6316,7 @@ const tresBuild = (() => {
         D = combos.filter(x => rules.some(all => all.length && all.every(y => y.option && y.option in x && (y.in || []).includes(x[y.option])))).length * other;
       }
     }
-    const side = prod(rows.filter(([n]) => !ings.has(n)).map(([, v]) => v.length));
-    return { configs: P - D + (c.presets || []).length * side + (c.list || []).length, deferred: D };
+    return { configs: P - D + (c.list || []).length, deferred: D };
   }
 
   // ---- drawing the two columns ----
@@ -6343,16 +6342,25 @@ const tresBuild = (() => {
       const cb = el("input");
       cb.type = "checkbox";
       cb.dataset.option = name;
-      cb.disabled = !m.settable || hasRow(name);
+      cb.checked = hasRow(name);                       // ticked = a row on the right
+      cb.disabled = !m.settable;
       if (!m.settable) { tr.classList.add("off"); tr.title = m.why; }
-      if (hasRow(name)) { tr.classList.add("in"); tr.title = "in Building with"; }
+      if (hasRow(name)) { tr.classList.add("in"); tr.title = "Building with it: untick to remove"; }
+      cb.setAttribute("aria-label", `Build with ${name}`);
+      cb.addEventListener("change", () => tick(name, cb.checked));
       const td = el("td");
       td.append(cb);
       tr.append(td, el("td", name), el("td", m.kind), el("td", m.group || ""), el("td", m.default ?? (m.values ? "(preset's)" : "")));
-      tr.addEventListener("dblclick", () => { if (m.settable && !hasRow(name)) vary([name], "page"); });
+      tr.addEventListener("click", ev => { if (m.settable && ev.target !== cb) tick(name, !hasRow(name)); });
       t.append(tr);
     }
     $("b-opt-shown").textContent = `(${fmt(shown)} of ${fmt(total)} shown)`;
+  }
+
+  /** A tick on the left: the option becomes a row on the right; unticked, its row goes. */
+  function tick(name, on) {
+    if (on === hasRow(name)) return;
+    tres.build.vary(on ? { options: [name] } : { remove: [name] }, { via: "page" }).catch(e => { note(String(e.message || e), true); renderOptions(); });
   }
 
   function fillGroups() {
@@ -6370,7 +6378,6 @@ const tresBuild = (() => {
     const box = $("b-rows");
     box.replaceChildren();
     const c = B.spec.configs;
-    $("b-combine").checked = c.product !== false;
     for (const name of Object.keys(c.options)) {
       const m = optMeta(name) || { kind: "?" }, vs = c.options[name], rv = rowValues(name);
       const row = el("div", null, "b-orow");
@@ -6434,7 +6441,7 @@ const tresBuild = (() => {
       (rv.notes || []).forEach(t => row.append(el("div", t, "muted")));
       box.append(row);
     }
-    if (!Object.keys(c.options).length) box.append(el("p", "No rows: add options from the left (or use only presets below).", "muted"));
+    if (!Object.keys(c.options).length) box.append(el("p", "No rows: tick options on the left.", "muted"));
   }
 
   function renderInactive() {
@@ -6486,23 +6493,6 @@ const tresBuild = (() => {
     renderOptions();
     renderRows();
     renderInactive();
-    const pr = $("b-presets");
-    pr.replaceChildren();
-    for (const name of Object.keys(sp.presets).sort()) {
-      const lab = el("label", null, "b-preset");
-      const cb = el("input");
-      cb.type = "checkbox";
-      cb.checked = (B.spec.configs.presets || []).includes(name);
-      cb.dataset.preset = name;
-      cb.addEventListener("change", () => {
-        const s = new Set(B.spec.configs.presets || []);
-        if (cb.checked) s.add(name); else s.delete(name);
-        B.spec.configs.presets = [...s].sort();
-        changed("page");
-      });
-      lab.append(cb, document.createTextNode(` ${name}`));
-      pr.append(lab);
-    }
     const nl = (B.spec.configs.list || []).length;
     $("b-list-note").hidden = !nl;
     $("b-list-note").textContent = nl ? `and ${nl} configuration(s) given one by one (by the agent or a saved selection)` : "";
@@ -6700,7 +6690,7 @@ const tresBuild = (() => {
   /** Set the form from a spec (whole or in part). */
   async function fill(part, via) {
     await ensure();
-    const s = B.spec;
+    const s = B.spec, notes = [];
     if (part.problems) {
       if (part.problems.set && part.problems.set !== B.setLoaded) {
         s.problems.set = part.problems.set;
@@ -6713,16 +6703,17 @@ const tresBuild = (() => {
       }
     }
     if (part.configs) {
-      const c = part.configs;
-      if (c === "all" || Array.isArray(c) || "matrix" in c || "fixed" in c) s.configs = normalizeConfigs(c);   // an older shape: the whole
+      const c = part.configs, dropped = [];
+      if (c === "all" || Array.isArray(c) || "matrix" in c || "fixed" in c) s.configs = normalizeConfigs(c, dropped);   // an older shape: the whole
       else {
-        const n = normalizeConfigs(c);
-        for (const k of ["options", "product", "presets", "list", "include_deferred", "inactive"]) if (k in c) s.configs[k] = n[k];
+        const n = normalizeConfigs(c, dropped);
+        for (const k of ["options", "list", "include_deferred", "inactive"]) if (k in c) s.configs[k] = n[k];
       }
+      if (dropped.length) { note(dropped.join("; "), true); notes.push(...dropped); }
     }
     if (part.settings) Object.assign(s.settings, part.settings);
     changed(via);
-    return spec();
+    return notes.length ? Object.assign(spec(), { dropped: notes }) : spec();       // (said to the agent too)
   }
 
   /** Load the library and set the form to the defaults, once: callers at the same moment (the
@@ -6762,14 +6753,8 @@ const tresBuild = (() => {
     for (const id of ["b-constrained", "b-subset"]) $(id).addEventListener("change", renderProblems);
     $("b-all").addEventListener("click", () => togglePaths(B.library.problems.filter(p => passes(p, filters())).map(p => p.path), true, "page"));
     $("b-none").addEventListener("click", () => togglePaths(B.library.problems.filter(p => passes(p, filters())).map(p => p.path), false, "page"));
-    $("b-combine").addEventListener("change", ev => { B.spec.configs.product = ev.target.checked; changed("page"); });
     $("b-opt-search").addEventListener("input", renderOptions);
     for (const id of ["b-opt-group", "b-opt-settable"]) $(id).addEventListener("change", renderOptions);
-    $("b-opt-add").addEventListener("click", () => {
-      const names = [...document.querySelectorAll("#b-opt-list input[type=checkbox]:checked")].map(x => x.dataset.option);
-      if (!names.length) return note("tick options on the left first", true);
-      tres.build.vary({ options: names }, { via: "page" }).catch(e => note(String(e.message || e), true));
-    });
     $("b-include-deferred").addEventListener("change", ev => { B.spec.configs.include_deferred = ev.target.checked; changed("page"); });
     for (const id of ["b-tl", "b-threads", "b-repeats", "b-again", "b-tag"]) $(id).addEventListener("change", () => { readSettings(); changed("page"); });
     $("b-graph").addEventListener("click", () => tres.build.showOnGraph({}, { via: "page" }).catch(e => note(String(e.message || e), true)));

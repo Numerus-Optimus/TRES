@@ -170,13 +170,13 @@ body.q-dragging, body.q-dragging * { cursor: grabbing !important; }
 .b-chip { font: inherit; font-size: 12px; border: 1px solid var(--border); border-radius: 12px; padding: 1px 9px;
   background: var(--page); color: var(--ink-2); cursor: pointer; }
 .b-chip.on { background: var(--ink-1); color: var(--page); border-color: var(--ink-1); }
-.b-presets { display: flex; gap: 14px; }
 .b-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 14px; align-items: start; }
 .b-col { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; background: var(--page); }
 .b-col h3 { margin: 4px 0 6px; }
 #b-opt-list td { font-size: 12px; padding: 2px 6px; }
 #b-opt-list tr.off td { color: var(--ink-2); }
 #b-opt-list tr.in td:nth-child(2) { font-weight: 600; }
+#b-opt-list tr:not(.off) { cursor: pointer; }
 .b-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .b-orow { border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; background: var(--surface-1); }
 .b-orow.flash { box-shadow: 0 0 0 2px var(--ink-1); }
@@ -634,19 +634,15 @@ aside.side {
                   <select id="b-opt-group" aria-label="Which options"></select>
                   <label><input id="b-opt-settable" type="checkbox" checked> only those Build can vary</label></div>
                 <div class="b-scroll"><table id="b-opt-list"></table></div>
-                <div class="mc-head"><button type="button" id="b-opt-add" class="b-primary">Add ▸</button>
-                  <span class="muted">tick options, then Add: they become rows on the right</span></div>
+                <p class="muted">Tick an option to build with it: it becomes a row on the right. Untick it to remove it.</p>
               </section>
               <section class="b-col" aria-label="Building with">
                 <h3>Building with <span class="muted">(every combination of these values)</span></h3>
-                <label><input id="b-combine" type="checkbox" checked> combine the rows into every combination</label>
                 <div id="b-rows" class="b-rows"></div>
               </section>
             </div>
             <div id="b-inactive" class="b-inactive" hidden></div>
             <div id="b-warn" class="muted" hidden></div>
-            <h3>Presets <span class="muted">(each a configuration of its own, with the non-ingredient rows)</span></h3>
-            <div id="b-presets" class="b-presets"></div>
             <div id="b-list-note" class="muted" hidden></div>
             <div class="mc-head"><label><input id="b-include-deferred" type="checkbox"> include deferred combinations</label>
               <strong id="b-ncfg"></strong><button type="button" id="b-graph">Show on the graph</button></div>

@@ -150,7 +150,7 @@ def run(ctx) -> Checks:
             c("POST add: a tag is checked", st == 400)
             st, d = api("GET", "/api/pool/sets")
             c("problem sets for the add form", st == 200 and "problems/sets/hs_model_all.json" in d["sets"])
-            one = {"problem_set": "problems/sets/hs_model_all.json", "configs": [{"preset": "ipopt"}],
+            one = {"problem_set": "problems/sets/hs_model_all.json", "configs": [{"linear_solver": "MA57"}],
                    "tag": "idem", "via": "agent", "client_key": "call_7"}
             if (REPO / "problems/HS_model/hs071.nl").is_file():
                 st, d1 = api("POST", "/api/pool/add", one)
@@ -363,7 +363,7 @@ def board_api(c: Checks, tmp: Path) -> None:
         c("add: to must be stage or queue", st == 400, r)
         if (REPO / "problems/HS_model/hs071.nl").is_file():
             st, r = api("POST", "/api/pool/add", {"problems": {"set": "problems/sets/hs_model_all.json", "names": ["hs071"]},
-                                                  "configs": [{"preset": "ipopt"}], "tag": "staged", "to": "stage", "via": "page"})
+                                                  "configs": [{"linear_solver": "MA57"}], "tag": "staged", "to": "stage", "via": "page"})
             st2, d7 = api("GET", "/api/pool/board?columns=stage")
             c("add to Stage: the new solves held from the start", st == 200 and r["to"] == "stage" and r["staged"] == r["new_attempts"] == 1
               and d7["columns"]["stage"]["total"] == 2, (r, d7.get("counts")))

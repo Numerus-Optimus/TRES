@@ -1,6 +1,6 @@
 ---
 name: build
-description: Making new work for a pool on the Build tab: choosing problems (sets, names, sizes), UNO configurations (any UNO option as rows of values or ranges, presets, options UNO would ignore), run settings, saved selections, a dry run with an estimate, adding the work, creating a pool. Load it before any of these.
+description: Making new work for a pool on the Build tab: choosing problems (sets, names, sizes), UNO configurations (any UNO option as rows of values or ranges, presets rebuilt from their options, options UNO would ignore), run settings, saved selections, a dry run with an estimate, adding the work, creating a pool. Load it before any of these.
 load: on_demand
 ---
 # Building work
@@ -26,9 +26,13 @@ New work is **problems × configurations × settings**, added to a pool as one r
     `include_deferred`.
   - **`options` replaces every row**: to add one, give all the rows, or use `build_vary` (the
     graph's "Vary in Build").
-  - **`presets`:** each preset is a configuration of its own, combined with the non-ingredient rows.
-  - **`product: false`:** the rows go only with the presets.
-  - **`list`:** adds configurations as given.
+  - **No presets:** Build runs no UNO presets (ipopt, filtersqp, funnelsqp, filterslp). To run what
+    a preset does, give the options it sets: `config_space`'s `preset_options` lists them, as Build
+    writes the values (ipopt's single-valued `barrier_function` is left out). For one preset alone,
+    give them as one-value rows. Several presets differ in which options they set, so put each in
+    `list` as a configuration of its own. Say that this rebuilds the preset from its options; the
+    preset flag itself is not used.
+  - **`list`:** adds configurations as given (no `preset`).
   - **Limits:** at most 10,000 configurations and 500,000 solves in one request.
   - **Options UNO would ignore:** the dry run's `inactive` names options UNO ignores in some
     configurations (e.g. TR_radius with a line search), how many, and how many are duplicates in

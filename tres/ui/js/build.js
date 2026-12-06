@@ -112,7 +112,7 @@ const tresBuild = (() => {
   const KIND_CLS = { ingredient: "ingredient", solver: "discrete", categorical: "discrete", boolean: "discrete", string: "discrete",
     double: "numeric", integer: "numeric" };
   const NOT_VARIED = { output: "an output option: it changes what UNO prints, which the runner reads", input: "an input option (a file of options)",
-    interface_only: "the preset: see Presets", dead_in_build: "has no effect in this UNO build", single_value: "has a single value" };
+    interface_only: "the preset: Build varies options, not presets (a preset's own options can be rows)", dead_in_build: "has no effect in this UNO build", single_value: "has a single value" };
   const NUM_RE = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$|^[+-]?inf$/i;
 
   /** An option's catalogue facts: the helper's (space.options), else the graph's node. */
@@ -205,30 +205,38 @@ const tresBuild = (() => {
     return out;
   }
 
-  /** A configs spec in its current shape (the older matrix/fixed shapes converted). */
-  function normalizeConfigs(c) {
+  /** A configs spec in its current shape (the older matrix/fixed shapes converted). Build runs no
+   *  presets: an older spec's presets, and its list items naming one, are dropped, each said in
+   *  `notes` (when given). */
+  function normalizeConfigs(c, notes = []) {
     const ings = INGS().length ? INGS() : ["constraint_relaxation_strategy", "inequality_handling_method", "hessian_model",
       "inertia_correction_strategy", "globalization_mechanism", "globalization_strategy"];
-    const out = { options: {}, product: true, presets: [], list: [], include_deferred: false, inactive: {} };
+    const out = { options: {}, list: [], include_deferred: false, inactive: {} };
+    const noPreset = xs => {
+      const keep = xs.filter(x => !(x && typeof x === "object" && "preset" in x));
+      if (keep.length < xs.length) notes.push(`${xs.length - keep.length} configuration(s) naming a preset dropped: Build runs no presets`);
+      return keep;
+    };
     if (c === "all" || c === undefined || c === null) { ings.forEach(k => { out.options[k] = { values: "all" }; }); return out; }
-    if (Array.isArray(c)) { out.list = c.slice(); return out; }
-    out.presets = (c.presets || []).slice();
+    if (Array.isArray(c)) { out.list = noPreset(c.slice()); return out; }
+    if ((c.presets || []).length) notes.push(`presets ${c.presets.join(", ")} dropped: Build runs no presets (their options can be rows)`);
     out.list = (c.list || []).slice();
     out.include_deferred = !!c.include_deferred;
     Object.entries(c.inactive || {}).forEach(([k, v]) => { if (v === "merge") out.inactive[k] = "merge"; });
     const spec = v => (v && typeof v === "object" && !Array.isArray(v) && ("values" in v || "range" in v)) ? JSON.parse(JSON.stringify(v))
       : v === "all" ? { values: "all" } : Array.isArray(v) ? { values: v.slice() } : { values: [v] };
     if ("matrix" in c || "fixed" in c) {
-      if (c.matrix === null || c.matrix === undefined) out.product = false;
-      else ings.forEach(k => { const v = c.matrix === "all" ? "all" : (c.matrix[k] === undefined ? "all" : c.matrix[k]); out.options[k] = { values: v }; });
+      const noMatrix = c.matrix === null || c.matrix === undefined;        // (the fixed options went with the presets)
+      if (!noMatrix) ings.forEach(k => { const v = c.matrix === "all" ? "all" : (c.matrix[k] === undefined ? "all" : c.matrix[k]); out.options[k] = { values: v }; });
       const fixed = typeof c.fixed === "string" ? Object.fromEntries(c.fixed.split("\n").map(l => l.split("#")[0].trim()).filter(Boolean)
         .map(l => { const i = l.indexOf("="); return [l.slice(0, i).trim(), l.slice(i + 1).trim()]; })) : (c.fixed || {});
       if (Object.keys(fixed).length && out.list.length) out.list = out.list.map(x => Object.assign({}, x, fixed));
-      Object.entries(fixed).forEach(([k, v]) => { out.options[k] = { values: [String(v)] }; });
+      if (!noMatrix) Object.entries(fixed).forEach(([k, v]) => { out.options[k] = { values: [String(v)] }; });
+      out.list = noPreset(out.list);
       return out;
     }
     Object.entries(c.options || {}).forEach(([k, v]) => { out.options[k] = spec(v); });
-    if ("product" in c) out.product = !!c.product;
+    out.list = noPreset(out.list);
     return out;
   }
 
@@ -248,8 +256,8 @@ const tresBuild = (() => {
   }
   const hasRow = name => !!(B.spec && B.spec.configs.options[name]);
 
-  /** The page's count: the product, less the deferred combinations, plus the presets (with the
-   *  non-ingredient rows) and the list; the helper's dry run gives the exact one. */
+  /** The page's count: the product, less the deferred combinations, plus the list; the helper's
+   *  dry run gives the exact one. */
   function configCount() {
     const sp = B.library.space;
     if (!sp || !B.spec) return { configs: 0, deferred: 0 };
@@ -257,7 +265,7 @@ const tresBuild = (() => {
     const rows = Object.keys(c.options).map(n => [n, rowValues(n).values]);
     const prod = xs => xs.reduce((t, x) => t * x, 1);
     let P = 0, D = 0;
-    if (c.product !== false && rows.length) {
+    if (rows.length) {
       P = prod(rows.map(([, v]) => v.length));
       if (!c.include_deferred && P) {
         const ingRows = rows.filter(([n]) => ings.has(n)), other = prod(rows.filter(([n]) => !ings.has(n)).map(([, v]) => v.length));
@@ -267,8 +275,7 @@ const tresBuild = (() => {
         D = combos.filter(x => rules.some(all => all.length && all.every(y => y.option && y.option in x && (y.in || []).includes(x[y.option])))).length * other;
       }
     }
-    const side = prod(rows.filter(([n]) => !ings.has(n)).map(([, v]) => v.length));
-    return { configs: P - D + (c.presets || []).length * side + (c.list || []).length, deferred: D };
+    return { configs: P - D + (c.list || []).length, deferred: D };
   }
 
   // ---- drawing the two columns ----
@@ -294,16 +301,25 @@ const tresBuild = (() => {
       const cb = el("input");
       cb.type = "checkbox";
       cb.dataset.option = name;
-      cb.disabled = !m.settable || hasRow(name);
+      cb.checked = hasRow(name);                       // ticked = a row on the right
+      cb.disabled = !m.settable;
       if (!m.settable) { tr.classList.add("off"); tr.title = m.why; }
-      if (hasRow(name)) { tr.classList.add("in"); tr.title = "in Building with"; }
+      if (hasRow(name)) { tr.classList.add("in"); tr.title = "Building with it: untick to remove"; }
+      cb.setAttribute("aria-label", `Build with ${name}`);
+      cb.addEventListener("change", () => tick(name, cb.checked));
       const td = el("td");
       td.append(cb);
       tr.append(td, el("td", name), el("td", m.kind), el("td", m.group || ""), el("td", m.default ?? (m.values ? "(preset's)" : "")));
-      tr.addEventListener("dblclick", () => { if (m.settable && !hasRow(name)) vary([name], "page"); });
+      tr.addEventListener("click", ev => { if (m.settable && ev.target !== cb) tick(name, !hasRow(name)); });
       t.append(tr);
     }
     $("b-opt-shown").textContent = `(${fmt(shown)} of ${fmt(total)} shown)`;
+  }
+
+  /** A tick on the left: the option becomes a row on the right; unticked, its row goes. */
+  function tick(name, on) {
+    if (on === hasRow(name)) return;
+    tres.build.vary(on ? { options: [name] } : { remove: [name] }, { via: "page" }).catch(e => { note(String(e.message || e), true); renderOptions(); });
   }
 
   function fillGroups() {
@@ -321,7 +337,6 @@ const tresBuild = (() => {
     const box = $("b-rows");
     box.replaceChildren();
     const c = B.spec.configs;
-    $("b-combine").checked = c.product !== false;
     for (const name of Object.keys(c.options)) {
       const m = optMeta(name) || { kind: "?" }, vs = c.options[name], rv = rowValues(name);
       const row = el("div", null, "b-orow");
@@ -385,7 +400,7 @@ const tresBuild = (() => {
       (rv.notes || []).forEach(t => row.append(el("div", t, "muted")));
       box.append(row);
     }
-    if (!Object.keys(c.options).length) box.append(el("p", "No rows: add options from the left (or use only presets below).", "muted"));
+    if (!Object.keys(c.options).length) box.append(el("p", "No rows: tick options on the left.", "muted"));
   }
 
   function renderInactive() {
@@ -437,23 +452,6 @@ const tresBuild = (() => {
     renderOptions();
     renderRows();
     renderInactive();
-    const pr = $("b-presets");
-    pr.replaceChildren();
-    for (const name of Object.keys(sp.presets).sort()) {
-      const lab = el("label", null, "b-preset");
-      const cb = el("input");
-      cb.type = "checkbox";
-      cb.checked = (B.spec.configs.presets || []).includes(name);
-      cb.dataset.preset = name;
-      cb.addEventListener("change", () => {
-        const s = new Set(B.spec.configs.presets || []);
-        if (cb.checked) s.add(name); else s.delete(name);
-        B.spec.configs.presets = [...s].sort();
-        changed("page");
-      });
-      lab.append(cb, document.createTextNode(` ${name}`));
-      pr.append(lab);
-    }
     const nl = (B.spec.configs.list || []).length;
     $("b-list-note").hidden = !nl;
     $("b-list-note").textContent = nl ? `and ${nl} configuration(s) given one by one (by the agent or a saved selection)` : "";
@@ -651,7 +649,7 @@ const tresBuild = (() => {
   /** Set the form from a spec (whole or in part). */
   async function fill(part, via) {
     await ensure();
-    const s = B.spec;
+    const s = B.spec, notes = [];
     if (part.problems) {
       if (part.problems.set && part.problems.set !== B.setLoaded) {
         s.problems.set = part.problems.set;
@@ -664,16 +662,17 @@ const tresBuild = (() => {
       }
     }
     if (part.configs) {
-      const c = part.configs;
-      if (c === "all" || Array.isArray(c) || "matrix" in c || "fixed" in c) s.configs = normalizeConfigs(c);   // an older shape: the whole
+      const c = part.configs, dropped = [];
+      if (c === "all" || Array.isArray(c) || "matrix" in c || "fixed" in c) s.configs = normalizeConfigs(c, dropped);   // an older shape: the whole
       else {
-        const n = normalizeConfigs(c);
-        for (const k of ["options", "product", "presets", "list", "include_deferred", "inactive"]) if (k in c) s.configs[k] = n[k];
+        const n = normalizeConfigs(c, dropped);
+        for (const k of ["options", "list", "include_deferred", "inactive"]) if (k in c) s.configs[k] = n[k];
       }
+      if (dropped.length) { note(dropped.join("; "), true); notes.push(...dropped); }
     }
     if (part.settings) Object.assign(s.settings, part.settings);
     changed(via);
-    return spec();
+    return notes.length ? Object.assign(spec(), { dropped: notes }) : spec();       // (said to the agent too)
   }
 
   /** Load the library and set the form to the defaults, once: callers at the same moment (the
@@ -713,14 +712,8 @@ const tresBuild = (() => {
     for (const id of ["b-constrained", "b-subset"]) $(id).addEventListener("change", renderProblems);
     $("b-all").addEventListener("click", () => togglePaths(B.library.problems.filter(p => passes(p, filters())).map(p => p.path), true, "page"));
     $("b-none").addEventListener("click", () => togglePaths(B.library.problems.filter(p => passes(p, filters())).map(p => p.path), false, "page"));
-    $("b-combine").addEventListener("change", ev => { B.spec.configs.product = ev.target.checked; changed("page"); });
     $("b-opt-search").addEventListener("input", renderOptions);
     for (const id of ["b-opt-group", "b-opt-settable"]) $(id).addEventListener("change", renderOptions);
-    $("b-opt-add").addEventListener("click", () => {
-      const names = [...document.querySelectorAll("#b-opt-list input[type=checkbox]:checked")].map(x => x.dataset.option);
-      if (!names.length) return note("tick options on the left first", true);
-      tres.build.vary({ options: names }, { via: "page" }).catch(e => note(String(e.message || e), true));
-    });
     $("b-include-deferred").addEventListener("change", ev => { B.spec.configs.include_deferred = ev.target.checked; changed("page"); });
     for (const id of ["b-tl", "b-threads", "b-repeats", "b-again", "b-tag"]) $(id).addEventListener("change", () => { readSettings(); changed("page"); });
     $("b-graph").addEventListener("click", () => tres.build.showOnGraph({}, { via: "page" }).catch(e => note(String(e.message || e), true)));

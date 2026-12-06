@@ -25,10 +25,13 @@ T.main(async () => {
   T.check("parity: every command has a tool (Build's included; a person's own aside)", commands.filter(c => c.startsWith("build.")).length >= 12
     && commands.every(c => w.tres.commands.get(c).people || covered.has(c)), commands.filter(c => !w.tres.commands.get(c).people && !covered.has(c)));
 
+  const po = (await w.tres.build.space({})).preset_options;          // Build runs no presets: ipopt rebuilt from its options
   const fake = w.fakeAdapter([
     { content: "", tool_calls: [{ name: "use_skill", arguments: { name: "build" } }] },
+    { content: "", tool_calls: [{ name: "config_space", arguments: {} },
+      { name: "build_fill", arguments: { configs: { options: {}, presets: ["ipopt"] } } }] },
     { content: "", tool_calls: [{ name: "build_fill", arguments: { problems: { set: "problems/sets/hs_model_all.json", names: ["hs071", "hs001"] },
-      configs: { options: {}, presets: ["ipopt"] }, settings: { tag: "agent-build", time_limit: 10 } } }] },
+      configs: { options: {}, list: [po.ipopt] }, settings: { tag: "agent-build", time_limit: 10 } } }] },
     { content: "", tool_calls: [{ name: "build_preview", arguments: {} }] },
     { content: "", tool_calls: [{ name: "build_add", arguments: {} }, { name: "build_add", arguments: { to: "stage" } }] },
     { content: "Added 2 solves." },
@@ -39,10 +42,14 @@ T.main(async () => {
   d.getElementById("chat-form").requestSubmit();
   T.check("the turn ends", await waitIdle());
   const res = i => JSON.parse(fake.calls[i].messages.filter(m => m.role === "tool").at(-1).content);
-  T.check("the form was filled, and the Build tab brought forward", !d.querySelector('[data-tab-view="build"]').hidden
-    && d.getElementById("b-n-problems").textContent === "2" && d.getElementById("b-n-configs").textContent === "1", res(2));
-  T.check("the preview: 2 new solves", res(3).solves === 2 && res(3).new === 2, res(3));
-  const r4 = fake.calls[4].messages.filter(m => m.role === "tool").slice(-2).map(m => JSON.parse(m.content));
+  const r0 = fake.calls[2].messages.filter(m => m.role === "tool").slice(-2).map(m => JSON.parse(m.content));
+  T.check("config_space gives the options each preset sets; a fill naming a preset is refused", r0[0].preset_options
+    && r0[0].preset_options.ipopt && r0[0].preset_options.ipopt.inequality_handling_method === "interior_point" && !("presets" in r0[0])
+    && /unknown key "presets"/.test(r0[1].error || ""), r0);
+  T.check("the form was filled (ipopt from its options), and the Build tab brought forward", !d.querySelector('[data-tab-view="build"]').hidden
+    && d.getElementById("b-n-problems").textContent === "2" && d.getElementById("b-n-configs").textContent === "1", res(3));
+  T.check("the preview: 2 new solves", res(4).solves === 2 && res(4).new === 2, res(4));
+  const r4 = fake.calls[5].messages.filter(m => m.role === "tool").slice(-2).map(m => JSON.parse(m.content));
   T.check("build_add needs to (Stage or Queue); with to stage the work is held there", /to is required/.test(r4[0].error || "")
     && r4[1].new_attempts === 2 && r4[1].to === "stage" && r4[1].staged === 2, r4);
   const bd = await w.tres.queue.board({ columns: "stage" });
@@ -55,7 +62,7 @@ T.main(async () => {
 
   // the form's options on the option graph, from the chat
   const fake2 = w.fakeAdapter([
-    { content: "", tool_calls: [{ name: "build_fill", arguments: { configs: { options: { hessian_model: "all", globalization_mechanism: "all" }, presets: ["ipopt"] } } }] },
+    { content: "", tool_calls: [{ name: "build_fill", arguments: { configs: { options: { hessian_model: "all", globalization_mechanism: "all" } } } }] },
     { content: "", tool_calls: [{ name: "show_build_on_graph", arguments: {} }] },
     { content: "These are the options your configurations set." },
   ]);
@@ -64,9 +71,9 @@ T.main(async () => {
   d.getElementById("chat-form").requestSubmit();
   T.check("the second turn ends", await waitIdle());
   const hl = w.tresGraph.view().highlight;
-  T.check("the Build form's options highlighted on the graph (its rows and the preset), labelled with their number of values",
-    hl && ["preset", "hessian_model", "globalization_mechanism"].every(id => hl.ids.includes(id))
-    && hl.labels && hl.labels.hessian_model === "×5" && hl.labels.globalization_mechanism === "×2" && hl.labels.preset === "×1", hl);
+  T.check("the Build form's options highlighted on the graph (its rows), labelled with their number of values",
+    hl && ["hessian_model", "globalization_mechanism"].every(id => hl.ids.includes(id)) && !hl.ids.includes("preset")
+    && hl.labels && hl.labels.hessian_model === "×5" && hl.labels.globalization_mechanism === "×2", hl);
 
   // a row added (the graph's "Vary in Build", from the chat), the options UNO would ignore, and why
   const fake3 = w.fakeAdapter([
@@ -85,7 +92,7 @@ T.main(async () => {
     && r1[0].options[0].kind === "double" && r1[1].added.includes("TR_radius") && w.tresBuild.hasRow("TR_radius"), r1);
   const r2 = JSON.parse(fake3.calls[2].messages.filter(m => m.role === "tool").at(-1).content);
   const tr = (r2.inactive || []).find(x => x.option === "TR_radius");
-  T.check("the preview says UNO ignores TR_radius in the line-search configurations (and the ipopt ones)", tr && tr.configs > 0
+  T.check("the preview says UNO ignores TR_radius in the line-search configurations", tr && tr.configs > 0
     && tr.duplicates > 0 && tr.reason === "not read", r2.inactive);
   T.check("why, on the graph: TR_radius focused", w.tresGraph.view().focus === "TR_radius", w.tresGraph.view().focus);
   T.check("logged as the agent's", w.tresPage.eventLog.items.some(e => e.type === "build-vary" && e.actor === "agent"));

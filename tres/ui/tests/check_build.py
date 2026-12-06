@@ -42,22 +42,25 @@ def run(ctx) -> Checks:
         except library.LibraryError:
             c(f"a set must be one of problems/sets/*.json ({bad})", True)
     sp = library.space()
-    c("the configuration space: 240 combinations, 180 run on 2.9.3, four presets", sp["combinations"] == 240
-      and sp["runnable"] == 180 and sorted(sp["presets"]) == ["filterslp", "filtersqp", "funnelsqp", "ipopt"], (sp["combinations"], sp["runnable"]))
+    c("the configuration space: 240 combinations, 180 run on 2.9.3, four presets and the options each sets", sp["combinations"] == 240
+      and sp["runnable"] == 180 and sorted(sp["presets"]) == sorted(sp["preset_options"]) == ["filterslp", "filtersqp", "funnelsqp", "ipopt"]
+      and sp["preset_options"]["filtersqp"]["TR_radius"] == "10", (sp["combinations"], sp["runnable"]))
     e = library.expand_configs("all", "2.9.3")
     c('"all": the 180 runnable, the 60 deferred left out', e["counts"]["configs"] == 180 and e["counts"]["deferred"] == 60, e["counts"])
-    e = library.expand_configs({"matrix": {"hessian_model": ["exact"], "globalization_mechanism": ["LS"]}, "presets": ["ipopt"],
+    e = library.expand_configs({"matrix": {"hessian_model": ["exact"], "globalization_mechanism": ["LS"]},
                                 "fixed": "linear_solver=MA57"}, "2.9.3")
-    c("a matrix narrowed, a preset, a fixed option in every configuration", e["counts"]["configs"] == 25
-      and all(x.get("linear_solver") == "MA57" for x in e["configs"]) and {"preset": "ipopt", "linear_solver": "MA57"} in e["configs"], e["counts"])
-    for bad, why in (({"matrix": {"hessian_model": ["nope"]}}, "unknown value"), ({"presets": ["nope"]}, "unknown preset"),
+    c("(older shape) a matrix narrowed, a fixed option in every configuration", e["counts"]["configs"] == 24
+      and all(x.get("linear_solver") == "MA57" for x in e["configs"]), e["counts"])
+    for bad, why in (({"matrix": {"hessian_model": ["nope"]}}, "unknown value"), ({"presets": ["ipopt"]}, "no presets"),
+                     ({"matrix": None, "presets": ["ipopt"]}, "no presets"), ({"options": {}, "list": [{"preset": "ipopt"}]}, "no presets"),
+                     ({"options": {"TR_radius": [1]}, "product": False}, "always combines"),
                      ({"matrix": None}, "at least one"), ({"fixed": "noequals"}, "key=value")):
         try:
             library.expand_configs(bad, "2.9.3")
             c(f"refused: {why}", False)
         except library.LibraryError as ex:
             c(f"refused: {why}", why in str(ex), str(ex))
-    e = library.expand_configs({"matrix": None, "list": [{"preset": "ipopt", "hessian_model": "bogus"}]}, "2.9.3")
+    e = library.expand_configs({"matrix": None, "list": [{"hessian_model": "bogus"}]}, "2.9.3")
     c("an invalid option value is reported, not requested", not e["configs"] and e["errors"], e)
     options_checks(c)
     chosen = library.choose({"set": "problems/sets/hs_model_all.json", "names": ["hs071", "hs001"]})
@@ -93,29 +96,35 @@ def run(ctx) -> Checks:
             st, d = api("GET", "/api/library/problems?set=../x.json")
             c("…refuses a bad set", st == 400, d)
             fx_probs = sorted(str(p) for p in (tmp / "fx" / "probs").glob("*.nl"))
+            po = library.preset_options()
+            two = {"options": {}, "list": [po["ipopt"], po["filtersqp"]]}       # two presets, rebuilt from their options
             st, d = api("POST", "/api/pool/add", {"dry_run": True, "problems": {"set": "problems/sets/hs_model_all.json", "names": ["hs071", "hs001"]},
-                                                  "configs": {"matrix": None, "presets": ["ipopt", "filtersqp"]}})
+                                                  "configs": two})
             if have_hs:
-                c("dry run: 2 problems × 2 presets = 4 new solves, with an estimate", st == 200 and d["solves"] == 4 and d["new"] == 4
+                c("dry run: 2 problems × 2 configurations (presets rebuilt from their options) = 4 new solves, with an estimate", st == 200 and d["solves"] == 4 and d["new"] == 4
                   and not d["missing"] and d["estimate"]["solve_seconds"] > 0 and "pool's mean" in d["estimate"]["from"], d)
                 st, d1 = api("POST", "/api/pool/add", {"problems": {"set": "problems/sets/hs_model_all.json", "names": ["hs071", "hs001"]},
-                                                       "configs": {"matrix": None, "presets": ["ipopt", "filtersqp"]}, "tag": "b1", "via": "agent"})
+                                                       "configs": two, "tag": "b1", "via": "agent"})
                 st2, d2 = api("POST", "/api/pool/add", {"dry_run": True, "problems": {"set": "problems/sets/hs_model_all.json", "names": ["hs071", "hs001"]},
-                                                        "configs": {"matrix": None, "presets": ["ipopt", "filtersqp"]}})
+                                                        "configs": two})
                 c("add from a Build spec; the same dry run then finds it all pending", st == 200 and d1["new_attempts"] == 4
                   and st2 == 200 and d2["new"] == 0 and d2["already_pending"] == 4, (d1, d2))
                 st, d3 = api("POST", "/api/pool/add", {"dry_run": True, "problems": {"set": "problems/sets/hs_model_all.json", "names": ["hs071"]},
-                                                       "configs": {"matrix": None, "presets": ["ipopt"]}, "again": True})
+                                                       "configs": {"options": {}, "list": [po["ipopt"]]}, "again": True})
                 c("…and again: a new round", st == 200 and d3["new"] == 1, d3)
                 c("…the estimate says how long on this machine (runners here)", d3["estimate"].get("minutes_here") is not None, d3["estimate"])
                 worked = {"options": {**{k: "all" for k in library.ingredients()}, "hessian_model": ["exact", "LBFGS", "LSR1", "identity"],
-                                      "TR_radius": {"range": [1, 100], "n": 3, "scale": "log"}}, "presets": ["ipopt"]}
+                                      "TR_radius": {"range": [1, 100], "n": 3, "scale": "log"}}}
                 st, d4 = api("POST", "/api/pool/add", {"dry_run": True, "problems": {"set": "problems/sets/hs_model_all.json", "names": ["hs071"]},
                                                        "configs": worked})
                 tr = next((x for x in d4.get("inactive", []) if x["option"] == "TR_radius"), {})
-                c("a dry run says which options UNO would ignore (TR_radius: 291, 194 duplicates) and counts", st == 200
-                  and tr.get("configs") == 291 and tr.get("duplicates") == 194 and d4["config_counts"]["configs"] == 435
-                  and d4["configs"] == 435, (st, tr, d4.get("config_counts")))
+                c("a dry run says which options UNO would ignore (TR_radius: 288, 192 duplicates) and counts", st == 200
+                  and tr.get("configs") == 288 and tr.get("duplicates") == 192 and d4["config_counts"]["configs"] == 432
+                  and d4["configs"] == 432, (st, tr, d4.get("config_counts")))
+                st, d6 = api("POST", "/api/pool/add", {"dry_run": True, "problems": {"set": "problems/sets/hs_model_all.json", "names": ["hs071"]},
+                                                       "configs": {"matrix": None, "presets": ["ipopt"]}})
+                c("Build runs no presets: a request naming one is refused, saying how to rebuild it", st == 400
+                  and "preset_options" in d6.get("error", ""), (st, d6))
                 st, d5 = api("POST", "/api/pool/add", {"dry_run": True, "problems": {"set": "problems/sets/cute_all.json"},
                                                        "configs": {"options": {**{k: "all" for k in library.ingredients()},
                                                                                "TR_radius": {"range": [1, 100], "n": 5}}}})
@@ -193,7 +202,7 @@ RANGES = [({"range": [1e-8, 1e-4], "n": 5, "scale": "log"}, "double", ["1e-08", 
 
 def options_checks(c: Checks) -> None:
     """Any UNO option in Build (plans/build_options.md): values, ranges, what is settable, the
-    product with presets, the options UNO would ignore, constraints, the caps."""
+    product, presets rebuilt from their options, the options UNO would ignore, constraints, the caps."""
     import time
     from tres.core.pool import config_id
     from tres.core.search_space import all_configs
@@ -210,18 +219,18 @@ def options_checks(c: Checks) -> None:
       and ids(dflt["configs"]) == ids(library.expand_configs("all", "2.9.3")["configs"]) == ids(all_configs(include_deferred=False)))
     ings = {k: "all" for k in library.ingredients()}
     ings["hessian_model"] = ["exact", "LBFGS", "LSR1", "identity"]
-    spec = {"options": {**ings, "TR_radius": {"range": [1, 100], "n": 3, "scale": "log"}}, "presets": ["ipopt"]}
+    spec = {"options": {**ings, "TR_radius": {"range": [1, 100], "n": 3, "scale": "log"}}}
     e = library.expand_configs(spec, "2.9.3")
     tr = next((x for x in e["inactive"] if x["option"] == "TR_radius"), {})
-    c("TR_radius over 1, 10, 100 with four Hessians and ipopt: 435 configurations (144 deferred); UNO ignores TR_radius in 291 "
-      "(a line search), 194 of them duplicates", e["counts"]["configs"] == 435 and e["counts"]["deferred"] == 144
-      and tr.get("configs") == 291 and tr.get("duplicates") == 194 and tr.get("reason") == "not read" and tr.get("decision") == "keep",
+    c("TR_radius over 1, 10, 100 with four Hessians: 432 configurations (144 deferred); UNO ignores TR_radius in 288 "
+      "(a line search), 192 of them duplicates", e["counts"]["configs"] == 432 and e["counts"]["deferred"] == 144
+      and tr.get("configs") == 288 and tr.get("duplicates") == 192 and tr.get("reason") == "not read" and tr.get("decision") == "keep",
       (e["counts"], tr))
     m = library.expand_configs({**spec, "inactive": {"TR_radius": "merge"}}, "2.9.3")
     legacy = ids(library.expand_configs({"matrix": {"hessian_model": ["exact", "LBFGS", "LSR1", "identity"]}}, "2.9.3")["configs"])
     ls = [x for x in m["configs"] if x.get("globalization_mechanism") == "LS"]
-    c("…merged: 241, and the line-search ones are today's configurations (their ids)", m["counts"]["configs"] == 241
-      and m["counts"]["merged"] == 194 and ls and ids(ls) <= legacy, m["counts"])
+    c("…merged: 240, and the line-search ones are today's configurations (their ids)", m["counts"]["configs"] == 240
+      and m["counts"]["merged"] == 192 and ls and ids(ls) <= legacy, m["counts"])
     for bad, why in (({"options": {"TR_radius": {"range": [0, 1], "n": 3, "scale": "log"}}}, "both ends > 0"),
                      ({"options": {"TR_radius": {"range": [1, 2], "n": 0}}}, "points"),
                      ({"options": {"TR_radius": {"range": [1, 2], "n": 101}}}, "points"),
@@ -246,9 +255,14 @@ def options_checks(c: Checks) -> None:
     e = library.expand_configs({"options": {"TR_radius": [1, 10]}}, "2.9.3")
     c("TR_radius alone: two configurations; with no ingredients UNO picks its preset, so nothing counts as ignored",
       e["counts"]["configs"] == 2 and not e["inactive"], e)
-    e = library.expand_configs({"options": {"linear_solver": ["MA57"]}, "product": False, "presets": ["ipopt", "filtersqp"]}, "2.9.3")
-    c("presets with the other rows (the product off): each preset with linear_solver", sorted(map(str, e["configs"])) ==
-      sorted(map(str, [{"preset": "ipopt", "linear_solver": "MA57"}, {"preset": "filtersqp", "linear_solver": "MA57"}])), e["configs"])
+    from tres.core.search_space import match_preset
+    po = library.preset_options("2.9.3")
+    one = library.expand_configs({"options": {k: [v] for k, v in po["filtersqp"].items()}}, "2.9.3")
+    each = library.expand_configs({"options": {}, "list": [po[k] for k in sorted(po)]}, "2.9.3")
+    c("a preset rebuilt from its options: one configuration as rows, each preset as a list item, named as the preset it is",
+      one["counts"]["configs"] == 1 and match_preset(one["configs"][0]) == "filtersqp" and not one["errors"]
+      and [match_preset(x) for x in each["configs"]] == sorted(po) and "barrier_function" not in po["ipopt"],
+      (one["counts"], [match_preset(x) for x in each["configs"]]))
     t0 = time.time()
     e = library.expand_configs({"options": {**{k: "all" for k in library.ingredients()}, "TR_radius": {"range": [0.1, 100], "n": 8, "scale": "log"},
                                             "LS_backtracking_ratio": {"range": [0.2, 0.8], "n": 5}}}, "2.9.3")

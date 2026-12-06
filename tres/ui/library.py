@@ -6,9 +6,10 @@ UNO configurations, read from this checkout. Stdlib only.
   UNO's benchmark subset, and whether the file is here (the set may name files this machine does
   not have; adding them needs the file, checked by content when work is added).
 - The configuration space: the six ingredients and their values (tres/core/uno_search_space.json),
-  the presets, the deferred combinations (refused by the runners unless asked), and how a Build
-  "configuration spec" (a matrix of ingredient values, presets, fixed options, a list) expands to
-  option sets.
+  every UNO option and whether Build may vary it, the deferred combinations (refused by the runners
+  unless asked), and how a Build "configuration spec" (rows of option values, every combination of
+  them; a list) expands to option sets. Build runs no presets: a preset is rebuilt from the options
+  it sets (`preset_options`).
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ from pathlib import Path
 
 from tres.core.problem_sets import nl_size
 from tres.core.search_space import (deferred_relation, ingredients, load_catalog, load_search_space,
-                                    match_preset, preset_ingredients, validate_config)
+                                    preset_ingredients, validate_config)
 from tres.core.utils import REPO_ROOT
 
 SETS_DIR = REPO_ROOT / "problems" / "sets"
@@ -162,14 +163,36 @@ MAX_SOLVES = 500_000          # solves per request (problems x configurations x 
 WARN_SOLVES = 200_000         # the page warns above this
 MAX_RANGE_POINTS = 100
 NOT_VARIED = {"output": "an output option: it changes what UNO prints, which the runner reads",
-              "input": "an input option (a file of options)", "interface_only": "the preset: see Presets",
+              "input": "an input option (a file of options)",
+              "interface_only": "the preset: Build varies options, not presets (a preset's own options can be rows)",
               "dead_in_build": "has no effect in this UNO build", "single_value": "has a single value"}
+NO_PRESETS = ("Build runs no presets: give the options a preset sets as rows instead (the configuration space lists "
+              "them under preset_options)")
 _NUM_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$|^[+-]?inf$", re.IGNORECASE)
 
 
 def presets() -> dict:
     """preset name -> the ingredients it sets (from the catalogue's preset bundles)."""
     return {k: v for k, v in preset_ingredients().items() if v}
+
+
+def preset_options(version: str | None = None) -> dict:
+    """preset name -> every option it sets that Build may vary, as Build writes the values: rows
+    of one value each (or a list item) rebuild that preset's configuration without `preset`. The
+    options it sets that Build may not vary are left out (on UNO 2.9.3, ipopt's barrier_function,
+    which has a single value anyway)."""
+    from tres.core.activity import Activity
+    cat = load_catalog()
+    version = version or cat.get("uno_version")
+    out = {}
+    for name, sets in sorted(Activity(cat, version).preset_sets.items()):
+        row = {}
+        for k, v in sets.items():
+            m = _meta(k)
+            if m is not None and settable(k, m, version)[0]:
+                row[k] = canon_value(k, m, v)
+        out[name] = row
+    return out
 
 
 def canon_number(x: float) -> str:
@@ -290,8 +313,9 @@ def option_rows(version: str | None) -> dict:
 
 
 def space() -> dict:
-    """The six ingredients and their values, the presets, the deferred rule, every option (for
-    Build's left column) and the limits; and counts."""
+    """The six ingredients and their values, the presets (the ingredients each sets) and their options
+    (to rebuild one: Build runs no presets), the deferred rule, every option (for Build's left
+    column) and the limits; and counts."""
     sp = load_search_space()
     cat = load_catalog()
     deferred = [{"id": r["id"], "when": r.get("when"), "reason": r.get("reason")}
@@ -301,7 +325,7 @@ def space() -> dict:
         total *= len(sp[k])
     runnable = sum(1 for c in expand_matrix({}) if not deferred_relation(c))
     return {"uno_version": cat.get("uno_version"), "ingredients": {k: list(sp[k]) for k in ingredients()},
-            "presets": presets(), "deferred": deferred, "combinations": total, "runnable": runnable,
+            "presets": presets(), "preset_options": preset_options(cat.get("uno_version")), "deferred": deferred, "combinations": total, "runnable": runnable,
             "options": option_rows(cat.get("uno_version")),
             "limits": {"configs": MAX_CONFIGS, "solves": MAX_SOLVES, "warn_solves": WARN_SOLVES,
                        "range_points": MAX_RANGE_POINTS}}
@@ -353,10 +377,12 @@ def _value_spec(v) -> dict:
 
 def normalize_configs(spec) -> dict:
     """A configuration spec in its current shape: {options: {name: {"values": [..] | "all"} |
-    {"range": [lo, hi], "n": k, "scale": "linear" | "log"}}, product, presets, list,
-    include_deferred, inactive: {name: "merge"}}. The older shapes still work: "all", a list of
-    option objects, {matrix, fixed, ...} (saved selections, the agent, older pages)."""
-    out = {"options": {}, "product": True, "presets": [], "list": [], "include_deferred": False, "inactive": {}}
+    {"range": [lo, hi], "n": k, "scale": "linear" | "log"}}, list, include_deferred, inactive:
+    {name: "merge"}}: every combination of the rows' values, then the list's items. The older shapes
+    still work: "all", a list of option objects, {matrix, fixed, ...} (saved selections, the agent,
+    older pages; `matrix: null` = no rows, the fixed options going into the list's items). Build runs
+    no presets: a spec naming any is refused (the page drops them from older saved selections)."""
+    out = {"options": {}, "list": [], "include_deferred": False, "inactive": {}}
     if spec == "all" or spec is None:
         out["options"] = {k: {"values": "all"} for k in ingredients()}
         return out
@@ -364,11 +390,14 @@ def normalize_configs(spec) -> dict:
         out["list"] = spec
         return out
     if not isinstance(spec, dict):
-        raise LibraryError('configurations: "all", a list of option objects, or {options, presets, list}')
+        raise LibraryError('configurations: "all", a list of option objects, or {options, list}')
     legacy = "matrix" in spec or "fixed" in spec
     if legacy and "options" in spec:
         raise LibraryError("configurations: give options, or the older matrix and fixed, not both")
-    out["presets"] = list(spec.get("presets") or [])
+    if spec.get("presets"):
+        raise LibraryError(NO_PRESETS)
+    if spec.get("product") is False:
+        raise LibraryError("product: Build always combines the rows; give single configurations in list")
     out["list"] = list(spec.get("list") or [])
     out["include_deferred"] = bool(spec.get("include_deferred"))
     inactive = spec.get("inactive") or {}
@@ -377,24 +406,21 @@ def normalize_configs(spec) -> dict:
     out["inactive"] = {k: v for k, v in inactive.items() if v == "merge"}
     if legacy:
         m = spec.get("matrix")
-        if m is None:
-            out["product"] = False
-        else:
+        if m is not None:
             for k in ingredients():
                 vals = m.get(k, "all") if isinstance(m, dict) else "all"
                 out["options"][k] = {"values": "all" if vals is None else vals}
         fixed = parse_fixed(spec.get("fixed"))
         if fixed and out["list"]:
             out["list"] = [{**c, **fixed} if isinstance(c, dict) else c for c in out["list"]]
-        for k, v in fixed.items():
-            out["options"][k] = {"values": [v]}
+        if m is not None:                                  # (no matrix: the fixed options went with the presets)
+            for k, v in fixed.items():
+                out["options"][k] = {"values": [v]}
         return out
     opts = spec.get("options") or {}
     if not isinstance(opts, dict):
         raise LibraryError("options: {option: values or a range}")
     out["options"] = {str(k): _value_spec(v) for k, v in opts.items()}
-    if "product" in spec:
-        out["product"] = bool(spec["product"])
     return out
 
 
@@ -415,9 +441,8 @@ def row_values(name: str, meta: dict, vs: dict, notes: list) -> list[str]:
 def expand_configs(spec, uno_version: str | None = None) -> dict:
     """A Build configuration spec -> the option sets to request, and what was left out.
 
-    The rows (spec "options") multiply into every combination when `product` is on; each preset
-    is a configuration of its own, with the non-ingredient rows; the list's items are taken as
-    given. Then: duplicates dropped, deferred combinations set aside (unless include_deferred),
+    The rows (spec "options") multiply into every combination; the list's items are taken as given
+    (no `preset` in them: Build runs no presets). Then: duplicates dropped, deferred combinations set aside (unless include_deferred),
     each configuration checked (options, values, UNO's enforced constraints), and the options UNO
     would ignore found (tres/core/activity.py): kept, or merged where the spec says so. Returns
     {"configs", "deferred", "errors", "warnings", "inactive": [...], "counts"}."""
@@ -425,7 +450,6 @@ def expand_configs(spec, uno_version: str | None = None) -> dict:
     s = normalize_configs(spec)
     cat = load_catalog()
     version = uno_version or cat.get("uno_version")
-    ings = set(ingredients())
     notes: list = []
     axes = []
     for name, vs in s["options"].items():
@@ -436,29 +460,22 @@ def expand_configs(spec, uno_version: str | None = None) -> dict:
         if not ok:
             raise LibraryError(f"{name}: not varied by Build ({why})")
         axes.append((name, row_values(name, meta, vs, notes)))
-    prod_axes = axes if s["product"] else []
-    side = [(n, v) for n, v in axes if n not in ings]           # what presets are combined with
-    n_product = math.prod(len(v) for _, v in prod_axes) if prod_axes else 0
-    n_side = math.prod(len(v) for _, v in side) if side else 1
-    total = n_product + len(s["presets"]) * n_side + len(s["list"])
+    n_product = math.prod(len(v) for _, v in axes) if axes else 0
+    total = n_product + len(s["list"])
     if total > MAX_CONFIGS:
         raise LibraryError(f"{total:,} configurations: at most {MAX_CONFIGS:,} in one request (fewer values, or add the work in parts)")
     out: list[dict] = []
-    if prod_axes:
-        names = [n for n, _ in prod_axes]
-        out += [dict(zip(names, combo)) for combo in itertools.product(*(v for _, v in prod_axes))]
-    known = presets()
-    side_combos = [dict(zip([n for n, _ in side], c)) for c in itertools.product(*(v for _, v in side))] if side else [{}]
-    for name in s["presets"]:
-        if name not in known and name != "auto":
-            raise LibraryError(f"unknown preset {name!r}; one of {sorted(known)}")
-        out += [{"preset": name, **c} for c in side_combos]
+    if axes:
+        names = [n for n, _ in axes]
+        out += [dict(zip(names, combo)) for combo in itertools.product(*(v for _, v in axes))]
     for c in s["list"]:
         if not isinstance(c, dict) or not c:
             raise LibraryError("each configuration in the list is an object of options")
+        if "preset" in c:
+            raise LibraryError(NO_PRESETS)
         out.append({str(k): v for k, v in c.items()})
     if not out:
-        raise LibraryError("choose at least one configuration (option values, a preset or a list)")
+        raise LibraryError("choose at least one configuration (option values or a list)")
     act = Activity(cat, version)
     rows = [n for n, _ in axes]
     cons = [c for c in act.constraints if c.options & set(rows)]
@@ -496,7 +513,6 @@ def expand_configs(spec, uno_version: str | None = None) -> dict:
         configs = merged["configs"]
     return {"configs": configs, "deferred": deferred, "errors": errors[:20], "warnings": warnings[:20], "inactive": inactive,
             "counts": {"asked": len(seen), "configs": len(configs), "deferred": len(deferred),
-                       "presets": sum(1 for c in configs if match_preset(c) != "custom"),
                        "merged": merged["n"] if merged else 0, "refused": sum(n for (_, _, h), (_, n) in broken.items() if h)}}
 
 

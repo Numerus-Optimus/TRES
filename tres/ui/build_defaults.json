@@ -3,7 +3,7 @@
   "problems": {"set": "problems/sets/hs_model_all.json"},
   "configs": {"options": {"constraint_relaxation_strategy": "all", "inequality_handling_method": "all", "hessian_model": "all",
                           "inertia_correction_strategy": "all", "globalization_mechanism": "all", "globalization_strategy": "all"},
-              "product": true, "presets": [], "include_deferred": false},
+              "include_deferred": false},
   "settings": {"time_limit": 20, "threads": 1, "repeats": 1, "again": false, "tag": ""},
   "seconds_per_solve": {
     "about": "Rough CPU seconds per solve, for estimates until a pool has its own results (then its measured mean is used). From the 2026-12-05 runs: HS solves take a few hundredths of a second; CUTE mixes fast problems with ones that run to the time limit.",
