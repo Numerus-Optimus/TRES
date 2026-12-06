@@ -119,6 +119,7 @@ class Runner:
         self.version: dict = {}
         self.ranking = None
         self._tiers, self._parked_n = collections.Counter(), 0
+        self._chained = False
         self.order: list = []
         self.by_problem: dict = {}
         self.errors: list = []
@@ -481,6 +482,9 @@ class Runner:
                     self.reload.clear()
                     self.refresh()
                     last_refresh = now
+                    if not self._chained:            # a PBS job: queue its successor (once)
+                        self._chained = True
+                        self._chain()
                 if self.terminating:
                     self.exit_reason = "sigterm"
                     break
@@ -550,12 +554,48 @@ class Runner:
             self.executor.shutdown(wait=True)
             self.claims.release_all(self)
             self.writer.close()
+            self._unchain()
             try:
                 self.write_status("exited")
             except Exception:
                 pass
             self.event("exited", reason=self.exit_reason, solves_started=self.started)
         return code
+
+    # ---- PBS jobs: chaining (plans/frontend.md, "Runners and jobs") ----
+    def _chain(self) -> None:
+        """In a PBS job whose pool's limits say chain: submit the successor that waits for this
+        job (-W depend=afterany), so the work goes on after the walltime; once per job id."""
+        job = os.environ.get("PBS_JOBID")
+        if not job:
+            return
+        from .jobs import Jobs
+        v = self.version
+        why_not = "the pool is stopped" if v.get("stop") else "the pool is paused" if v.get("pause") else None
+        try:
+            res = Jobs(self.pool).chain(job, work_left=bool(self.order), why_not=why_not)
+        except Exception as exc:                  # chaining must never stop the solving
+            self.event("error", error=f"chaining: {exc}"[:300])
+            return
+        if res and res.get("chained"):
+            self.event("job-chained", successor=res["job"], walltime=res["walltime"])
+
+    def _unchain(self) -> None:
+        """Leaving because the pool was stopped, drained, paused too long or has no work left:
+        the queued successor would start for nothing, so delete it. Not at the walltime (SIGTERM,
+        or idle because too close to it to claim more), nor on an error: then it carries on."""
+        job = os.environ.get("PBS_JOBID")
+        r = self.exit_reason or ""
+        if not job:
+            return
+        if not (r in ("stop", "drain", "max-solves", "paused too long")
+                or (r.startswith("nothing runnable") and not self.work.pending())):
+            return
+        from .jobs import Jobs
+        try:
+            Jobs(self.pool).cancel_successor(job, reason=self.exit_reason)
+        except Exception as exc:
+            self.event("error", error=f"cancelling the successor: {exc}"[:300])
 
     def idle_reason(self) -> str:
         pending = self.work.pending()

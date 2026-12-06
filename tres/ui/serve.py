@@ -286,6 +286,7 @@ class Config:
     pool: str | None = None                        # the pool Mission Control shows first
     pool_roots: list | None = None                 # folders of pools (default: this checkout's pools/)
     new_pools_dir: str | None = None               # where Build's new pools go (None: nowhere)
+    pbs: dict | None = None                        # this machine's PBS settings (jobs; no runners here)
 
     def __post_init__(self):
         port = self.public_port or self.port
@@ -293,7 +294,7 @@ class Config:
         if self.tres is None:
             self.tres = TresRepo()
         from tres.ui.pool_api import PoolIndex
-        self.pools = PoolIndex(self.pool, self.pool_roots, self.new_pools_dir)  # found again on every request
+        self.pools = PoolIndex(self.pool, self.pool_roots, self.new_pools_dir, self.pbs)  # found again on every request
 
     @property
     def origins(self) -> set:
@@ -834,7 +835,8 @@ def main(argv=None) -> int:
                  public_port=args.public_port if args.socket else None, pool=pool,
                  pool_roots=[REPO_ROOT / "pools", *args.pools_dir, *settings.pools_dirs()]
                  + ([args.new_pools_dir] if args.new_pools_dir else []),
-                 new_pools_dir=args.new_pools_dir or (settings.pools_dirs() or [str(REPO_ROOT / "pools")])[0])
+                 new_pools_dir=args.new_pools_dir or (settings.pools_dirs() or [str(REPO_ROOT / "pools")])[0],
+                 pbs=settings.local_settings().get("pbs") or None)
     try:
         httpd = make_server(cfg, socket_path=args.socket)
     except OSError as e:

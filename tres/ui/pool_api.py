@@ -52,7 +52,8 @@ class PoolIndex:
       whenever a runner starts on it, wherever it lives.
     Only these pools can be reached through the API, by their key (pool_key)."""
 
-    def __init__(self, default=None, roots=None, create_dir=None):
+    def __init__(self, default=None, roots=None, create_dir=None, pbs=None):
+        self.pbs = pbs or None                           # this machine's PBS settings: jobs, not local runners
         self.default_root = str(Path(default).expanduser().resolve()) if default else None
         self.roots = [Path(r) for r in ([REPO_ROOT / "pools"] if roots is None else roots)]
         self.create_dir = Path(create_dir) if create_dir else None    # where new pools go (Build)
@@ -122,7 +123,7 @@ class PoolIndex:
             raise ApiFail(404, f"no pool {key!r} here (Mission Control lists the pools it can show at /api/pools)")
         with self._lock:
             if key not in self._apis:
-                self._apis[key] = PoolApi(paths[key])
+                self._apis[key] = PoolApi(paths[key], self.pbs)
                 while len(self._apis) > KEEP_POOLS:          # the least recently used goes
                     self._apis.popitem(last=False)
             self._apis.move_to_end(key)
@@ -166,10 +167,11 @@ class PoolApi:
     list) and walked past the done ones; events read from where the last call stopped; one
     request at a time per pool (the server is threaded)."""
 
-    def __init__(self, root):
+    def __init__(self, root, pbs=None):
         self.pool = Pool(root)
         self.root = str(self.pool.root)
         self.prio = Priority(self.pool)
+        self.pbs = pbs
         self._work = None
         self._view = None
         self._tags = (None, [])
@@ -392,6 +394,116 @@ class PoolApi:
                 "next": self.get_list(q)["pending"], "history": self.prio.history()[-15:],
                 "outcomes": self.outcomes(), "requests": self.requests()[-20:],
                 "reports": self.get_reports(q)["reports"][-15:], "events": self.events(q.get("since"))[-500:]}
+
+    # ---- runners here, and PBS jobs (plans/frontend.md, "Runners and jobs") ----
+    def _jobs(self):
+        from tres.core.jobs import Jobs
+        p = self.pbs or {}
+        d = {k: p[k] for k in ("account", "queue", "select", "cores", "walltime", "max_jobs", "node_hour_cap") if k in p}
+        if "node_hour_cap_total" in p:
+            d["total_cap"] = p["node_hour_cap_total"]
+        return Jobs(self.pool, d)
+
+    def get_jobs(self, q):
+        """PBS jobs (on a machine with PBS settings), else what this machine can do: run here."""
+        from tres.core.pool import node_name
+        out = {"pbs": bool(self.pbs), "node": node_name(), "runners_here": not self.pbs}
+        if self.pbs:
+            out.update(self._jobs().summary())
+        return out
+
+    def post_jobs_submit(self, q, body):
+        if not self.pbs:
+            raise ApiFail(409, "this machine has no PBS settings (pbs in the local settings): start a runner here instead")
+        n = int((body or {}).get("count", 1))
+        if not 1 <= n <= 15:
+            raise ApiFail(400, "count is 1 to 15")
+        via = via_of(body)
+        return {"submitted": [self._jobs().submit(via=via) for _ in range(n)]}
+
+    def post_jobs_stop(self, q, body):
+        body = body or {}
+        return self._jobs().stop(str(body.get("job", "")), str(body.get("how", "")), via=via_of(body))
+
+    def get_jobs_limits(self, q):
+        j = self._jobs()
+        return {"limits": j.limits.current(), "history": j.limits.history()[-20:]}
+
+    def post_jobs_limits(self, q, body):
+        body = body or {}
+        via = via_of(body)
+        if via == "agent":
+            raise ApiFail(403, "job limits are set by people only, not by the agent")
+        changes = body.get("changes")
+        if not isinstance(changes, dict) or not changes:
+            raise ApiFail(400, "give the changes, e.g. {\"max_jobs\": 2}")
+        return {"limits": self._jobs().limits.set(changes, via=via)}
+
+    def post_runner_start(self, q, body):
+        """Start a runner on this machine (never on a cluster's login node: there, submit a job)."""
+        import subprocess
+        import sys as _sys
+        from tres.core.pool import append_event, iso, make_dir, node_name, open_pool_file
+        if self.pbs:
+            raise ApiFail(409, "this machine runs pools in PBS jobs (no solves on a login node): submit a job")
+        body = body or {}
+        cores = int(body.get("cores") or max(1, (os.cpu_count() or 2) - 1))
+        if not 1 <= cores <= (os.cpu_count() or 1):
+            raise ApiFail(400, f"cores is 1 to {os.cpu_count()}")
+        key = body.get("client_key")
+        if key and key in self._keys:
+            return {**self._keys[key], "repeated": True}
+        make_dir(self.pool.path("log.d"))
+        out = open_pool_file(self.pool.path("log.d", f"runner-{iso().replace(':', '')}-{os.getpid()}.out"), "a")
+        p = subprocess.Popen([_sys.executable, "-m", "tres.core.pool", "run", self.root, "--cores", str(cores), "--quiet"],
+                             cwd=str(REPO_ROOT), stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                             start_new_session=True)
+        out.close()
+        res = {"pid": p.pid, "runner": f"{node_name()}.pid{p.pid}", "cores": cores}
+        append_event(self.pool, "runner-start", node=node_name(), job="mc", via=via_of(body), pid=p.pid, cores=cores)
+        if key:
+            self._keys[key] = res
+        return res
+
+    def _runner_status(self, runner: str) -> dict:
+        for st in read_statuses(self.pool):
+            if st.get("runner") == runner:
+                return st
+        raise ApiFail(404, f"no runner {runner!r} in this pool")
+
+    def post_runner_stop(self, q, body):
+        """SIGTERM to a runner on this machine, checked: its status names it here, and the process
+        is `tres.core.pool run` on this pool."""
+        import signal as _signal
+        from tres.core.pool import append_event, node_name
+        body = body or {}
+        st = self._runner_status(str(body.get("runner", "")))
+        if st.get("state") == "exited":
+            raise ApiFail(409, "that runner has exited")
+        if st.get("node") != node_name():
+            raise ApiFail(409, f"that runner is on {st.get('node')}, not here: drain it, or stop its job")
+        pid = int(st.get("pid") or 0)
+        try:
+            cmd = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        except OSError:
+            raise ApiFail(409, "that runner's process is gone")
+        if b"tres.core.pool" not in cmd or b"run" not in cmd or not any(Path(x.decode(errors="replace")).resolve() == self.pool.root
+                                                                        for x in cmd if x.startswith(b"/")):
+            raise ApiFail(409, "that process is not this pool's runner")
+        os.kill(pid, _signal.SIGTERM)
+        append_event(self.pool, "runner-stop", node=node_name(), job="mc", via=via_of(body), runner=st["runner"])
+        return {"runner": st["runner"], "signal": "SIGTERM"}
+
+    def post_runner_drain(self, q, body):
+        """A runner (here or in a job) finishes its solves, takes nothing new, and exits."""
+        from tres.core.jobs import job_number
+        from tres.core.pool import append_event, node_name, write_atomic
+        body = body or {}
+        st = self._runner_status(str(body.get("runner", "")))
+        job = job_number(str(st.get("job")))
+        write_atomic(self.pool.path("drain.d", job), f"drain requested via {via_of(body)}\n")
+        append_event(self.pool, "runner-drain", node=node_name(), job="mc", via=via_of(body), runner=st["runner"])
+        return {"runner": st["runner"], "drain": job}
 
     def get_requests(self, q):
         return {"requests": self.requests()}
