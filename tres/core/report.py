@@ -19,7 +19,7 @@ import shutil
 from pathlib import Path
 
 from .classify import TIME_SOURCES
-from .pool import Pool, PoolError, iso, round_stamp
+from .pool import Pool, PoolError, iso, make_dir, open_pool_file, round_stamp, write_atomic
 from .priority import Matcher
 from .run_batch import _ABBR, summarize
 from .search_space import ingredients
@@ -145,10 +145,10 @@ def _table(ranked: list[dict], source: str) -> list[str]:
 
 def _write_summary(path: Path, ranked: list[dict]) -> None:
     if not ranked:
-        path.write_text("")
+        write_atomic(path, "")
         return
     fields = list(ranked[0].keys())
-    with open(path, "w", newline="") as fh:
+    with open_pool_file(path, "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=fields)
         w.writeheader()
         for r in ranked:
@@ -192,7 +192,7 @@ def build_report(pool: Pool, name: str, sel: dict | None = None, *, split: bool 
     while out.exists():
         out = rdir / f"{stamp}_{n}"
         n += 1
-    out.mkdir(parents=True)
+    make_dir(out)
     md = [f"# Report: {name}", "",
           f"- **Pool** `{pool.meta()['name']}`; generated {iso()}",
           f"- **Selection** `{json.dumps(sel or {}, sort_keys=True)}`",
@@ -226,8 +226,8 @@ def build_report(pool: Pool, name: str, sel: dict | None = None, *, split: bool 
         md += _table(ranked_common, time_source) if ranked_common else ["(none yet)"]
         result["groups"].append({"key": list(key), "configs": len(ranked), "common_problems": n_common,
                                  "top": [r["label"] for r in ranked[:3]]})
-    (out / "ranking.md").write_text("\n".join(md) + "\n")
-    (out / "selection.json").write_text(json.dumps(
+    write_atomic(out / "ranking.md", "\n".join(md) + "\n")
+    write_atomic(out / "selection.json", json.dumps(
         {"name": name, "selection": sel, "generated": iso(), "counts": counts,
          "options": {"split": split, "cutoff": cutoff, "repeats": repeats, "round": round_mode,
                      "as_of": as_of, "time_source": time_source}}, indent=1) + "\n")

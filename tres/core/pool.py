@@ -3,7 +3,8 @@
 
 A pool is a directory (see plans/run_queue.md, "The pool on disk"):
 
-  pool.json                    written once by `pool init`: format, name, seed, created
+  pool.json                    written by `pool init`: format, name, seed, created, share
+                               (rewritten only by `pool share`)
   uno.d/<label>.json           UNO version label -> binary and build id (one file per label)
   cpu.json                     the CPU model, fixed by the first runner (created exclusively)
   requests.d/<stamp>-<host>-<pid>.json   one file per `pool add`, never changed
@@ -18,7 +19,10 @@ A pool is a directory (see plans/run_queue.md, "The pool on disk"):
   reports/<name>/<stamp>/      rankings over selections of finished solves (tres.core.report)
 
 One writer per file: requests are written once, priority versions are created exclusively,
-and every runner writes only its own files. Stdlib only.
+and every runner writes only its own files. A pool shared with its group ("share": "group", the
+default in a setgid folder such as a project directory; `pool share` for an existing one) has
+every file TRES writes 0660 and every folder 2770, so anyone in the group can read and change
+it. Stdlib only.
 """
 from __future__ import annotations
 
@@ -32,6 +36,7 @@ import os
 import random
 import re
 import socket
+import stat
 import sys
 import tarfile
 import tempfile
@@ -91,15 +96,104 @@ def runner_key(node: str | None = None, job: str | None = None) -> str:
     return f"{node or node_name()}.{job or job_name()}"
 
 
+# --------------------------------------------------------------------------- #
+# Shared pools: a pool whose pool.json says "share": "group" (the project group on a cluster)
+# gets every file TRES writes as 0660 and every folder as 2770 (setgid: new files keep the
+# folder's group), so anyone in the group can read and change it. Other pools: files from
+# temporary files stay 0600, the rest follows the umask, as before.
+# --------------------------------------------------------------------------- #
+SHARED_FILE_MODE = 0o660
+SHARED_DIR_MODE = 0o2770
+_ROOT_OF: dict[str, str] = {}             # folder -> the pool root above it (found once)
+_SHARE_OF: dict[str, tuple] = {}          # pool root -> (pool.json mtime, shared?)
+
+
+def _pool_root_of(folder: Path) -> str | None:
+    """The pool a folder belongs to: the nearest folder (itself or up to 4 above) with a
+    pool.json. Only found roots are remembered (a pool being created has none yet)."""
+    key = str(folder)
+    if key in _ROOT_OF:
+        return _ROOT_OF[key]
+    d = folder
+    for _ in range(5):
+        if (d / "pool.json").is_file():
+            _ROOT_OF[key] = str(d)
+            return str(d)
+        if d.parent == d:
+            break
+        d = d.parent
+    return None
+
+
+def is_shared(folder) -> bool:
+    """Whether files made in `folder` belong to a shared pool (re-read when pool.json changes,
+    so `pool share` reaches running runners and helpers)."""
+    root = _pool_root_of(Path(folder))
+    if root is None:
+        return False
+    f = Path(root, "pool.json")
+    try:
+        mtime = f.stat().st_mtime_ns
+    except OSError:
+        return False
+    hit = _SHARE_OF.get(root)
+    if hit and hit[0] == mtime:
+        return hit[1]
+    try:
+        shared = json.loads(f.read_text()).get("share") == "group"
+    except (OSError, ValueError):
+        shared = False
+    _SHARE_OF[root] = (mtime, shared)
+    return shared
+
+
+def make_dir(path: Path) -> None:
+    """mkdir -p; in a shared pool the folders it creates get SHARED_DIR_MODE."""
+    path = Path(path)
+    if path.is_dir():
+        return
+    missing, d = [], path
+    while not d.exists() and d.parent != d:
+        missing.append(d)
+        d = d.parent
+    path.mkdir(parents=True, exist_ok=True)
+    if missing and is_shared(path):
+        for m in reversed(missing):
+            try:
+                os.chmod(m, SHARED_DIR_MODE)
+            except OSError:
+                pass
+
+
+def open_pool_file(path: Path, mode: str = "a", **kw):
+    """open(); a file it creates in a shared pool gets SHARED_FILE_MODE."""
+    path = Path(path)
+    new = not path.exists()
+    fh = open(path, mode, **kw)
+    if new and is_shared(path.parent):
+        try:
+            os.chmod(path, SHARED_FILE_MODE)
+        except OSError:
+            pass
+    return fh
+
+
+def _tmp_mode(path: Path, mode: int | None) -> int | None:
+    if mode is not None:
+        return mode
+    return SHARED_FILE_MODE if is_shared(path.parent) else None
+
+
 def write_atomic(path: Path, text: str, mode: int | None = None) -> None:
     """Write a whole file through a temporary file and a rename (readers never see half)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    make_dir(path.parent)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         with os.fdopen(fd, "w") as fh:
             fh.write(text)
-        if mode is not None:
-            os.chmod(tmp, mode)
+        m = _tmp_mode(path, mode)
+        if m is not None:
+            os.chmod(tmp, m)
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
@@ -111,11 +205,14 @@ def create_exclusive(path: Path, text: str) -> bool:
 
     Written to a temporary file first, then hard-linked into place: link() fails if the
     target exists, so exactly one writer wins and readers never see a partial file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    make_dir(path.parent)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         with os.fdopen(fd, "w") as fh:
             fh.write(text)
+        m = _tmp_mode(path, None)
+        if m is not None:
+            os.chmod(tmp, m)
         try:
             os.link(tmp, path)
             return True
@@ -217,23 +314,66 @@ class Pool:
         return json.loads(self.path("pool.json").read_text())
 
     @property
+    def shared(self) -> bool:
+        return is_shared(self.root)
+
+    def set_share(self, share: str) -> dict:
+        """Share the pool with its group ("group") or not ("private"): pool.json, then every
+        folder and file in it that this user owns (others' files stay as they are, and are
+        counted). Runners and helpers pick it up at their next write."""
+        if share not in ("group", "private"):
+            raise PoolError(f"share must be group or private, not {share!r}")
+        meta = self.meta()
+        meta["share"] = share
+        fmode, dmode = (SHARED_FILE_MODE, SHARED_DIR_MODE) if share == "group" else (0o600, 0o700)
+        write_atomic(self.path("pool.json"), json.dumps(meta, indent=1) + "\n", mode=fmode)
+        uid, counts = os.getuid(), {"folders": 0, "files": 0, "not_mine": 0}
+        for p in [self.root, *self.root.rglob("*")]:
+            try:
+                st = p.lstat()
+                if stat.S_ISLNK(st.st_mode):
+                    continue
+                if st.st_uid != uid:
+                    counts["not_mine"] += 1
+                    continue
+                is_dir = stat.S_ISDIR(st.st_mode)
+                os.chmod(p, dmode if is_dir else fmode)
+                counts["folders" if is_dir else "files"] += 1
+            except OSError:
+                counts["not_mine"] += 1
+        return counts
+
+    @property
     def seed(self) -> int:
         return int(self.meta()["seed"])
 
     # ---- creation ----
     @classmethod
-    def init(cls, root, *, uno_bin=None, label=None, seed=None, name=None) -> "Pool":
+    def init(cls, root, *, uno_bin=None, label=None, seed=None, name=None, share=None) -> "Pool":
+        """share: "group" (every file 0660, folders 2770), "private", or None = "group" when the
+        pool is made in a setgid folder (as a project directory's are), else "private"."""
         pool = cls(root)
         if pool.exists:
             raise PoolError(f"{pool.root} is already a pool")
         if pool.root.exists() and any(pool.root.iterdir()):
             raise PoolError(f"{pool.root} exists and is not empty")
-        for d in DIRS:
-            pool.path(d).mkdir(parents=True, exist_ok=True)
+        if share is None:
+            d = pool.root if pool.root.exists() else pool.root.parent
+            while not d.exists():
+                d = d.parent
+            share = "group" if os.stat(d).st_mode & stat.S_ISGID else "private"
+        if share not in ("group", "private"):
+            raise PoolError(f"share must be group or private, not {share!r}")
+        pool.root.mkdir(parents=True, exist_ok=True)
         meta = {"format": POOL_FORMAT, "name": name or pool.root.name,
                 "seed": int(seed if seed is not None else random.SystemRandom().randrange(2**31)),
-                "created": iso(), "by": getpass.getuser()}
-        write_atomic(pool.path("pool.json"), json.dumps(meta, indent=1) + "\n")
+                "created": iso(), "by": getpass.getuser(), "share": share}
+        write_atomic(pool.path("pool.json"), json.dumps(meta, indent=1) + "\n",
+                     mode=SHARED_FILE_MODE if share == "group" else None)
+        if share == "group":
+            os.chmod(pool.root, SHARED_DIR_MODE)
+        for d in DIRS:
+            make_dir(pool.path(d))
         if uno_bin:
             pool.add_uno(uno_bin, label)
         register_pool(pool)
@@ -669,7 +809,7 @@ class ResultWriter:
         self.node, self.job = node or node_name(), job or job_name()
         self.path = pool.path("results.d", f"{self.node}.{self.job}.csv")
         new = not self.path.exists()
-        self.fh = open(self.path, "a", newline="")
+        self.fh = open_pool_file(self.path, "a", newline="")
         self.writer = csv.DictWriter(self.fh, fieldnames=RESULT_COLUMNS, extrasaction="ignore")
         if new:
             self.writer.writeheader()
@@ -695,11 +835,11 @@ class LogArchive:
 
     def append(self, attempt: str, text: str, status: str = "finished") -> None:
         data = gzip.compress(text.encode("utf-8", "replace"))
-        with open(self.gz, "ab") as fh:
+        with open_pool_file(self.gz, "ab") as fh:
             off = fh.seek(0, os.SEEK_END)
             fh.write(data)
             fh.flush()
-        with open(self.idx, "a") as fh:
+        with open_pool_file(self.idx, "a") as fh:
             fh.write(f"{attempt}\t{off}\t{len(data)}\t{status}\n")
             fh.flush()
 
@@ -729,7 +869,7 @@ class LiveSlot:
 
     def __init__(self, pool: Pool, slot: int, node=None, job=None, flush_every: float = 1.0):
         self.path = pool.path("live.d", runner_key(node, job), f"slot-{slot:03d}.log")
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        make_dir(self.path.parent)
         self.flush_every = flush_every
         self.fh = None
         self._last = 0.0
@@ -740,7 +880,7 @@ class LiveSlot:
         with self._lock:
             if self.fh:
                 self.fh.close()
-            self.fh = open(self.path, "w")
+            self.fh = open_pool_file(self.path, "w")
             self.fh.write(header.rstrip("\n") + "\n")
             self.fh.flush()
             self._last = time.monotonic()
@@ -777,7 +917,7 @@ def append_event(pool: Pool, event: str, node=None, job=None, **detail) -> None:
     path = pool.path("events.d", f"{runner_key(node, job)}.jsonl")
     rec = {"time": iso(), "node": node or node_name(), "job": job or job_name(),
            "event": event, **detail}
-    with open(path, "a") as fh:
+    with open_pool_file(path, "a") as fh:
         fh.write(json.dumps(rec) + "\n")
 
 

@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -372,7 +373,81 @@ def run(ctx) -> Checks:
         res = pool7.import_run(rb)
         c("pool import brings a run_batch run in", r.returncode == 0 and res["imported_rows"] == 6
           and not pool7.work().pending(), (r.stderr[-200:], res))
+
+        shared_pools(c, tmp)
     return c
+
+
+def modes(root: Path) -> tuple[list, list]:
+    """(file modes that are not 0660, folder modes that are not 2770) under root, as text."""
+    bad_f, bad_d = [], []
+    for q in [root, *root.rglob("*")]:
+        if q.is_symlink():
+            continue
+        m = stat.S_IMODE(q.stat().st_mode)
+        if q.is_dir() and m != 0o2770:
+            bad_d.append(f"{oct(m)} {q.relative_to(root)}")
+        elif q.is_file() and m != 0o660:
+            bad_f.append(f"{oct(m)} {q.relative_to(root)}")
+    return bad_f, bad_d
+
+
+def shared_pools(c: Checks, tmp: Path) -> None:
+    """Pools the project group may read and change: every file TRES writes 0660, every folder 2770.
+    Own problems and UNO stand-in: the checks above change theirs on purpose."""
+    binp = fake_bin(tmp / "sbin")
+    probs = make_problems(tmp / "sprobs", ["sa", "sb", "sc"])
+    project = tmp / "project"                    # like a project directory: setgid
+    project.mkdir()
+    os.chmod(project, 0o2770)
+    sp = Pool.init(project / "sp", uno_bin=binp, seed=5)
+    c("a pool made in a setgid folder is shared with its group", sp.meta().get("share") == "group" and sp.shared)
+    sp.add_request(probs, CFGS, tags=["s"])
+    Priority(sp).apply(op_first({"tags": ["s"]}), via="check", change="first s")
+    r = cli("run", sp.root, "--cores", 2, "--poll", 0.2, "--quiet")
+    rd = cli("drain", sp.root, "--job", "somejob")
+    build_report(sp, "s", {"tags": ["s"]})
+    bad_f, bad_d = modes(sp.root)
+    kinds = {q.relative_to(sp.root).parts[0] for q in sp.root.rglob("*") if q.is_file()}
+    c("... everything TRES wrote in it is 0660, every folder 2770 (status, results, events, logs, "
+      "live output, order, requests, UNO, CPU, drain, reports)",
+      r.returncode == 0 and rd.returncode == 0 and not bad_f and not bad_d and {"status.d", "results.d", "events.d", "logs.d",
+      "live.d", "priority.d", "requests.d", "uno.d", "cpu.json", "drain.d", "reports"} <= kinds,
+      (r.stderr[-300:], bad_f[:6], bad_d[:6], sorted(kinds)))
+    c("... and claims are made group-writable too (a claim file while held)",
+      stat.S_IMODE(os.stat(_claim_probe(sp)).st_mode) == 0o660)
+
+    priv = Pool.init(tmp / "private", uno_bin=binp, seed=6)
+    priv.add_request(probs[:2], CFGS[:1], tags=["p"])
+    cli("run", priv.root, "--cores", 1, "--poll", 0.2, "--quiet")
+    st_files = list(priv.path("status.d").glob("*.json"))
+    c("a pool made elsewhere is private, as before (its status file 0600)",
+      priv.meta().get("share") == "private" and not priv.shared and st_files
+      and all(stat.S_IMODE(f.stat().st_mode) == 0o600 for f in st_files))
+    r = cli("share", priv.root)
+    bad_f, bad_d = modes(priv.root)
+    c("pool share: every file and folder of an existing pool becomes 0660 / 2770",
+      r.returncode == 0 and "shared with its group" in r.stdout and not bad_f and not bad_d,
+      (r.stdout, r.stderr[-200:], bad_f[:5], bad_d[:5]))
+    priv.add_request(probs[2:3], CFGS[:1], tags=["p2"])
+    cli("run", priv.root, "--cores", 1, "--poll", 0.2, "--quiet")
+    bad_f, bad_d = modes(priv.root)
+    c("... and what runners write afterwards follows", not bad_f and not bad_d, (bad_f[:5], bad_d[:5]))
+    r = cli("share", priv.root, "--private")
+    m = stat.S_IMODE(priv.path("pool.json").stat().st_mode)
+    c("pool share --private: back to 0600 / 0700", r.returncode == 0 and m == 0o600 and not priv.shared
+      and stat.S_IMODE(priv.path("status.d").stat().st_mode) == 0o700, (r.stdout, oct(m)))
+    r = cli("init", project / "forced-private", "--uno-bin", binp, "--share", "private")
+    c("pool init --share private overrides a setgid folder", r.returncode == 0
+      and Pool(project / "forced-private").meta()["share"] == "private", r.stdout + r.stderr)
+
+
+def _claim_probe(pool: Pool) -> Path:
+    """A claim as a runner makes one (claims are released when runners exit)."""
+    from tres.core.pool import create_exclusive
+    f = pool.path("claims", "probe.claim")
+    create_exclusive(f, "{}\n")
+    return f
 
 
 if __name__ == "__main__":

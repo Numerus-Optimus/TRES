@@ -37,7 +37,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .pool import LogArchive, Pool, PoolError, read_events, read_statuses
+from .pool import LogArchive, Pool, PoolError, read_events, read_statuses, write_atomic
 from .priority import (Priority, Ranking, chain, op_clear, op_first, op_park, op_pause, op_set_first,
                        op_stop, op_unpark, op_unpause, selector_from_args)
 from .uno_runner import DEFAULT_TIME_LIMIT
@@ -121,9 +121,19 @@ def _alive(pool: Pool) -> list:
 # Commands
 # --------------------------------------------------------------------------- #
 def cmd_init(a):
-    pool = Pool.init(a.pool, uno_bin=a.uno_bin, label=a.label, seed=a.seed)
-    print(f"pool {pool.root} (seed {pool.seed}); UNO: "
+    pool = Pool.init(a.pool, uno_bin=a.uno_bin, label=a.label, seed=a.seed, share=a.share)
+    print(f"pool {pool.root} (seed {pool.seed}; {'shared with its group' if pool.shared else 'private'}); UNO: "
           + ", ".join(f"{k} -> {v['bin']} ({v['build']})" for k, v in pool.uno_bindings().items()))
+
+
+def cmd_share(a):
+    pool = Pool(a.pool).require()
+    share = "private" if a.private else "group"
+    n = pool.set_share(share)
+    print(f"{pool.root}: {'shared with its group (files 660, folders 2770)' if share == 'group' else 'private (files 600, folders 700)'}; "
+          f"changed {n['folders']} folders and {n['files']} files"
+          + (f"; {n['not_mine']} belong to someone else and were left as they are (they can run this too)"
+             if n["not_mine"] else ""))
 
 
 def cmd_uno(a):
@@ -360,8 +370,7 @@ def cmd_simple(op, change):
 
 def cmd_drain(a):
     pool = Pool(a.pool).require()
-    pool.path("drain.d").mkdir(exist_ok=True)
-    pool.path("drain.d", a.job).write_text(f"drain requested\n")
+    write_atomic(pool.path("drain.d", a.job), "drain requested\n")
     print(f"runner(s) of job {a.job} will finish their claims and exit")
 
 
@@ -486,6 +495,11 @@ def build_parser():
     sp.add_argument("--uno-bin", required=True)
     sp.add_argument("--label")
     sp.add_argument("--seed", type=int)
+    sp.add_argument("--share", choices=["group", "private"],
+                    help="group: anyone in the folder's group may read and change the pool (files 660, "
+                         "folders 2770); default: group in a setgid folder (a project directory), else private")
+    sp = p("share", cmd_share, "share the pool with its group (or --private): every file and folder you own in it")
+    sp.add_argument("--private", action="store_true", help="make it private again (files 600, folders 700)")
     sp = p("uno", cmd_uno, "list or link UNO binaries")
     sp.add_argument("--add")
     sp.add_argument("--label")

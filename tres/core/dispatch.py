@@ -28,7 +28,8 @@ from pathlib import Path
 
 from . import claims as claims_mod
 from .pool import (LiveSlot, LogArchive, Pool, PoolError, ResultWriter, append_event, cpu_model,
-                   git_state, iso, job_name, node_name, register_pool, runner_key, write_atomic)
+                   git_state, iso, job_name, node_name, open_pool_file, register_pool, runner_key,
+                   write_atomic)
 from .priority import Priority, Ranking
 from .problem_sets import problem_hash
 from .solving import result_fields, split_preset
@@ -166,7 +167,7 @@ class Runner:
         if version.get("version") != self.version.get("version"):
             self.version = version
             rerank = True
-            with open(self.pool.path("log.d", f"{self.key}.jsonl"), "a") as fh:
+            with open_pool_file(self.pool.path("log.d", f"{self.key}.jsonl"), "a") as fh:
                 fh.write(json.dumps({"time": iso(), "version": version.get("version"),
                                      "change": (version.get("by") or {}).get("change")}) + "\n")
         if rerank or force or self.ranking is None:
