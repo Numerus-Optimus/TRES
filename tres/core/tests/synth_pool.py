@@ -2,7 +2,8 @@
 node"): 727 problems x the 180 configurations UNO 2.9.3 runs = 130,860 attempts in two requests,
 100,000 of them done, written directly as request files and result rows (no solves, no problem
 files). Built once into tres/core/tests/.cache/ (gitignored) and reused while its recipe is the
-same; `reset()` removes what a check added (extra result files, order versions).
+same; `reset()` removes what a check added (extra result files, order versions, the board's lists,
+extra requests).
 
     python -m tres.core.tests.synth_pool        # build it (or say it is there) and print its size
 """
@@ -99,6 +100,12 @@ def reset(pool: Pool) -> None:
             f.unlink()
     for f in pool.path("priority.d").glob("*.json"):
         f.unlink()
+    for sub in ("first", "stage"):                       # the board's lists
+        for f in pool.path("priority.d", sub).glob("*.csv"):
+            f.unlink()
+    for f in pool.path("requests.d").glob("*.json"):     # requests a check added (not the recipe's two)
+        if not f.name.startswith("20261201T00000"):
+            f.unlink()
     for d in ("status.d", "events.d", "log.d", "live.d", "claims"):
         for f in pool.path(d).rglob("*"):
             if f.is_file():

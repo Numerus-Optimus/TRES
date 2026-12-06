@@ -9,6 +9,13 @@ numbers are the helper's alone. The budget (plans/frontend.md, "Light enough for
   peak memory    VmHWM                                                     <= 500 MB
   cold start     the first refresh (reads every request and result)        <= COLD_S
   rerank         the first refresh after a new version of the order        <= RERANK_S
+  board          the Queue board (plans/queue_board.md), its first page of each column:
+    warm         median of 10, with 240 new results appended before each   <= BOARD_WARM_S
+    move to top  one solve to the top, then the board again (a rerank)     <= MOVE_S
+    to the end   one solve to the bottom: the whole Queue becomes the
+                 manual order (its first list file <= FIRST_MB)            <= END_S
+    hold all     every solve of the Queue into Stage, then the board        <= HOLD_S
+  (running solves again is not measured here: the synthetic problems have no files to run.)
 
     python -m tres.ui.tests.check_light          # also prints the numbers
     python -m tres.ui.tests.check_light --pool DIR   # the same refreshes on an existing pool,
@@ -38,6 +45,7 @@ from tres.ui.tests.common import Checks, main_for
 
 REPO = Path(__file__).resolve().parents[3]
 WARM_S, MEMORY_MB, COLD_S, RERANK_S = 0.1, 500, 6.0, 1.5
+BOARD_WARM_S, MOVE_S, END_S, HOLD_S, FIRST_MB = 0.1, 1.5, 3.0, 3.0, 2.5
 TICK_ROWS, TICKS = 240, 10
 CLK = os.sysconf("SC_CLK_TCK")
 
@@ -86,6 +94,16 @@ class Helper:
                 break
         if self.token is None:
             raise RuntimeError("the helper did not start")
+
+    def post(self, path: str, body: dict):
+        data = json.dumps(body).encode()
+        c = _UnixConn(self.sock, timeout=120)
+        c.request("POST", path, body=data, headers={"Host": f"127.0.0.1:{self.port}", "X-TRES-Token": self.token,
+                                                   "Content-Type": "application/json"})
+        r = c.getresponse()
+        out = r.read()
+        c.close()
+        return r.status, json.loads(out)
 
     def get(self, path: str):
         c = _UnixConn(self.sock, timeout=120)
@@ -137,12 +155,47 @@ def measure() -> dict:
             Priority(pool).apply(op_first({"tags": ["small"]}, "small first"), via="check", change="first small")
             rerank, d2 = refresh(h, key, since)
             out = {"cold_s": cold, "warm_s": warm, "warm_median_s": statistics.median(warm), "rerank_s": rerank,
-                   "peak_mb": peak_mb(h.proc.pid), "done_after": d2["status"]["done"],
-                   "next_after": [x["tier"] for x in d2["next"][:3]]}
+                   "done_after": d2["status"]["done"], "next_after": [x["tier"] for x in d2["next"][:3]]}
+            out.update(measure_board(h, pool, key, work, todo[TICKS * TICK_ROWS:]))
+            out["peak_mb"] = peak_mb(h.proc.pid)
         finally:
             h.stop()
             synth_pool.reset(pool)
     return out
+
+
+def measure_board(h: Helper, pool, key: str, work, todo: list) -> dict:
+    """The Queue board on the big pool: warm pages, a move to the top, one to the end (the whole
+    Queue materialized as the manual order), every Queue solve held in Stage."""
+    def cpu(f):
+        c0 = cpu_s(h.proc.pid)
+        r = f()
+        return cpu_s(h.proc.pid) - c0, r
+    board = f"/api/pool/board?pool={key}&limit=100"
+    cold, (st, b) = cpu(lambda: h.get(board))
+    if st != 200:
+        raise RuntimeError(f"board: {st} {b}")
+    warm = []
+    for i in range(TICKS):
+        synth_pool.append_results(pool, work, todo[i * TICK_ROWS:(i + 1) * TICK_ROWS])
+        t, (st, b) = cpu(lambda: h.get(board))
+        warm.append(t)
+    queue_ids = [x["solve"] for x in b["columns"]["queue"]["cards"]]
+    last = queue_ids[-1]
+    move, _ = cpu(lambda: (h.post(f"/api/pool/board-move?pool={key}", {"solves": [last], "to": "queue", "position": "top",
+                                                                         "via": "check"}), h.get(board)))
+    _, (st, b2) = cpu(lambda: h.get(board))
+    end, (res, _) = cpu(lambda: (h.post(f"/api/pool/board-move?pool={key}", {"solves": [queue_ids[1]], "to": "queue",
+                                                                             "position": "bottom", "via": "check"}), h.get(board)))
+    cur = Priority(pool).current()
+    first_mb = pool.path("priority.d", cur["first"]).stat().st_size / 1e6 if cur.get("first") else 0.0
+    queue_n = b2["counts"]["queue"]
+    hold, (resh, b3) = cpu(lambda: (h.post(f"/api/pool/board-move?pool={key}", {"select": {"column": "queue"}, "to": "stage",
+                                                                                "via": "check"}), h.get(board)[1]))
+    return {"board_cold_s": cold, "board_warm_median_s": statistics.median(warm), "board_warm_s": warm,
+            "move_s": move, "moved_first": b2["columns"]["queue"]["cards"][0]["solve"] == last,
+            "end_s": end, "first_mb": first_mb, "end_moved": res[1].get("moved"), "queue_n": queue_n,
+            "hold_s": hold, "held": resh[1].get("moved"), "stage_after": b3["counts"]["stage"]}
 
 
 def measure_existing(root: Path) -> dict:
@@ -173,12 +226,20 @@ def run(ctx) -> Checks:
     c(f"peak memory <= {MEMORY_MB} MB", m["peak_mb"] <= MEMORY_MB, f"{m['peak_mb']:.0f} MB")
     c(f"cold start <= {COLD_S} s CPU", m["cold_s"] <= COLD_S, f"{m['cold_s']:.2f} s")
     c(f"rerank (a new order version) <= {RERANK_S} s CPU", m["rerank_s"] <= RERANK_S, f"{m['rerank_s']:.2f} s")
+    c(f"board, warm: median CPU <= {BOARD_WARM_S} s (with {TICK_ROWS} new results each)", m["board_warm_median_s"] <= BOARD_WARM_S,
+      f"{m['board_warm_median_s']:.3f} s; all {[round(x, 3) for x in m['board_warm_s']]}; cold {m['board_cold_s']:.2f} s")
+    c(f"board: a move to the top, then the board again, <= {MOVE_S} s CPU", m["move_s"] <= MOVE_S and m["moved_first"],
+      f"{m['move_s']:.2f} s")
+    c(f"board: a move to the end of {m['queue_n']:,} solves <= {END_S} s CPU, its list <= {FIRST_MB} MB",
+      m["end_s"] <= END_S and m["first_mb"] <= FIRST_MB and m["end_moved"] == 1, f"{m['end_s']:.2f} s, {m['first_mb']:.2f} MB")
+    c(f"board: every Queue solve held in Stage <= {HOLD_S} s CPU", m["hold_s"] <= HOLD_S and m["held"] == m["stage_after"] > 0,
+      f"{m['hold_s']:.2f} s, {m['held']} held, Stage {m['stage_after']}")
     c("the refreshes see the new results and the new order",
       m["done_after"] == 100_000 + TICKS * TICK_ROWS and m["next_after"] and set(m["next_after"]) == {"small first"},
       (m["done_after"], m["next_after"]))
     ctx_print = ctx.get("print") if isinstance(ctx, dict) else None
     if ctx_print or __name__ == "__main__":
-        print(json.dumps({k: (round(v, 3) if isinstance(v, float) else v) for k, v in m.items() if k != "warm_s"}))
+        print(json.dumps({k: (round(v, 3) if isinstance(v, float) else v) for k, v in m.items() if k not in ("warm_s", "board_warm_s")}))
     return c
 
 
