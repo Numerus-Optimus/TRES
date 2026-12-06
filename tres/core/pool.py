@@ -442,7 +442,7 @@ class Pool:
 
     def add_request(self, problems, configs, *, uno_label=None, time_limit=DEFAULT_TIME_LIMIT,
                     threads=1, repeats=1, tags=(), again=False, include_deferred=False,
-                    fixed_options=None, by=None, check_only=False) -> dict:
+                    fixed_options=None, by=None, via=None, check_only=False) -> dict:
         """Write one request: problems x configs with one set of settings.
 
         `problems` are .nl paths (or a problem-set JSON path), `configs` a list of
@@ -494,6 +494,7 @@ class Pool:
             rnd, n = f"{round_stamp(now)}_{n}", n + 1
         req = {"format": POOL_FORMAT, "created": iso(now), "round": rnd,
                "again": bool(again), "tags": sorted(set(tags)), "by": by or getpass.getuser(),
+               "via": via or "cli",
                "problems": probs,
                "configs": {e["id"]: {k: e[k] for k in ("label", "options", "preset_match")}
                            for e in entries},

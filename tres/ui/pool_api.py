@@ -26,6 +26,16 @@ READ_MAX = 256 * 1024
 KEEP_POOLS = 3            # pools held in memory at once (each ~200 MB at 130,000 attempts)
 KEEP_EVENTS = 2000
 OPS = {"first", "park", "unpark", "pause", "unpause", "stop", "clear"}
+VIA_RE = re.compile(r"[a-z][a-z-]{0,19}")
+KEEP_KEYS = 200          # idempotency keys remembered per pool (an aborted POST retried)
+
+
+def via_of(body) -> str:
+    """Who asked, as the page says: "page" (a person) or "agent" (the chat agent); else "page"."""
+    v = (body or {}).get("via") or "page"
+    if not isinstance(v, str) or not VIA_RE.fullmatch(v):
+        raise ApiFail(400, "via must be a short lowercase word (page, agent)")
+    return v
 
 
 class ApiFail(Exception):
@@ -87,10 +97,13 @@ class PoolIndex:
         pools = [self.summary(k, p) for k, p in self.paths().items()]
         pools.sort(key=lambda x: x["last"] or "", reverse=True)
         pools.sort(key=lambda x: x["state"] != "running")
+        for x in pools:
+            x["machine"] = "local"            # this helper's own machine; a hub adds others
         dflt = pool_key(self.default_root) if self.default_root else None
         if dflt not in {x["key"] for x in pools}:
             dflt = pools[0]["key"] if pools else None
-        return {"pools": pools, "default": dflt, "default_root": self.default_root}
+        return {"pools": pools, "default": dflt, "default_root": self.default_root,
+                "machines": [{"name": "local", "reachable": True}]}
 
     def api(self, key: str | None) -> "PoolApi":
         """The pool's API, by key; no key = the default pool. Unknown keys are refused."""
@@ -137,6 +150,10 @@ class PoolApi:
         self._tags = (None, [])
         self._events: list = []
         self._ev_off: dict = {}
+        self._outcomes = None               # Counter of done categories, kept as results arrive
+        self._req = None                    # per request: solves named, solves done (latest round)
+        self._req_meta: dict = {}           # request id -> what its file says (read once)
+        self._keys: collections.OrderedDict = collections.OrderedDict()
         self._lock = threading.RLock()
 
     def work(self):
@@ -144,9 +161,60 @@ class PoolApi:
             if self._work is None:
                 self._work = self.pool.work(slim=True)
             else:
-                self._work.load_requests()
-                self._work.read_results()
+                if self._work.load_requests():
+                    self._req = None          # new requests: progress counted again
+                self._absorb(self._work.read_results())
             return self._work
+
+    def _absorb(self, newly) -> None:
+        """Attempts that just became done: outcome counts and request progress follow."""
+        w = self._work
+        for a in newly:
+            if self._outcomes is not None:
+                self._outcomes[w.done[a].category] += 1
+            if self._req is not None and a in w.attempts:
+                sid, rnd = w.attempts[a]
+                s = w.solves[sid]
+                if rnd == s["rounds"][-1]:
+                    for rid in set(s["requests"]):
+                        self._req["done"][rid] += 1
+
+    def outcomes(self) -> dict:
+        w = self.work()
+        if self._outcomes is None:
+            self._outcomes = collections.Counter(d.category for d in w.done.values())
+        return dict(self._outcomes)
+
+    def requests(self) -> list:
+        """Every request: what its file says and its progress (solves named, and those whose
+        latest round is done)."""
+        w = self.work()
+        if self._req is None:
+            total, done = collections.Counter(), collections.Counter()
+            for sid, s in w.solves.items():
+                latest_done = f"{sid}@{s['rounds'][-1]}" in w.done
+                for rid in set(s["requests"]):
+                    total[rid] += 1
+                    if latest_done:
+                        done[rid] += 1
+            self._req = {"total": total, "done": done}
+        out = []
+        for rid in w.request_ids:
+            m = self._req_meta.get(rid)
+            if m is None:
+                try:
+                    r = json.loads(self.pool.path("requests.d", f"{rid}.json").read_text())
+                except (OSError, ValueError):
+                    continue
+                st = r.get("settings") or {}
+                m = self._req_meta[rid] = {
+                    "id": rid, "round": r.get("round"), "again": bool(r.get("again")), "tags": r.get("tags", []),
+                    "by": r.get("by"), "via": r.get("via"), "created": r.get("created"),
+                    "problems": len(r.get("problems", [])), "configs": len(r.get("configs", {})),
+                    "repeats": int(r.get("repeats", 1)), "uno": st.get("uno"),
+                    "time_limit": st.get("time_limit"), "threads": st.get("threads")}
+            out.append({**m, "solves": self._req["total"][rid], "done": self._req["done"][rid]})
+        return out
 
     def view(self):
         """The ranking and the order of every attempt, for the current requests and order."""
@@ -296,7 +364,11 @@ class PoolApi:
         runs next, the latest order changes and reports, and the events since `since`."""
         return {"status": self.get_status(q), "running": self.get_running(q)["running"],
                 "next": self.get_list(q)["pending"], "history": self.prio.history()[-15:],
+                "outcomes": self.outcomes(), "requests": self.requests()[-20:],
                 "reports": self.get_reports(q)["reports"][-15:], "events": self.events(q.get("since"))[-500:]}
+
+    def get_requests(self, q):
+        return {"requests": self.requests()}
 
     def get_reports(self, q):
         out = []
@@ -332,13 +404,29 @@ class PoolApi:
               "pause": lambda: op_pause, "unpause": lambda: op_unpause,
               "stop": lambda: op_stop, "clear": lambda: op_clear}[op]()
         change = f"{op} {json.dumps(sel)}" if sel else op
-        v = self.prio.apply(fn, via="mission-control", change=change)
+        v = self.prio.apply(fn, via=via_of(body), change=change)
         return {"version": v["version"], "change": change}
 
     def post_add(self, q, body):
+        """Add a request. A repeated client_key returns the first answer (a POST the page or the
+        agent retried after an abort must not add the work twice)."""
+        body = body or {}
+        key = body.get("client_key")
+        if key is not None:
+            if not isinstance(key, str) or len(key) > 200:
+                raise ApiFail(400, "client_key must be a short string")
+            if key in self._keys:
+                return {**self._keys[key], "repeated": True}
+        out = self._add(body)
+        if key is not None:
+            self._keys[key] = out
+            while len(self._keys) > KEEP_KEYS:
+                self._keys.popitem(last=False)
+        return out
+
+    def _add(self, body):
         from tres.core.problem_sets import load_problem_set
         from tres.core.search_space import all_configs
-        body = body or {}
         spec = body.get("problem_set", "")
         sets_dir = (REPO_ROOT / "problems" / "sets").resolve()
         path = (REPO_ROOT / spec).resolve()
@@ -357,5 +445,5 @@ class PoolApi:
         summary = self.pool.add_request(
             load_problem_set(path), configs, time_limit=float(body.get("time_limit", 20)),
             threads=int(body.get("threads", 1)), repeats=int(body.get("repeats", 1)),
-            tags=[tag], again=bool(body.get("again")), by="mission-control")
+            tags=[tag], again=bool(body.get("again")), via=via_of(body))
         return summary

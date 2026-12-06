@@ -123,8 +123,24 @@ def run(ctx) -> Checks:
             c("POST priority: an unknown op is refused", st == 400)
             st, d = api("POST", "/api/pool/priority", {"op": "pause"})
             st2, h = api("GET", "/api/pool/history")
-            c("history shows Mission Control's changes", st == 200 and st2 == 200
-              and [x["via"] for x in h["history"]] == ["mission-control", "mission-control"], h)
+            c("history shows the page's changes, with the user", st == 200 and st2 == 200
+              and [x["via"] for x in h["history"]] == ["page", "page"] and h["history"][0]["user"], h)
+            st, d = api("POST", "/api/pool/priority", {"op": "unpause", "via": "agent"})
+            st2, h = api("GET", "/api/pool/history")
+            c("an agent's change says so", st == 200 and h["history"][-1]["via"] == "agent", h["history"][-1])
+            st, d = api("POST", "/api/pool/priority", {"op": "pause", "via": "Robert'); DROP"})
+            c("a malformed via is refused", st == 400, d)
+            st, d = api("GET", "/api/m/local/pool/status")
+            st2, d2 = api("GET", "/api/m/improv/pool/status")
+            c("/api/m/local/... is this helper's API; other machines are unknown here",
+              st == 200 and d["done"] == 5 and st2 == 404 and "no machine" in d2.get("error", ""), (st, st2, d2))
+            st, d = api("GET", "/api/pools")
+            c("/api/pools names the machine", st == 200 and d["pools"][0]["machine"] == "local"
+              and d["machines"] == [{"name": "local", "reachable": True}], d)
+            st, d = api("GET", "/api/pool/overview?limit=3")
+            c("overview: outcome counts and requests with their progress", st == 200
+              and sum(d["outcomes"].values()) == 5 and d["requests"] and d["requests"][0]["solves"] == 9
+              and d["requests"][0]["done"] == 5 and d["requests"][0]["tags"] == ["fx"] and len(d["next"]) == 3, d)
             st, d = api("POST", "/api/pool/add", {"problem_set": "../../etc/x.json", "configs": "all", "tag": "t"})
             c("POST add: only problems/sets/*.json", st == 400)
             st, d = api("POST", "/api/pool/add", {"problem_set": "problems/sets/hs_model_all.json",
@@ -132,6 +148,17 @@ def run(ctx) -> Checks:
             c("POST add: a tag is checked", st == 400)
             st, d = api("GET", "/api/pool/sets")
             c("problem sets for the add form", st == 200 and "problems/sets/hs_model_all.json" in d["sets"])
+            one = {"problem_set": "problems/sets/hs_model_all.json", "configs": [{"preset": "ipopt"}],
+                   "tag": "idem", "via": "agent", "client_key": "call_7"}
+            if (REPO / "problems/HS_model/hs071.nl").is_file():
+                st, d1 = api("POST", "/api/pool/add", one)
+                st2, d2 = api("POST", "/api/pool/add", one)
+                st3, r = api("GET", "/api/pool/requests")
+                c("add: a repeated client_key returns the first answer and adds nothing",
+                  st == 200 and st2 == 200 and d2.get("repeated") and d2["id"] == d1["id"]
+                  and sum(1 for x in r["requests"] if x["tags"] == ["idem"]) == 1, (d1, d2))
+                c("... and the request says who asked", [x["via"] for x in r["requests"] if x["tags"] == ["idem"]] == ["agent"]
+                  and all(x["by"] for x in r["requests"]), r["requests"][-1])
             key = pool_key(pool.root)
             st, d = api("GET", "/api/pools")
             c("/api/pools: the helper's pool, running (the fixture's live runner), the default",
@@ -241,7 +268,35 @@ def run(ctx) -> Checks:
           sorted(f.name for f in home.joinpath(".tres").iterdir()))
 
         independence(c, tmp)
+        back_compat(c, tmp)
     return c
+
+
+def back_compat(c: Checks, tmp: Path) -> None:
+    """A pool written before the front end's changes still reads: no "share" in pool.json, no
+    "via" in its requests, order versions made "via mission-control"."""
+    from tres.core.priority import Priority, op_first
+    old = make_fixture_pool(tmp / "old")
+    meta = json.loads(old.path("pool.json").read_text())
+    meta.pop("share", None)
+    old.path("pool.json").write_text(json.dumps(meta))
+    for f in old.path("requests.d").glob("*.json"):
+        r = json.loads(f.read_text())
+        r.pop("via", None)
+        r["by"] = "mission-control"
+        f.write_text(json.dumps(r))
+    Priority(old).apply(op_first({"tags": ["fx"]}), via="mission-control", change="first fx")
+    api, stop = helper(pool=str(old.root))
+    try:
+        st, d = api("GET", "/api/pool/overview")
+        st2, r = api("GET", "/api/pool/requests")
+        st3, h = api("GET", "/api/pool/history")
+        c("a pool from before (no share, no via, via mission-control) still reads",
+          st == 200 and d["status"]["done"] == 5 and not old.shared and st2 == 200 and r["requests"][0]["via"] is None
+          and r["requests"][0]["by"] == "mission-control" and st3 == 200 and h["history"][-1]["via"] == "mission-control",
+          (st, st2, st3, r, h))
+    finally:
+        stop()
 
 
 def helper(pool=None, roots=()):

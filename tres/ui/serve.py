@@ -374,6 +374,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api(self, method: str, path: str, q: dict) -> None:
         uno, llm = self.cfg.uno, self.cfg.llm
+        m = re.fullmatch(r"/api/m/([A-Za-z0-9_.-]+)(/.*)", path)
+        if m:                         # a machine's API: this helper is "local" (a hub adds others)
+            if m.group(1) != "local":
+                raise ApiError(404, f"no machine {m.group(1)!r} here (this helper is 'local')")
+            path = "/api" + m.group(2)
         if method == "GET" and path == "/api/health":
             out = {"ok": True, "uno": uno.info(), "tres": self.cfg.tres.info(), "page_stale": page_is_stale(),
                    "pool": self.cfg.pools.default_root,
