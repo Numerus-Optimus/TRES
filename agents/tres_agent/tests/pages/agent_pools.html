@@ -23,9 +23,9 @@ T.main(async () => {
   const waitIdle = async (ms = 15000) => { const end = Date.now() + ms; await T.sleep(20); while (A().busy && Date.now() < end) await T.sleep(20); return !A().busy; };
   T.check("the page found the pool", await until(() => w.tresMission.status && w.tres.pools.current()));
 
-  const commands = [...w.tres.commands.keys()].sort();
+  const commands = [...w.tres.commands].filter(([, v]) => !v.people).map(([k]) => k).sort();   // people's own: the job limits
   const covered = new Set(w.tresAgentTools.map(t => t.command));
-  T.check("parity: every window.tres command has an agent tool", commands.length >= 13 && commands.every(c => covered.has(c)),
+  T.check("parity: every window.tres command (but a person's own) has an agent tool", commands.length >= 13 && commands.every(c => covered.has(c)),
     commands.filter(c => !covered.has(c)));
   const poolTools = A().tools.filter(t => t.command);
   T.check("pool tools run at once (run), never as replayable steps (prep)", poolTools.length === w.tresAgentTools.length

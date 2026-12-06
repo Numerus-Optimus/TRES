@@ -60,9 +60,10 @@ const tres = (() => {
   }
   const poolInfo = r => state.pools.find(x => sameRef(x.ref, r)) || null;
 
-  /** Register a command; `fn(args, opts)`. */
-  function command(area, name, doc, fn) {
-    commands.set(`${area}.${name}`, { area, name, doc });
+  /** Register a command; `fn(args, opts)`. people: a person's command only (the job limits): no
+   *  agent tool, and the server refuses it via "agent". */
+  function command(area, name, doc, fn, { people = false } = {}) {
+    commands.set(`${area}.${name}`, { area, name, doc, people });
     return fn;
   }
 
@@ -241,6 +242,64 @@ const tres = (() => {
       }),
   };
 
+  // ---- runners on this machine; PBS jobs (plans/frontend.md, "Runners and jobs") ----
+  const runners = {
+    start: command("runners", "start", "Start a runner on this machine, with N cores (not on a cluster: there, submit a job).",
+      async ({ pool, cores, key } = {}, { via = "page" } = {}) => {
+        const r = parseRef(pool);
+        const d = await api(poolPath(r, "runner-start"), { method: "POST", body: { cores, via,
+          client_key: key || `${via}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}` } });
+        log("runner", { value: "started", runner: d.runner, pool: refText(r) }, via);
+        emit("changed", r);
+        return d;
+      }),
+    stop: command("runners", "stop", "Stop a runner on this machine (SIGTERM: its running solves are recorded as interrupted).",
+      async ({ pool, runner } = {}, { via = "page" } = {}) => {
+        const r = parseRef(pool);
+        const d = await api(poolPath(r, "runner-stop"), { method: "POST", body: { runner, via } });
+        log("runner", { value: "stopped", runner, pool: refText(r) }, via);
+        emit("changed", r);
+        return d;
+      }),
+    drain: command("runners", "drain", "Drain a runner, here or in a job: it finishes its solves, takes nothing new, and leaves.",
+      async ({ pool, runner } = {}, { via = "page" } = {}) => {
+        const r = parseRef(pool);
+        const d = await api(poolPath(r, "runner-drain"), { method: "POST", body: { runner, via } });
+        log("runner", { value: "drained", runner, pool: refText(r) }, via);
+        emit("changed", r);
+        return d;
+      }),
+  };
+  const jobs = {
+    list: command("jobs", "list", "The pool's PBS jobs: its limits, the live jobs (state, host, time used, who submitted them), the ended ones, node hours used.",
+      async ({ pool } = {}) => api(poolPath(parseRef(pool), "jobs"))),
+    submit: command("jobs", "submit", "Submit PBS jobs that run the pool (within its limits and node-hour caps).",
+      async ({ pool, count = 1 } = {}, { via = "page" } = {}) => {
+        const r = parseRef(pool);
+        const d = await api(poolPath(r, "jobs-submit"), { method: "POST", body: { count, via } });
+        log("job", { value: "submitted", jobs: d.submitted.map(x => x.job), hours: d.submitted.reduce((t, x) => t + x.node_hours, 0), pool: refText(r) }, via);
+        emit("changed", r);
+        return d;
+      }),
+    stop: command("jobs", "stop", "Stop a job: drain (its runner finishes its solves and leaves) or now (qdel); its queued successor is deleted.",
+      async ({ pool, job, how } = {}, { via = "page" } = {}) => {
+        const r = parseRef(pool);
+        const d = await api(poolPath(r, "jobs-stop"), { method: "POST", body: { job, how, via } });
+        log("job", { value: how === "now" ? "stopped" : "drained", jobs: [job], pool: refText(r) }, via);
+        emit("changed", r);
+        return d;
+      }),
+    limits: command("jobs", "limits", "The pool's job limits (chain, at most N jobs, node-hour caps, walltime, queue, ...) and who changed them.",
+      async ({ pool } = {}) => api(poolPath(parseRef(pool), "jobs-limits"))),
+    setLimits: command("jobs", "set_limits", "Change the pool's job limits (people only).",
+      async ({ pool, changes } = {}, { via = "page" } = {}) => {
+        const r = parseRef(pool);
+        const d = await api(poolPath(r, "jobs-limits"), { method: "POST", body: { changes, via } });
+        log("limits", { value: Object.entries(changes || {}).map(([k, v]) => `${k}=${v}`).join(", "), version: d.limits.version, pool: refText(r) }, via);
+        return d;
+      }, { people: true }),
+  };
+
   // ---- the page itself ----
   const page = {
     show: command("page", "show", "Bring a tab forward: home (Mission Control), build, queue, results or graph.",
@@ -252,13 +311,16 @@ const tres = (() => {
       }),
   };
 
-  return { api, state, commands, on, emit, parseRef, refText, sameRef, poolPath, poolInfo, pools, queue, build, page };
+  return { api, state, commands, on, emit, parseRef, refText, sameRef, poolPath, poolInfo, pools, queue, build, runners, jobs, page };
 })();
 window.tres = tres;
 
 registerEventDescriber("pool", e => `chose the pool ${e.label || e.value} (${e.value})`);
 registerEventDescriber("order", e => `changed the order of ${e.pool}: ${e.change || e.value} (now version ${e.version})`);
 registerEventDescriber("add", e => `added work to ${e.pool}: tag ${e.value}, ${e.solves} solves (${e.new_attempts} new)`);
+registerEventDescriber("runner", e => `${e.value} the runner ${e.runner} (${e.pool})`);
+registerEventDescriber("job", e => `${e.value} PBS job(s) ${(e.jobs || []).join(", ")} for ${e.pool}${e.hours ? ` (up to ${e.hours.toFixed(2)} node hours)` : ""}`);
+registerEventDescriber("limits", e => `changed the job limits of ${e.pool}: ${e.value} (version ${e.version})`);
 registerEventDescriber("create", e => `created the pool ${e.value} (${e.pool})${e.shared ? ", shared with its group" : ""}`);
 registerEventDescriber("selection", e => `${e.value} the Build selection ${e.name}`);
 registerEventDescriber("build-graph", e => `showed the Build form's options on the graph: ${(e.ids || []).join(", ")}`);

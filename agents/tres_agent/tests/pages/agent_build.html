@@ -22,8 +22,8 @@ T.main(async () => {
   T.check("Build's tools wait for the skill", !A().toolDefs().some(t => t.function.name === "build_add"));
   const commands = [...w.tres.commands.keys()];
   const covered = new Set(w.tresAgentTools.map(t => t.command));
-  T.check("parity: every command has a tool (Build's included)", commands.filter(c => c.startsWith("build.")).length >= 12
-    && commands.every(c => covered.has(c)), commands.filter(c => !covered.has(c)));
+  T.check("parity: every command has a tool (Build's included; a person's own aside)", commands.filter(c => c.startsWith("build.")).length >= 12
+    && commands.every(c => w.tres.commands.get(c).people || covered.has(c)), commands.filter(c => !w.tres.commands.get(c).people && !covered.has(c)));
 
   const fake = w.fakeAdapter([
     { content: "", tool_calls: [{ name: "use_skill", arguments: { name: "build" } }] },

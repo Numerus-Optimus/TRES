@@ -1,0 +1,53 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>agent checks: jobs (fake model)</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// The agent running jobs on a PBS machine (the fake PBS), with the scripted fake model: the
+// jobs tools wait for the skill; it reads the jobs, submits one (within the limits), stops it;
+// it has no tool to change the limits (one it makes up is refused); its actions are its own.
+// Run by tres.ui.tests.run (group agent_jobs).
+
+async function until(pred, ms = 10000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { try { if (await pred()) return true; } catch (e) { /* not yet */ } await T.sleep(150); }
+  return false;
+}
+
+T.main(async () => {
+  await T.load("");
+  const { w, d } = T;
+  const A = () => w.tresAgent;
+  const waitIdle = async (ms = 20000) => { const end = Date.now() + ms; await T.sleep(20); while (A().busy && Date.now() < end) await T.sleep(20); return !A().busy; };
+  T.check("the page found the pool", await until(() => w.tresMission.status && w.tres.pools.current()));
+  T.check("the job limits are a person's command: no agent tool for them", w.tres.commands.get("jobs.set_limits").people
+    && !w.tresAgentTools.some(t => t.command === "jobs.set_limits"));
+  T.check("parity: every other command has a tool", [...w.tres.commands].every(([k, v]) => v.people || w.tresAgentTools.some(t => t.command === k)),
+    [...w.tres.commands].filter(([k, v]) => !v.people && !w.tresAgentTools.some(t => t.command === k)).map(([k]) => k));
+  const toolResults = msgs => msgs.filter(m => m.role === "tool").map(m => JSON.parse(m.content));
+  const fake = w.fakeAdapter((messages, n) => {
+    if (n === 1) return { content: "", tool_calls: [{ name: "use_skill", arguments: { name: "jobs" } }] };
+    if (n === 2) return { content: "", tool_calls: [{ name: "jobs_status", arguments: {} }, { name: "job_submit", arguments: { count: 1 } }] };
+    if (n === 3) {
+      const r = toolResults(messages).at(-1);
+      return { content: "", tool_calls: [{ name: "job_stop", arguments: { job: r.submitted[0].job, how: "now" } },
+        { name: "set_job_limits", arguments: { max_jobs: 9 } }] };
+    }
+    return { content: "Submitted one job and stopped it." };
+  });
+  A().useAdapter(fake, "fake-model");
+  w.chatUI.open();
+  d.getElementById("chat-input").value = "submit a job, then stop it";
+  d.getElementById("chat-form").requestSubmit();
+  T.check("the turn ends", await waitIdle());
+  const r2 = toolResults(fake.calls[2].messages), r3 = toolResults(fake.calls[3].messages);
+  T.check("it read the jobs and submitted one, via agent", r2.at(-2).pbs && r2.at(-1).submitted[0].via === "agent", r2.slice(-2));
+  T.check("it stopped it", /qdel/.test((r3.at(-2).done || []).join(" ")), r3.at(-2));
+  T.check("a made-up tool for the limits is refused", /unknown tool "set_job_limits"/.test(r3.at(-1).error || ""), r3.at(-1));
+  const lim = await w.tres.jobs.limits({});
+  T.check("the limits are unchanged", lim.limits.version === 0 && lim.limits.max_jobs === 2, lim.limits);
+  T.check("its job actions are logged as the agent's", w.tresPage.eventLog.items.filter(e => e.type === "job").every(e => e.actor === "agent")
+    && w.tresPage.eventLog.items.filter(e => e.type === "job").length === 2);
+  T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
+});
+</script></body></html>

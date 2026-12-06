@@ -181,6 +181,30 @@ const tresAgentDef = (() => {
       obj({ name: str("Its name.") }, ["name"]), async a => tres.build.remove({ name: a.name }, AGENT), "build"),
     tool("show_build_on_graph", "build.show_on_graph", "pool", "Highlight on the option graph the options the Build form's configurations set.",
       obj({ spec: SPEC }), async a => tres.build.showOnGraph({ spec: a.spec }, AGENT), "build"),
+    // ---- runners and PBS jobs (skill: jobs); the job limits are people's only: no tool ----
+    tool("jobs_status", "jobs.list", "read",
+      "The pool's runners-and-jobs view: on a PBS machine its job limits, live jobs (state, host, time used, who submitted them, the queued successor), ended jobs and node hours against the caps; elsewhere, that runners start on this machine.",
+      obj({ pool: POOL }), async a => tres.jobs.list({ pool: poolOf(a) }), "jobs"),
+    tool("job_limits", "jobs.limits", "read", "The pool's job limits and who changed them (only people change them).",
+      obj({ pool: POOL }), async a => tres.jobs.limits({ pool: poolOf(a) }), "jobs"),
+    tool("job_submit", "jobs.submit", "pool",
+      "Submit PBS jobs running the pool, within its limits (at most N at once, node-hour caps). Each spends up to its walltime in node hours.",
+      obj({ pool: POOL, count: int("How many jobs (default 1).", { minimum: 1, maximum: 15 }) }),
+      async a => tres.jobs.submit({ pool: poolOf(a), count: a.count || 1 }, AGENT), "jobs"),
+    tool("job_stop", "jobs.stop", "pool",
+      "Stop a job: drain (its runner finishes its running solves, starts nothing new, and the job ends) or now (qdel). Its queued successor is deleted either way.",
+      obj({ pool: POOL, job: str("The job id (jobs_status)."), how: str("drain or now.", { enum: ["drain", "now"] }) }, ["job", "how"]),
+      async a => tres.jobs.stop({ pool: poolOf(a), job: a.job, how: a.how }, AGENT), "jobs"),
+    tool("runner_start", "runners.start", "pool",
+      "Start a runner on this machine (the workstation; never on a cluster, where jobs run the pool).",
+      obj({ pool: POOL, cores: int("Solves at once (default: the machine's cores less one).", { minimum: 1 }) }),
+      async a => tres.runners.start({ pool: poolOf(a), cores: a.cores }, AGENT), "jobs"),
+    tool("runner_stop", "runners.stop", "pool", "Stop a runner on this machine (its running solves are recorded as interrupted).",
+      obj({ pool: POOL, runner: str("The runner (pool_overview lists them), e.g. host.pid1234.") }, ["runner"]),
+      async a => tres.runners.stop({ pool: poolOf(a), runner: a.runner }, AGENT), "jobs"),
+    tool("runner_drain", "runners.drain", "pool", "Drain a runner, here or in a job: it finishes its running solves, takes nothing new, and leaves.",
+      obj({ pool: POOL, runner: str("The runner.") }, ["runner"]),
+      async a => tres.runners.drain({ pool: poolOf(a), runner: a.runner }, AGENT), "jobs"),
     tool("create_pool", "pools.create", "pool",
       "Create a new pool on this machine (in a project folder, shared with the project's group) and choose it.",
       obj({ name: str("The pool's name (letters, digits, . _ -).") }, ["name"]), async a => tres.pools.create({ name: a.name }, AGENT), "build"),
@@ -242,6 +266,13 @@ const tresAgentDef = (() => {
       case "delete_selection": return `deleted the selection ${a.name}`;
       case "show_build_on_graph": return "showed the Build options on the graph";
       case "create_pool": return `created the pool ${a.name}`;
+      case "jobs_status": return `looked at the jobs${where}`;
+      case "job_limits": return `read the job limits${where}`;
+      case "job_submit": return `submitted ${a.count || 1} job(s)${where}`;
+      case "job_stop": return `${a.how === "now" ? "stopped" : "drained"} the job ${a.job}`;
+      case "runner_start": return `started a runner${a.cores ? ` with ${a.cores} cores` : ""}${where}`;
+      case "runner_stop": return `stopped the runner ${a.runner}`;
+      case "runner_drain": return `drained the runner ${a.runner}`;
       default: return G.describeCall(name, a);
     }
   }

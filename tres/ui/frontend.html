@@ -466,6 +466,30 @@ aside.side {
                 <span id="mc-note" class="muted"></span></div>
             </div>
             <h3>Runners</h3><table id="mc-runners"></table>
+            <div id="mc-here" class="mc-head" hidden>Start a runner on this machine:
+              <label>cores <input id="mc-cores" type="number" min="1" value="4" style="width:60px"></label>
+              <button type="button" id="mc-start">Start</button></div>
+            <div id="mc-pbs" hidden>
+              <h3>Jobs</h3>
+              <div id="mc-usage" class="muted"></div>
+              <div class="mc-head"><label>submit <input id="mc-submit-n" type="number" value="1" min="1" max="15" style="width:50px"> job(s)</label>
+                <button type="button" id="mc-submit">Submit</button></div>
+              <table id="mc-jobs"></table>
+              <details id="mc-limits"><summary>Job limits (set by people only)</summary>
+                <div class="mc-form">
+                  <label><input id="mc-l-chain" type="checkbox"> chain: each job queues its successor</label>
+                  <label>at most <input id="mc-l-max" type="number" min="1" max="15" style="width:50px"> jobs</label>
+                  <label>node-hour cap <input id="mc-l-cap" type="number" step="0.1" min="0.1" style="width:70px"></label>
+                  <label>total cap <input id="mc-l-total" type="number" step="1" min="1" style="width:70px"></label>
+                  <label>walltime <input id="mc-l-wall" size="9"></label>
+                  <label>queue <input id="mc-l-queue" size="9"></label>
+                  <label>select <input id="mc-l-select" size="14"></label>
+                  <label>cores <input id="mc-l-cores" type="number" min="1" style="width:60px"></label>
+                  <label>account <input id="mc-l-account" size="16"></label>
+                  <button type="button" id="mc-l-save">Save limits</button></div>
+                <ol id="mc-l-history" class="mc-events"></ol></details>
+              <div id="mc-ended" class="muted"></div>
+            </div>
             <h3>Requests</h3><table id="mc-requests"></table>
             <h3>Running solves <span class="muted">(click one to watch its output)</span></h3>
             <table id="mc-running"></table>

@@ -101,11 +101,11 @@ const tresMission = (() => {
       span.append(el("span", `${k} `, "k"), el("strong", fmt(n)));
       oc.append(span);
     }
-    table("mc-runners", ["Runner", "State", "Running", "Done", "Pending", "Parked", "Rate/min", "Time left", "Seen"],
+    table("mc-runners", ["Runner", "State", "Running", "Done", "Pending", "Parked", "Rate/min", "Time left", "Seen", ""],
       (s.runners || []).map(r => ({ cells: [r.runner, r.silent ? `not updating (was ${r.state}); probably gone` : r.state,
         r.silent ? "" : `${(r.running || []).length}/${r.cores}`,
         (r.counts || {}).done, (r.counts || {}).pending, (r.counts || {}).parked, r.rate_per_min,
-        r.eta_s ? minutes(r.eta_s) : "", r.age_s != null ? `${Math.round(r.age_s)} s ago` : ""] })));
+        r.eta_s ? minutes(r.eta_s) : "", r.age_s != null ? `${Math.round(r.age_s)} s ago` : "", runnerActions(r)] })));
     table("mc-requests", ["Request", "Tags", "Size", "Progress", "By"],
       (o.requests || []).slice().reverse().map(x => {
         const box = el("span");
@@ -170,6 +170,74 @@ const tresMission = (() => {
         + `this page tries again every ${Math.round(tresPools.P.pollMs / 1000)} s. The runners do not need it.`;
   }
 
+  // ---- runners here and PBS jobs ----
+  function button(text, onClick, title) {
+    const b = el("button", text);
+    b.type = "button";
+    if (title) b.title = title;
+    b.addEventListener("click", ev => { ev.stopPropagation(); onClick(); });
+    return b;
+  }
+
+  async function act(f, ok) {
+    try { const d = await f(); note(ok(d)); loadJobs(); } catch (e) { note(String(e.message || e), true); }
+  }
+
+  /** A runner's buttons: drain (any runner alive), stop (one on the helper's own machine). */
+  function runnerActions(r) {
+    const box = el("span");
+    if (r.state === "exited" || r.silent) return box;
+    box.append(button("Drain", () => act(() => tres.runners.drain({ runner: r.runner }), d => `draining ${d.runner}`),
+      "finish its solves, take nothing new, leave"));
+    if (M.jobs && r.node === M.jobs.node && !M.jobs.pbs)
+      box.append(button("Stop", () => act(() => tres.runners.stop({ runner: r.runner }), d => `stopped ${d.runner}`), "SIGTERM now"));
+    return box;
+  }
+
+  async function loadJobs() {
+    if (!tres.pools.current()) return;
+    let d;
+    try { d = await tres.jobs.list({}); } catch (e) { return; }
+    M.jobs = d;
+    $("mc-here").hidden = !d.runners_here;
+    $("mc-pbs").hidden = !d.pbs;
+    if (!d.pbs) return;
+    const L = d.limits || {}, u = d.usage || {};
+    $("mc-usage").textContent = `${(u.node_hours || 0).toFixed(2)} of ${L.node_hour_cap} node hours for this pool `
+      + `(${(u.ended_node_hours || 0).toFixed(2)} used by ended jobs, ${(u.live_node_hours || 0).toFixed(2)} held by live ones); `
+      + `at most ${L.max_jobs} job(s) at once; ${L.walltime} each in ${L.queue} (${L.select}, ${L.cores} solves at once); `
+      + `chaining ${L.chain ? "on" : "off"}${L.account ? "" : "; no PBS account set yet"}`;
+    table("mc-jobs", ["Job", "State", "Host", "Used", "Submitted", "Next", ""],
+      (d.live || []).map(j => {
+        const box = el("span");
+        if (j.job) {
+          box.append(button("Drain", () => act(() => tres.jobs.stop({ job: j.job, how: "drain" }), x => x.done.join("; "))),
+            button("Stop now", () => act(() => tres.jobs.stop({ job: j.job, how: "now" }), x => x.done.join("; "))));
+        }
+        return { cells: [j.job || "(reserving)", j.pbs_state || j.state, j.host || "", j.used || "",
+          `${j.by || ""} via ${j.via || ""}${j.chained_from ? ` after ${j.chained_from}` : ""}`, j.next ? `${j.next.job} (queued after it)` : "", box] };
+      }));
+    const ended = d.ended || [];
+    $("mc-ended").textContent = ended.length ? `${ended.length} ended job(s): ${ended.slice(-6).map(e => `${e.job} ${(+e.node_hours).toFixed(2)} h`).join(", ")}` : "";
+    const edit = $("mc-limits");
+    if (!edit.contains(document.activeElement)) {          // never overwrite what the person is typing
+      $("mc-l-chain").checked = !!L.chain;
+      $("mc-l-max").value = L.max_jobs; $("mc-l-cap").value = L.node_hour_cap; $("mc-l-total").value = L.total_cap;
+      $("mc-l-wall").value = L.walltime; $("mc-l-queue").value = L.queue; $("mc-l-select").value = L.select;
+      $("mc-l-cores").value = L.cores; $("mc-l-account").value = L.account || "";
+    }
+    const h = $("mc-l-history");
+    h.replaceChildren();
+    (d.limits_history || []).slice().reverse().forEach(x => h.append(el("li", `v${x.version} ${x.time || ""} ${x.user || ""} via ${x.via || ""}: ${x.change || ""}`)));
+  }
+
+  async function saveLimits() {
+    const changes = { chain: $("mc-l-chain").checked, max_jobs: Number($("mc-l-max").value), node_hour_cap: Number($("mc-l-cap").value),
+      total_cap: Number($("mc-l-total").value), walltime: $("mc-l-wall").value.trim(), queue: $("mc-l-queue").value.trim(),
+      select: $("mc-l-select").value.trim(), cores: Number($("mc-l-cores").value), account: $("mc-l-account").value.trim() };
+    await act(() => tres.jobs.setLimits({ changes }, { via: "page" }), d => `job limits: version ${d.limits.version}`);
+  }
+
   // ---- live output of one running solve ----
   function closeLive() { M.live = null; $("mc-livebox").hidden = true; }
 
@@ -219,13 +287,20 @@ const tresMission = (() => {
       if (window.Notification) note(`desktop alerts: ${await Notification.requestPermission()}`);
     });
     $("mc-liveclose").addEventListener("click", closeLive);
+    $("mc-start").addEventListener("click", () => act(() => tres.runners.start({ cores: Number($("mc-cores").value) || 1 }, { via: "page" }),
+      d => `started ${d.runner} (${d.cores} cores)`));
+    $("mc-submit").addEventListener("click", () => act(() => tres.jobs.submit({ count: Number($("mc-submit-n").value) || 1 }, { via: "page" }),
+      d => `submitted ${d.submitted.map(x => x.job).join(", ")} (up to ${d.submitted.reduce((t, x) => t + x.node_hours, 0).toFixed(2)} node hours)`));
+    $("mc-l-save").addEventListener("click", saveLimits);
+    tres.on("overview", o => { if (o && tresShell.active() === "home") loadJobs(); });
+    tres.on("pool", () => { M.jobs = null; });
     tres.on("overview", onOverview);
     tres.on("helper", onHelper);
     tres.on("alerts", list => showAlerts(list, true));
     tres.on("error", e => note(String((e && e.message) || e), true));
   }
 
-  Object.assign(M, { start, openLive, openReport, flip, tick: f => tresPools.tick(f) });
+  Object.assign(M, { start, openLive, openReport, flip, loadJobs, tick: f => tresPools.tick(f) });
   return M;
 })();
 window.tresMission = tresMission;

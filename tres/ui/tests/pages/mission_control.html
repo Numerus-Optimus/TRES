@@ -87,6 +87,16 @@ T.main(async () => {
   await w.tresPools.tick(false);
   T.check("helper back: the notice goes, the same pool is shown", $("mc-helper").hidden && M.status.name === "fixture"
     && /answers again/.test($("mc-note").textContent), [$("mc-helper").hidden, $("mc-note").textContent]);
+  // a runner started from the page, on this machine (no PBS here)
+  await w.tresMission.loadJobs();
+  T.check("no PBS here: the page offers to start a runner on this machine", !$("mc-here").hidden && $("mc-pbs").hidden);
+  $("mc-cores").value = "1";
+  $("mc-start").click();
+  T.check("Start: a runner starts here, logged as the user's", await until(() => /^started .*\.pid\d+ \(1 cores\)/.test($("mc-note").textContent)
+    && w.tresPage.eventLog.items.some(e => e.type === "runner" && e.value === "started" && e.actor === "user")), $("mc-note").textContent);
+  await w.tresPools.tick(false);
+  T.check("…and does the 4 pending solves", await until(async () => /^fixture: 9 of 9 solves done/.test($("mc-summary").textContent)
+    || (await w.tresPools.tick(false), false), 20000), $("mc-summary").textContent);
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
 });
 </script></body></html>

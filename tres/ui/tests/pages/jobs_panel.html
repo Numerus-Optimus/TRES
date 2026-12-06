@@ -1,0 +1,46 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Jobs panel checks</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// Mission Control's Jobs panel on a PBS machine (the fake PBS; jobs stay queued): the limits as
+// the machine's settings give them, a person changing them (a new version, in the history),
+// submitting a job, a second one refused by the limit, stopping it now; no "start a runner here".
+// Run by tres.ui.tests.run (group jobs_panel).
+
+async function until(pred, ms = 10000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { try { if (await pred()) return true; } catch (e) { /* not yet */ } await T.sleep(150); }
+  return false;
+}
+
+T.main(async () => {
+  await T.load("");
+  const { w, d } = T;
+  const $ = id => d.getElementById(id);
+  const M = w.tresMission;
+  T.check("the Jobs panel, on a PBS machine (no runner here)", await until(async () => { await M.loadJobs(); return M.jobs && !$("mc-pbs").hidden; })
+    && $("mc-here").hidden, M.jobs);
+  T.check("the usage line: limits from the machine's settings", /0\.00 of 5 node hours .* at most 2 job\(s\) at once; 00:10:00 each in debug .*chaining off/.test($("mc-usage").textContent),
+    $("mc-usage").textContent);
+  $("mc-limits").open = true;
+  $("mc-l-max").value = "1";
+  $("mc-l-save").click();
+  T.check("a person changes the limits: version 1, in the history, via the page", await until(() => /job limits: version 1/.test($("mc-note").textContent)
+    && /v1 .* via page: /.test($("mc-l-history").textContent)), [$("mc-note").textContent, $("mc-l-history").textContent]);
+  $("mc-submit").click();
+  T.check("submit: the job, queued, in the table", await until(() => /^submitted \d+\.fake/.test($("mc-note").textContent)
+    && /\d+\.fake\s*Q/.test($("mc-jobs").textContent)), [$("mc-note").textContent, $("mc-jobs").textContent]);
+  $("mc-submit").click();
+  T.check("a second job is refused by the limit", await until(() => /at most 1 at once/.test($("mc-note").textContent)
+    && $("mc-note").classList.contains("bad")), $("mc-note").textContent);
+  const stop = [...$("mc-jobs").querySelectorAll("button")].find(b => b.textContent === "Stop now");
+  stop.click();
+  T.check("stop it now: its row goes", await until(async () => { await M.loadJobs(); return !/\d+\.fake/.test($("mc-jobs").textContent); }),
+    $("mc-jobs").textContent);
+  T.check("…and it is listed as ended", /1 ended job\(s\)/.test($("mc-ended").textContent), $("mc-ended").textContent);
+  const ev = w.tresPage.eventLog.items.filter(e => ["job", "limits"].includes(e.type));
+  T.check("the user's job actions are in the event log", ev.length === 3 && ev.every(e => e.actor === "user"), ev.map(e => [e.type, e.value]));
+  T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
+});
+</script></body></html>
