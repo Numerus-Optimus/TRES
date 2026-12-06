@@ -270,6 +270,18 @@ def _run(c: Checks) -> None:
             llm.stop()
 
 def _settings_checks(c: Checks) -> None:
+    # --- where pools are found and where Build's new pools go: the first folder listed ----------------
+    home = str(serve.REPO_ROOT / "pools")
+    roots, new = serve.pool_folders([], None, [])
+    c("no folders: new pools in the checkout's pools/, which is shown", new == home and roots == [serve.REPO_ROOT / "pools"])
+    roots, new = serve.pool_folders(["/p/shared", "/p/old"], None, [])
+    c("new pools in the first --pools-dir", new == "/p/shared" and roots[1:] == ["/p/shared", "/p/old"])
+    c("the first --pools-dir comes before the settings' pools_dirs",
+      serve.pool_folders(["/p/shared"], None, ["/s/mine"])[1] == "/p/shared")
+    c("with no --pools-dir, the settings' first pools_dirs", serve.pool_folders([], None, ["/s/mine", "/s/b"])[1] == "/s/mine")
+    roots, new = serve.pool_folders(["/p/shared"], "/p/elsewhere", ["/s/mine"])
+    c("--new-pools-dir overrides, and is shown too", new == "/p/elsewhere" and "/p/elsewhere" in roots)
+
     # --- where the model API is: env, else the local file; a base given without /v1; chat models only ---
     saved_env, saved_file = os.environ.pop("TRES_LLM_BASE_URL", None), settings.LOCAL_FILE
     with tempfile.TemporaryDirectory(prefix="tres-settings-") as tmp:

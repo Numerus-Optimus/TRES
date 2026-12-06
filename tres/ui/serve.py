@@ -801,6 +801,16 @@ def ensure_background(argv: list, sock: Path, public_port: int, as_json: bool = 
     return 1
 
 
+def pool_folders(pools_dirs: list, new_pools_dir: str | None, settings_dirs: list) -> tuple[list, str]:
+    """The folders Mission Control finds pools in, and the one Build's new pools go in. One rule for
+    --pools-dir and the local settings' pools_dirs: new pools go in the first folder listed (the
+    command line's before the settings'), unless --new-pools-dir names another; with none, in the
+    checkout's pools/, which is always shown."""
+    dirs = [*pools_dirs, *settings_dirs]
+    roots = [REPO_ROOT / "pools", *dirs] + ([new_pools_dir] if new_pools_dir else [])
+    return roots, new_pools_dir or (dirs or [str(REPO_ROOT / "pools")])[0]
+
+
 def pbs_settings() -> dict | None:
     """This machine's PBS settings (`pbs` in the local settings); else, where qsub is on the PATH
     (a collaborator's helper on a cluster, with no settings of its own), a PBS machine all the
@@ -862,10 +872,11 @@ def main(argv=None) -> int:
     ap.add_argument("--pool", help="the pool Mission Control shows first (default: TRES_POOL or pool_dir); "
                                    "it also finds every pool in pools/ and those runners announced in ~/.tres/pools")
     ap.add_argument("--pools-dir", action="append", default=[], metavar="DIR",
-                    help="also look for pools in DIR (each folder in it with a pool.json); repeatable")
+                    help="also look for pools in DIR (each folder in it with a pool.json); repeatable. Build's "
+                         "new pools go in the first one, as with pools_dirs in the local settings")
     ap.add_argument("--new-pools-dir", metavar="DIR",
-                    help="where Build's new pools go (default: the first pools_dirs of the local settings, else "
-                         "this checkout's pools/)")
+                    help="where Build's new pools go, if not there (default: the first --pools-dir, else the "
+                         "first pools_dirs of the local settings, else this checkout's pools/)")
     ap.add_argument("--ensure", action="store_true",
                     help="with --socket: start in the background unless already running")
     ap.add_argument("--restart", action="store_true", help="stop the background helper, then --ensure")
@@ -902,13 +913,11 @@ def main(argv=None) -> int:
     llm = ModelApi(None, None) if args.no_llm else ModelApi(settings.resolve_base(settings.llm_base_url()),
                                                             settings.llm_key())
     pool = args.pool or settings.pool_dir()
+    roots, new_dir = pool_folders(args.pools_dir, args.new_pools_dir, settings.pools_dirs())
     cfg = Config(token=secrets.token_urlsafe(24), port=args.port, uno=uno, llm=llm, quiet=args.quiet,
                  llm_disabled=args.no_llm, key_from_env=bool(llm.key),
                  public_port=args.public_port if args.socket else None, pool=pool,
-                 pool_roots=[REPO_ROOT / "pools", *args.pools_dir, *settings.pools_dirs()]
-                 + ([args.new_pools_dir] if args.new_pools_dir else []),
-                 new_pools_dir=args.new_pools_dir or (settings.pools_dirs() or [str(REPO_ROOT / "pools")])[0],
-                 pbs=pbs_settings(), hub=_make_hub(args))
+                 pool_roots=roots, new_pools_dir=new_dir, pbs=pbs_settings(), hub=_make_hub(args))
     try:
         httpd = make_server(cfg, socket_path=args.socket)
     except OSError as e:
