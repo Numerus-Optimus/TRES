@@ -17,7 +17,7 @@ import time
 import threading
 from pathlib import Path
 
-from tres.core.pool import (LogArchive, Pool, PoolError, pool_key, read_statuses,
+from tres.core.pool import (LogArchive, Pool, PoolError, node_name, pool_key, read_statuses,
                             registered_pools)
 from tres.core.priority import (Priority, Ranking, op_clear, op_first, op_park, op_pause, op_stop,
                                 op_unpark, op_unpause, validate_selector)
@@ -128,7 +128,7 @@ class PoolIndex:
         if dflt not in {x["key"] for x in pools}:
             dflt = pools[0]["key"] if pools else None
         return {"pools": pools, "default": dflt, "default_root": self.default_root,
-                "machines": [{"name": "local", "reachable": True, "user": getpass.getuser()}]}
+                "machines": [{"name": "local", "reachable": True, "user": getpass.getuser(), "host": node_name()}]}
 
     def api(self, key: str | None) -> "PoolApi":
         """The pool's API, by key; no key = the default pool. Unknown keys are refused."""
@@ -163,9 +163,20 @@ class PoolIndex:
         if self.create_dir is None:
             raise ApiFail(409, "this helper has no folder for new pools (pools_dirs in the local settings)")
         root = self.create_dir / name
+        reuse = (body or {}).get("reuse_from")
         if root.exists():
-            raise ApiFail(409, f"{root} exists already")
-        uno = settings.uno_bin() or str(select_uno_bin())
+            old = Pool(root)
+            if reuse and old.exists and self._reusable(old, str(reuse)):
+                key = pool_key(old.root)
+                if str(self.create_dir) not in {str(r) for r in self.roots}:
+                    self.roots.append(self.create_dir)
+                return {**self.summary(key, str(old.root)), "machine": "local", "shared": old.shared, "reused": True,
+                        "uno": {k: v["build"] for k, v in old.uno_bindings().items()}}
+            raise ApiFail(409, f"{root} exists already" + (" and holds other work: send it under another name" if reuse else ""))
+        try:
+            uno = settings.uno_bin() or str(select_uno_bin())
+        except FileNotFoundError as e:
+            raise ApiFail(409, f"no UNO binary found on this machine for a new pool: set uno_bin in the local settings ({e})")
         try:
             pool = Pool.init(root, uno_bin=uno)
         except (PoolError, OSError) as e:
@@ -175,6 +186,15 @@ class PoolIndex:
             self.roots.append(self.create_dir)
         return {**self.summary(key, str(pool.root)), "machine": "local", "shared": pool.shared,
                 "uno": {k: v["build"] for k, v in pool.uno_bindings().items()}}
+
+    @staticmethod
+    def _reusable(pool: Pool, source_key: str) -> bool:
+        """A send may go into an existing pool of the same name only if that pool received work from
+        the same source before (work sent again), or is empty and never run (a send that stopped
+        half-way)."""
+        if any((r.get("from") or {}).get("key") == source_key for r in pool.receipts()):
+            return True
+        return not pool.request_files() and not read_statuses(pool, cleared=True) and pool.cpu() is None
 
     def handle(self, method: str, sub: str, q: dict, body) -> tuple[int, dict]:
         try:
@@ -353,7 +373,14 @@ class PoolApi:
                 "priority": {k: cur.get(k) for k in ("version", "pause", "stop", "tiers", "park", "first", "by")},
                 "priority_errors": errs, "cpu": self.pool.cpu(),
                 "uno": {k: {"build": b["build"]} for k, b in self.pool.uno_bindings().items()},
-                "tags": self._tag_list(w)}
+                "tags": self._tag_list(w), "sent": self.pool.sends()[-10:], "received": self.pool.receipts()[-10:],
+                "cleared": self._cleared()}
+
+    def _cleared(self) -> int:
+        try:
+            return sum(1 for f in os.scandir(self.pool.path("status.d", "cleared")) if f.name.endswith(".json"))
+        except OSError:
+            return 0
 
     def _tag_list(self, w) -> list:
         if self._tags[0] != len(w.request_ids):
@@ -498,6 +525,11 @@ class PoolApi:
         if self.pbs:
             raise ApiFail(409, "this machine runs pools in PBS jobs (no solves on a login node): submit a job")
         body = body or {}
+        sends = self.pool.sends()
+        if sends and not body.get("anyway"):
+            to = sends[-1].get("to") or {}
+            raise ApiFail(409, f"this pool's work was sent to {to.get('machine')}:{to.get('name')} ({sends[-1].get('time')}), "
+                               "to run there: start a runner here too only if you mean to (anyway)")
         cores = int(body.get("cores") or max(1, (os.cpu_count() or 2) - 1))
         if not 1 <= cores <= (os.cpu_count() or 1):
             raise ApiFail(400, f"cores is 1 to {os.cpu_count()}")
@@ -555,6 +587,76 @@ class PoolApi:
         write_atomic(self.pool.path("drain.d", job), f"drain requested via {via_of(body)}\n")
         append_event(self.pool, "runner-drain", node=node_name(), job="mc", via=via_of(body), runner=st["runner"])
         return {"runner": st["runner"], "drain": job}
+
+    def post_runners_clear(self, q, body):
+        """Exited runners out of the table (kept in status.d/cleared/ as the record)."""
+        from tres.core.pool import clear_exited
+        return {"cleared": clear_exited(self.pool, via=via_of(body))}
+
+    # ---- sending the work to another machine (tres/ui/send.py) ----
+    def get_export_work(self, q):
+        """The pool's work (requests, order, first lists; never results) as a bundle, base64."""
+        import base64
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="tres-export-") as d:
+            f = Path(d) / "work.tar.gz"
+            info = self.pool.export_work(f)
+            data = f.read_bytes()
+        return {"bundle": base64.b64encode(data).decode(), "bytes": len(data), "requests": info["requests"],
+                "name": self.pool.meta().get("name"), "path": self.root}
+
+    def post_import_work(self, q, body):
+        """A bundle's work into this pool: check (say what would happen), or import with the order's
+        plan ("plan": a new pool) or this pool's order kept ("keep": work sent again)."""
+        import base64
+        import binascii
+        import tarfile
+        import tempfile
+        body = body or {}
+        try:
+            data = base64.b64decode(str(body.get("bundle") or ""), validate=True)
+        except (binascii.Error, ValueError):
+            raise ApiFail(400, "bundle: a work bundle, base64")
+        if not data:
+            raise ApiFail(400, "bundle: a work bundle, base64")
+        order = body.get("order", "plan")
+        if order not in ("all", "plan", "keep"):
+            raise ApiFail(400, "order is all, plan or keep")
+        source = body.get("source")
+        if source is not None and not (isinstance(source, dict) and all(isinstance(source.get(k), str)
+                                                                        for k in ("machine", "key", "name", "path"))):
+            raise ApiFail(400, "source: {machine, key, name, path}")
+        check = bool(body.get("check"))
+        with tempfile.TemporaryDirectory(prefix="tres-import-") as d:
+            f = Path(d) / "work.tar.gz"
+            f.write_bytes(data)
+            try:
+                rep = self.pool.import_work(f, order=order, check=check, source=source, via=via_of(body))
+            except (tarfile.TarError, KeyError, ValueError, TypeError) as e:
+                raise ApiFail(400, f"not a work bundle ({type(e).__name__})")
+        if not check:
+            from tres.core.pool import append_event
+            self._req = None
+            append_event(self.pool, "received", node=node_name(), job="mc", via=via_of(body), requests=rep["requests"],
+                         **({"source": f"{source['machine']}:{source['name']}"} if source else {}))
+        return rep
+
+    def post_sent(self, q, body):
+        """Record that this pool's work was sent (sent.d/): Mission Control shows it, and asks
+        before a runner starts here too."""
+        from tres.core.pool import append_event
+        body = body or {}
+        to = body.get("to")
+        if not (isinstance(to, dict) and all(isinstance(to.get(k), str) for k in ("machine", "key", "name", "path"))):
+            raise ApiFail(400, "to: {machine, key, name, path}")
+        try:
+            n = {k: int(body.get(k) or 0) for k in ("requests", "already", "solves")}
+        except (TypeError, ValueError):
+            raise ApiFail(400, "requests, already and solves are integers")
+        rec = self.pool.record_sent({k: to[k] for k in ("machine", "key", "name", "path")}, via=via_of(body), **n)
+        append_event(self.pool, "sent", node=node_name(), job="mc", via=via_of(body), to=f"{to['machine']}:{to['name']}",
+                     requests=n["requests"])
+        return {"sent": rec}
 
     # ---- the Results tab (tres/ui/results.py) ----
     def _labels(self) -> dict:

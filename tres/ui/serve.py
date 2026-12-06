@@ -64,6 +64,7 @@ GREP_MAX_MATCHES = 200
 LS_MAX_ENTRIES = 500
 GIT_TIMEOUT = 10
 BODY_MAX = 2 * 1024 * 1024
+IMPORT_MAX = 32 * 1024 * 1024          # a work bundle sent from another machine (base64)
 LLM_TIMEOUT = 300
 CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
        "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
@@ -423,12 +424,15 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(e.status, str(e))
         if method == "POST" and path == "/api/hub/push-problems":
             return self._json(200, self._push_problems(self._body_json(256 * 1024)))
+        if method == "POST" and path == "/api/hub/send-pool":
+            return self._json(200, self._send_pool(self._body_json(16 * 1024)))
         if path.startswith("/api/library/") and method == "GET":
             return self._json(200, self._library(path[len("/api/library/"):], q))
         if path in ("/api/selections", "/api/selections/delete"):
             return self._json(200, self._selections(method, path, q))
         if path.startswith("/api/pool/"):
-            body = self._body_json(256 * 1024) if method == "POST" else None
+            limit = IMPORT_MAX if path == "/api/pool/import-work" else 256 * 1024     # a work bundle can be larger
+            body = self._body_json(limit) if method == "POST" else None
             status, out = self.cfg.pools.handle(method, path[len("/api/pool/"):], q, body)
             return self._json(status, out)
         if path.startswith("/api/llm/"):
@@ -462,25 +466,22 @@ class Handler(BaseHTTPRequestHandler):
     def _push_problems(self, body: dict) -> dict:
         """Send problem files a far machine's dry run said it is missing (Build), through the user's
         ssh connection (tres.core.push, rsync)."""
-        import contextlib
-        import io
-        from tres.core import push
-        from tres.core.pool import PoolError
-        hub = self.cfg.hub
+        from tres.ui.send import SendError, push_problem_files
         machine, paths = body.get("machine"), body.get("paths")
-        if hub is None or machine not in hub.links:
-            raise ApiError(404, f"no machine {machine!r} to push to")
-        if not isinstance(paths, list) or not paths or len(paths) > 2000:
-            raise ApiError(400, "paths: the problem files (repo-relative), at most 2,000")
-        link = hub.links[machine]
-        remote = push.Remote({"cluster_host": link.host, "cluster_checkout": link.cfg["checkout"]})
         try:
-            remote.check()
-            with contextlib.redirect_stdout(io.StringIO()):
-                n = push.push_problems(remote, yes=True, dry=False, only=paths)
-        except PoolError as e:
-            raise ApiError(409, str(e))
+            n = push_problem_files(self.cfg.hub, machine, paths)
+        except SendError as e:
+            raise ApiError(e.status, str(e))
         return {"machine": machine, "sent": n, "files": len(paths)}
+
+    def _send_pool(self, body: dict) -> dict:
+        """A pool's work to another of the hub's machines (tres/ui/send.py), in either direction."""
+        from tres.ui.pool_api import ApiFail, via_of
+        from tres.ui.send import SendError, send_pool
+        try:
+            return send_pool(self.cfg.pools, self.cfg.hub, body, via=via_of(body))
+        except (SendError, ApiFail) as e:
+            raise ApiError(e.status, str(e))
 
     # --- Build: the problem library, the configuration space, saved selections -----------------
     def _library(self, what: str, q: dict) -> dict:

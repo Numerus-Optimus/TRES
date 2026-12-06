@@ -20,7 +20,8 @@ import threading
 import time
 from pathlib import Path
 
-from tres.core.pool import pool_key
+from tres.core.pool import Pool, node_name, pool_key
+from tres.core.tests.check_pool import CFGS, fake_bin, make_problems
 from tres.core.tests.fixtures import make_fixture_pool
 from tres.ui import serve
 from tres.ui.hub import Hub, Unreachable
@@ -57,8 +58,9 @@ def run(ctx) -> Checks:
         ssh = tmp / "ssh"
         ssh.write_text(STAND_IN.replace("__STATE__", str(state)))
         ssh.chmod(0o755)
-        saved = {k: os.environ.get(k) for k in ("TRES_PUSH_SSH", "TRES_PUSH_CHECK")}
-        os.environ.update(TRES_PUSH_SSH=f"{ssh} {{host}}", TRES_PUSH_CHECK=f"{ssh} -O check {{host}}")
+        saved = {k: os.environ.get(k) for k in ("TRES_PUSH_SSH", "TRES_PUSH_CHECK", "UNO_AMPL_BIN")}
+        os.environ.update(TRES_PUSH_SSH=f"{ssh} {{host}}", TRES_PUSH_CHECK=f"{ssh} -O check {{host}}",
+                          UNO_AMPL_BIN=str(fake_bin(tmp / "bin-new")))      # the UNO new pools link, on both machines
         (state / "up").write_text("")
         reg = os.environ["TRES_POOL_REGISTRY"]
         os.environ["TRES_POOL_REGISTRY"] = str(state / "registry")      # the far machine's pool, in its registry
@@ -74,7 +76,7 @@ def run(ctx) -> Checks:
         hub = Hub(machines, allow_remote=True)
         port = free_port()
         cfg = serve.Config(token="th", port=port, uno=serve.UnoRepo(None, None), llm=serve.ModelApi(None, None), quiet=True,
-                           llm_disabled=True, pool=str(local.root), pool_roots=[], hub=hub)
+                           llm_disabled=True, pool=str(local.root), pool_roots=[], new_pools_dir=str(tmp / "local-new"), hub=hub)
         httpd = serve.make_server(cfg)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         conn = lambda: http.client.HTTPConnection("127.0.0.1", port, timeout=120)
@@ -113,6 +115,7 @@ def run(ctx) -> Checks:
             st2, raw2 = api("GET", "/api/health")
             c("the far token is never in what the hub serves", secret and secret not in json.dumps(raw) and secret not in json.dumps(raw2))
             c("the forward is a socket path in a private folder", (tmp / "hubsock").stat().st_mode & 0o077 == 0)
+            send_checks(c, api, tmp, local, remote, state)
 
             (state / "up").unlink()                                  # the ssh connection closes
             hub.links["far"].token = None
@@ -144,6 +147,76 @@ def run(ctx) -> Checks:
         c("the far helper stopped at the end", not list((state / "home" / ".tres").glob("mc.*.pid")))
         collaborator(c, tmp, ssh, state, remote)
     return c
+
+
+def send_checks(c: Checks, api, tmp: Path, local, remote, state: Path) -> None:
+    """Build here, run there (tres/ui/send.py): a pool's work sent to the far machine and back."""
+    lkey, fkey = pool_key(local.root), pool_key(remote.root)
+    st, d = api("POST", "/api/hub/send-pool", {"pool": f"local:{lkey}", "to": "far", "via": "page"})
+    c("send: a pool here to the far machine, a new pool there with its work and its plan", st == 200 and d.get("created")
+      and d["machine"] == "far" and d["requests"] == 1 and d["order"] == "copied" and d["name"] == "fixture"
+      and Path(d["path"]).parent == tmp / "remote", (st, d))
+    tkey = d.get("key")
+    st, o = api("GET", f"/api/m/far/pool/overview?pool={tkey}")
+    rec = (o.get("status", {}).get("received") or [{}])[-1]
+    c("…there: the requests, nothing done, and where they came from (this machine, by name)", st == 200
+      and o["status"]["attempts"] == len(local.work().attempts) and o["status"]["done"] == 0
+      and rec.get("from", {}).get("machine") == node_name() and rec["from"].get("key") == lkey, (st, rec))
+    st, o = api("GET", f"/api/pool/overview?pool={lkey}")
+    sent = (o.get("status", {}).get("sent") or [{}])[-1]
+    c("…here: the pool stays, marked sent", st == 200 and sent.get("to", {}).get("machine") == "far"
+      and sent["to"].get("key") == tkey and o["status"]["attempts"] > 0, sent)
+    c("…and its events say so on both sides", any(e.get("event") == "sent" for e in o.get("events", []))
+      and any(e.get("event") == "received" for e in api("GET", f"/api/m/far/pool/events?pool={tkey}")[1].get("events", [])))
+    if sent.get("to"):                                   # (never start a runner if the send failed)
+        st, d = api("POST", f"/api/pool/runner-start?pool={lkey}", {"cores": 1, "via": "page"})
+    else:
+        st, d = None, {}
+    c("a runner here on a pool sent elsewhere: asked first (anyway), not started", st == 409
+      and "sent to far" in d.get("error", "") and "anyway" in d["error"], (st, d))
+    api("POST", f"/api/m/far/pool/priority?pool={tkey}", {"op": "first", "selector": {"tags": ["fx"]}, "via": "page"})
+    v_there = (api("GET", f"/api/m/far/pool/priority?pool={tkey}")[1].get("current") or {}).get("version")
+    local.add_request(make_problems(tmp / "probs-more", ["m4"]), CFGS, tags=["more"])
+    st, d = api("POST", "/api/hub/send-pool", {"pool": f"local:{lkey}", "to": "far", "via": "agent"})
+    cur = api("GET", f"/api/m/far/pool/priority?pool={tkey}")[1].get("current") or {}
+    c("sent again: into the same pool, only the new request, the order there kept", st == 200 and not d.get("created")
+      and d["key"] == tkey and d["requests"] == 1 and d["already"] == 1 and d["order"] == "kept"
+      and cur["version"] == v_there, (st, d, cur.get("version"), v_there))
+    st, d = api("POST", "/api/hub/send-pool", {"pool": f"local:{lkey}", "to": "far", "name": "pool", "via": "page"})
+    c("a name taken there by a pool with other work: refused", st == 409 and "another name" in d.get("error", ""), (st, d))
+    st, d = api("POST", "/api/hub/send-pool", {"pool": f"local:{lkey}", "to": "local", "via": "page"})
+    c("to the machine it is on: refused", st == 400 and "already" in d.get("error", ""), (st, d))
+    st, d = api("POST", "/api/hub/send-pool", {"pool": f"local:{lkey}", "to": "nowhere", "via": "page"})
+    c("to an unknown machine: 404", st == 404, (st, d))
+
+    st, d = api("POST", "/api/hub/send-pool", {"pool": f"far:{fkey}", "to": "local", "via": "page"})
+    c("the other way: a far pool's work to this machine, a new pool here", st == 200 and d.get("created")
+      and d["machine"] == "local" and Path(d["path"]).parent == tmp / "local-new" and d["requests"] == 1, (st, d))
+    back = Pool(d.get("path") or tmp / "none")
+    c("…the far pool was paused: its plan comes, not its pause", back.exists
+      and not (api("GET", f"/api/pool/priority?pool={d.get('key')}")[1].get("current") or {"pause": True})["pause"])
+    c("…recorded there as sent to this machine (by name)", (api("GET", f"/api/m/far/pool/status?pool={fkey}")[1]
+                                                               .get("sent") or [{}])[-1].get("to", {}).get("machine") == node_name())
+
+    reg = os.environ["TRES_POOL_REGISTRY"]
+    os.environ["TRES_POOL_REGISTRY"] = str(state / "registry")      # the far machine's pool, in its registry
+    try:
+        gone = Pool.init(tmp / "remote" / "gone", uno_bin=fake_bin(tmp / "bin-gone"), seed=3, name="gone")
+    finally:
+        os.environ["TRES_POOL_REGISTRY"] = reg
+    probs = make_problems(tmp / "probs-gone", ["g1"])
+    gone.add_request(probs, CFGS[:1], tags=["g"])
+    probs[0].unlink()                                     # gone on both "machines" (one file system here)
+    st, d = api("POST", "/api/hub/send-pool", {"pool": f"far:{pool_key(gone.root)}", "to": "local", "via": "page"})
+    c("problem files missing here: refused with the list (never copied from another machine)", st == 409
+      and "not on this machine" in d.get("error", "") and "g1.nl" in d["error"], (st, d))
+    lone = Pool.init(tmp / "lone", uno_bin=fake_bin(tmp / "bin-lone"), seed=4, name="lone")
+    probs = make_problems(tmp / "probs-lone", ["l1"])
+    lone.add_request(probs, CFGS[:1], tags=["l"])
+    probs[0].unlink()
+    st, d = api("POST", "/api/hub/send-pool", {"pool": f"local:{pool_key(lone.root)}", "to": "far", "via": "page"})
+    c("problem files the far machine lacks are pushed from here (a file not here: the push says so)", st == 409
+      and "not a problem file here" in d.get("error", ""), (st, d))
 
 
 def collaborator(c: Checks, tmp: Path, ssh: Path, state: Path, remote) -> None:

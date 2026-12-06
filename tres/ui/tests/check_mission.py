@@ -22,9 +22,9 @@ import threading
 import time
 from pathlib import Path
 
-from tres.core.pool import Pool, pool_key, registry_dir
+from tres.core.pool import Pool, node_name, pool_key, read_statuses, registry_dir
 from tres.core.tests.check_pool import CFGS, cli, fake_bin, make_problems, start_runner, wait_for
-from tres.core.tests.fixtures import LIVE_FILE, make_fixture_pool
+from tres.core.tests.fixtures import LIVE_FILE, LIVE_RUNNER, make_fixture_pool
 from tres.ui import serve
 from tres.ui.tests.common import Checks, free_port, main_for
 
@@ -137,7 +137,7 @@ def run(ctx) -> Checks:
             st, d = api("GET", "/api/pools")
             import getpass
             c("/api/pools names the machine, and who its helper runs as (the page's \"you\")", st == 200 and d["pools"][0]["machine"] == "local"
-              and d["machines"] == [{"name": "local", "reachable": True, "user": getpass.getuser()}], d)
+              and d["machines"] == [{"name": "local", "reachable": True, "user": getpass.getuser(), "host": node_name()}], d)
             st, d = api("GET", "/api/pool/overview?limit=3")
             c("overview: outcome counts and requests with their progress", st == 200
               and sum(d["outcomes"].values()) == 5 and d["requests"] and d["requests"][0]["solves"] == 9
@@ -169,6 +169,20 @@ def run(ctx) -> Checks:
             c("?pool=KEY reaches the same pool", st == 200 and d["done"] == 5)
             st, d = api("GET", "/api/pool/status?pool=0123456789ab")
             c("an unknown pool key is refused", st == 404, d)
+            exited = [s["runner"] for s in read_statuses(pool) if s.get("state") == "exited"]
+            st, d = api("POST", "/api/pool/runners-clear", {"via": "page"})
+            st2, s2 = api("GET", "/api/pool/status")
+            c("runners-clear: exited runners leave the table, the live one stays, how many were cleared",
+              st == 200 and exited and sorted(d["cleared"]) == sorted(exited) and s2["cleared"] == len(exited)
+              and [r["runner"] for r in s2["runners"]] == [LIVE_RUNNER], (d, s2.get("runners")))
+            st, d = api("GET", "/api/pools")
+            c("…the pool list still shows it as run (its runners cleared from view, not forgotten)",
+              st == 200 and d["pools"][0]["state"] == "running" and d["pools"][0]["runners"] == len(exited) + 1, d)
+            st, d = api("POST", "/api/pool/import-work", {"bundle": "not base64!", "via": "page"})
+            st2, d2 = api("POST", "/api/pool/import-work", {"bundle": "aGVsbG8=", "check": True, "via": "page"})
+            c("import-work refuses what is not a work bundle", st == 400 and st2 == 400, (d, d2))
+            st, d = api("POST", "/api/pool/sent", {"to": {"machine": "far"}, "via": "page"})
+            c("a sent record needs the target in full", st == 400, d)
         finally:
             httpd.shutdown()
             httpd.server_close()
