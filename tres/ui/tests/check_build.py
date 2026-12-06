@@ -26,6 +26,7 @@ HS = REPO / "problems" / "HS_model"
 def run(ctx) -> Checks:
     c = Checks("build_api")
     have_hs = (HS / "hs071.nl").is_file()
+    activity_checks(c)
 
     # ---- the library ----
     sets = {s["name"]: s for s in library.problem_sets()}
@@ -167,6 +168,32 @@ def run(ctx) -> Checks:
         except ApiFail as ex:
             c("a helper with no folder for new pools refuses to make one", ex.status == 409, str(ex))
     return c
+
+
+def activity_checks(c: Checks) -> None:
+    """When UNO ignores an option (tres/core/activity.py): the evaluator, presets, constraints."""
+    import subprocess
+    import sys
+    from tres.core import activity, build_option_catalog
+    r = subprocess.run([sys.executable, "-c", "import tres.core.activity, sys; print('tres.core.uno_runner' in sys.modules)"],
+                       cwd=REPO, capture_output=True, text=True)
+    c("activity: importing it runs nothing of UNO's (no uno_runner)", r.stdout.strip() == "False", (r.stdout, r.stderr[-200:]))
+    c("activity: one evaluator, shared with the catalogue's builder", build_option_catalog.evaluate is activity.evaluate)
+    A = activity.Activity()
+    c("activity: TR_radius is not read under ipopt (line search), is read with a trust region, depends on the problem "
+      "with no ingredients (UNO picks ipopt or filtersqp)",
+      A.status("TR_radius", {"preset": "ipopt"}) == (False, "not read")
+      and A.status("TR_radius", {"globalization_mechanism": "TR"}) == (True, None) and A.status("TR_radius", {}) == (None, None))
+    c("activity: the three options whose own value decides their effect",
+      sorted(o for o in A.options if A.self_ref(o)) == ["filter_ubd_raise_factor", "linear_system_scaling_delayed_pivots_threshold",
+                                                        "roundoff_feasibility_factor"])
+    by = {x.id: x for x in A.constraints}
+    c("activity: constraints read as comparisons; prose ones listed unchecked", by["c_tr_radius_pos"].chains == [("TR_radius", ">", 0.0)]
+      and by["c_ls_ratio"].chains == [(0.0, "<", "LS_backtracking_ratio"), ("LS_backtracking_ratio", "<", 1.0)]
+      and "c_ir_steps" in A.unchecked and "max_iterations" in {o for o, _, _ in by["c_unsigned"].chains}, A.unchecked)
+    c("activity: TR_radius = -1 breaks UNO's rule with a trust region; with a line search the rule does not apply",
+      A.check(by["c_tr_radius_pos"], {"globalization_mechanism": "TR", "TR_radius": "-1"}) == (False, True)
+      and A.check(by["c_tr_radius_pos"], {"globalization_mechanism": "LS", "TR_radius": "-1"})[1] is False)
 
 
 if __name__ == "__main__":

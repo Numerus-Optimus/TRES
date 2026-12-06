@@ -46,6 +46,7 @@ HERE = Path(__file__).resolve().parent                # tres/core/: the catalogu
 REPO_ROOT = HERE.parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
+from tres.core.activity import evaluate  # noqa: E402,F401  (moved there: the helper evaluates without importing UNO's runner)
 from tres.core.uno_runner import run_uno  # noqa: E402
 from tres.core.utils import PREFERRED_UNO_BIN, project_path  # noqa: E402
 
@@ -439,38 +440,6 @@ def _legacy_v1(old: dict) -> dict:
         if not k.startswith("_"):
             out[k] = {"kind": v.get("type", "double"), "description": v.get("description")}
     return out
-
-
-def evaluate(expr, assignment: dict, states: dict, features: dict | None = None):
-    """Three-valued evaluation of an expression: True / False / None (unknown)."""
-    if expr is None:
-        return True
-    if "all" in expr:
-        vals = [evaluate(e, assignment, states, features) for e in expr["all"]]
-        return False if False in vals else (None if None in vals else True)
-    if "any" in expr:
-        vals = [evaluate(e, assignment, states, features) for e in expr["any"]]
-        return True if True in vals else (None if None in vals else False)
-    if "not" in expr:
-        v = evaluate(expr["not"], assignment, states, features)
-        return None if v is None else not v
-    if "state" in expr:
-        return evaluate(states[expr["state"]]["expr"], assignment, states, features)
-    if "feature" in expr:
-        if features is None or expr["feature"] not in features:
-            return None
-        return features[expr["feature"]] == expr["is"]
-    if "option" in expr:
-        if expr["option"] not in assignment:
-            return None
-        val = assignment[expr["option"]]
-        if "in" in expr:
-            return str(val) in [str(v) for v in expr["in"]]
-        op, ref = expr["cmp"], expr["value"]
-        x = _num(val)
-        return None if x is None else {"<": x < ref, "<=": x <= ref, ">": x > ref,
-                                       ">=": x >= ref, "==": x == ref}[op]
-    raise ValueError(f"bad expression {expr!r}")
 
 
 def _walk(expr):
