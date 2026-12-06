@@ -35,8 +35,12 @@ from .utils import REPO_ROOT
 
 OWNER_ONLY = "Du=rwx,Dgo=,Fu=rw,Fgo="
 # code and problems: never writable by the group or others there, whatever this machine's umask
-# (here 002 makes files 664): in project space the project's group may read them, not change them
+# (here 002 makes files 664): in project space the project's group may read them, not change them.
+# --no-perms: files and folders already there keep their modes (a folder's setgid bit, which keeps
+# new files in the project's group; 640 under the project's default ACL); --chmod then shapes only
+# what is new (rsync applies it to the sender's modes, before the receiver's umask or default ACL).
 NO_SHARED_WRITE = "go-w"
+KEEP_MODES = ["--no-perms", f"--chmod={NO_SHARED_WRITE}"]
 
 
 class Remote:
@@ -119,9 +123,9 @@ def push_code(remote: Remote, *, yes, dry, delete=False) -> None:
         lst = fh.name
     try:
         extra = ["--delete"] if delete else []
-        _push(remote, "code (tracked files)", ["--from0", f"--files-from={lst}", f"--chmod={NO_SHARED_WRITE}"]
+        _push(remote, "code (tracked files)", ["--from0", f"--files-from={lst}", *KEEP_MODES]
               + extra + [f"{REPO_ROOT}/", remote.dest(dest + "/")], yes=yes, dry=dry)
-        _push(remote, "code (.git)", [f"--chmod={NO_SHARED_WRITE}"] + extra
+        _push(remote, "code (.git)", KEEP_MODES + extra
               + [f"{REPO_ROOT}/.git/", remote.dest(dest + "/.git/")], yes=yes, dry=dry)
     finally:
         os.unlink(lst)
@@ -143,7 +147,7 @@ def push_problems(remote: Remote, *, yes, dry, all_files=False) -> None:
         fh.write("\n".join(rel) + "\n")
         lst = fh.name
     try:
-        args = ([f"--files-from={lst}", "-r"] if all_files else [f"--files-from={lst}"]) + [f"--chmod={NO_SHARED_WRITE}"]
+        args = ([f"--files-from={lst}", "-r"] if all_files else [f"--files-from={lst}"]) + KEEP_MODES
         _push(remote, "problems", args + [f"{REPO_ROOT}/", remote.dest(dest + "/")], yes=yes, dry=dry)
     finally:
         os.unlink(lst)

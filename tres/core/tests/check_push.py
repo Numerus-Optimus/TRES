@@ -3,7 +3,9 @@
 `push code` and `push problems` into a folder on this machine, through a stand-in for ssh
 (TRES_PUSH_RSH / TRES_PUSH_SSH / TRES_PUSH_CHECK), so nothing leaves the machine: the files
 arrive, and none is writable by the group or others there (the project's group may read the
-code in project space, never change it), whatever this machine's umask.
+code in project space, never change it), whatever this machine's umask. A second push into a
+tree set up as in project space (folders 2750 with setgid, files 640) changes only what changed
+and leaves every mode, setgid included, as it was (tres-lcrc found the first version cleared it).
 """
 from __future__ import annotations
 
@@ -56,6 +58,27 @@ def run(ctx) -> Checks:
               writable_by_others(dest)[:5])
             c("push code: the group may still read the code",
               stat.S_IMODE((dest / "tres/core/push.py").stat().st_mode) & 0o040)
+            # as in project space: folders 2750 (setgid), files 640; one file changed there
+            for d in [dest, *[x for x in dest.rglob("*") if x.is_dir() and not x.is_symlink()]]:
+                d.chmod(0o2750)
+            for f in dest.rglob("*"):
+                if f.is_file() and not f.is_symlink():
+                    f.chmod(0o640)
+            changed = dest / "tres/core/push.py"
+            changed.chmod(0o640)
+            with open(changed, "a") as fh:
+                fh.write("# changed there\n")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                push.push_code(remote, yes=True, dry=False)
+            dirs = [dest, dest / "tres", dest / "tres/core", dest / ".git"]
+            c("push code again: the changed file is sent, and keeps its mode there (640)",
+              changed.read_bytes() == (REPO_ROOT / "tres/core/push.py").read_bytes()
+              and stat.S_IMODE(changed.stat().st_mode) == 0o640, oct(stat.S_IMODE(changed.stat().st_mode)))
+            c("... and the folders keep 2750 with their setgid bit",
+              all(stat.S_IMODE(d.stat().st_mode) == 0o2750 for d in dirs),
+              [(str(d.relative_to(dest)), oct(stat.S_IMODE(d.stat().st_mode))) for d in dirs])
+            c("... and only the real change is listed (no permission-only entries)",
+              "code (tracked files): 1 file(s) to send" in out.getvalue(), out.getvalue()[:300])
             hs = sorted((REPO_ROOT / "problems/HS_model").glob("*.nl"))
             if hs:
                 with contextlib.redirect_stdout(io.StringIO()):
