@@ -181,6 +181,40 @@ const tresAgentDef = (() => {
       obj({ name: str("Its name.") }, ["name"]), async a => tres.build.remove({ name: a.name }, AGENT), "build"),
     tool("show_build_on_graph", "build.show_on_graph", "pool", "Highlight on the option graph the options the Build form's configurations set.",
       obj({ spec: SPEC }), async a => tres.build.showOnGraph({ spec: a.spec }, AGENT), "build"),
+    // ---- Results (skill: results) ----
+    tool("results_groups", "results.groups", "read", "The pool's comparability groups (UNO build, time limit, threads, CPU model) and how many solves each has.",
+      obj({ pool: POOL }), async a => tres.results.groups({ pool: poolOf(a) }), "results"),
+    tool("results_ranking", "results.ranking", "read",
+      "The ranking of configurations in a group (default: the biggest): complete first, then reliability, then cumulative time for a time source; common: only the problems every configuration finished.",
+      obj({ pool: POOL, group: str("A group key (results_groups)."), time_source: str("cpu, solve or wall (default cpu).", { enum: ["cpu", "solve", "wall"] }),
+        common: { type: "boolean", description: "Only the problems every configuration finished." }, limit: int("Rows (default 25).", { minimum: 1, maximum: 240 }) }),
+      async a => { const d = await tres.results.ranking({ pool: poolOf(a), group: a.group, time_source: a.time_source, common: a.common });
+        return { ...d, rows: d.rows.slice(0, a.limit || 25) }; }, "results"),
+    tool("results_grid", "results.grid", "read",
+      "The outcome grid of a group: for each configuration (ranked) a string with one letter per problem (s solved, u unsolved, t timeout, i invalid, c crash, - not done), and the problems' names in order.",
+      obj({ pool: POOL, group: str("A group key."), sort: str("Problems by name or by how many configurations solved them.", { enum: ["name", "solved"] }),
+        configs: int("At most this many configurations (default 20).", { minimum: 1, maximum: 240 }) }),
+      async a => { const d = await tres.results.grid({ pool: poolOf(a), group: a.group, sort: a.sort });
+        const n = a.configs || 20; return { group: d.group, problems: d.problems, configs: d.configs.slice(0, n), rows: d.rows.slice(0, n) }; }, "results"),
+    tool("results_profile", "results.profile", "read", "Performance profiles of up to 8 configurations: for each, the share of problems solved within tau times the best time.",
+      obj({ pool: POOL, group: str("A group key."), time_source: str("cpu, solve or wall.", { enum: ["cpu", "solve", "wall"] }),
+        configs: strs("Configuration ids (results_ranking), at most 8.") }, ["configs"]),
+      async a => { const d = await tres.results.profile({ pool: poolOf(a), group: a.group, time_source: a.time_source, configs: a.configs });
+        const pick = [0, 6, 12, 20, 40, 60, 80].filter(i => i < d.taus.length);
+        return { group: d.group, problems: d.problems, time_source: d.time_source,
+          series: d.series.map(s => ({ label: s.label, solved: s.solved, at: Object.fromEntries(pick.map(i => [`tau ${d.taus[i]}`, s.values[i]])) })) }; }, "results"),
+    tool("results_compare", "results.compare", "read", "Two configurations problem by problem: solved by both (who was faster), by one only, by neither; the problems where they differ.",
+      obj({ pool: POOL, group: str("A group key."), time_source: str("cpu, solve or wall.", { enum: ["cpu", "solve", "wall"] }),
+        a: str("A configuration id."), b: str("Another.") }, ["a", "b"]),
+      async a => { const d = await tres.results.compare({ pool: poolOf(a), group: a.group, time_source: a.time_source, a: a.a, b: a.b });
+        return { ...d, rows: d.rows.filter(r => r.a !== r.b).slice(0, 60) }; }, "results"),
+    tool("results_cell", "results.cell", "read", "The attempt behind a configuration × a problem (then solve_log reads its output).",
+      obj({ pool: POOL, group: str("A group key."), config: str("A configuration id."), problem: str("A problem's name.") }, ["config", "problem"]),
+      async a => tres.results.cell({ pool: poolOf(a), group: a.group, config: a.config, problem: a.problem }), "results"),
+    tool("show_results", "results.show", "pool", "Bring the Results tab forward with a group, a time source, common, and chosen configurations (profiled, and compared if two).",
+      obj({ group: str("A group key."), time_source: str("cpu, solve or wall.", { enum: ["cpu", "solve", "wall"] }),
+        common: { type: "boolean", description: "Only common problems." }, configs: strs("Configuration ids, at most 8.") }),
+      async a => tres.results.show(a, AGENT), "results"),
     // ---- runners and PBS jobs (skill: jobs); the job limits are people's only: no tool ----
     tool("jobs_status", "jobs.list", "read",
       "The pool's runners-and-jobs view: on a PBS machine its job limits, live jobs (state, host, time used, who submitted them, the queued successor), ended jobs and node hours against the caps; elsewhere, that runners start on this machine.",
@@ -273,6 +307,13 @@ const tresAgentDef = (() => {
       case "create_pool": return `created the pool ${a.name}${a.machine ? ` on ${a.machine}` : ""}`;
       case "push_missing_problems": return `pushed ${(a.paths || []).length} problem file(s)${a.machine ? ` to ${a.machine}` : ""}`;
       case "jobs_status": return `looked at the jobs${where}`;
+      case "results_groups": return "listed the result groups";
+      case "results_ranking": return `read the ranking (${a.time_source || "cpu"}${a.common ? ", common problems" : ""})`;
+      case "results_grid": return "read the outcome grid";
+      case "results_profile": return `profiled ${(a.configs || []).length} configuration(s)`;
+      case "results_compare": return "compared two configurations";
+      case "results_cell": return `found the solve of ${a.problem}`;
+      case "show_results": return "showed the Results tab";
       case "job_limits": return `read the job limits${where}`;
       case "job_submit": return `submitted ${a.count || 1} job(s)${where}`;
       case "job_stop": return `${a.how === "now" ? "stopped" : "drained"} the job ${a.job}`;

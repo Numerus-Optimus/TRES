@@ -1,0 +1,44 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>agent checks: Results (fake model)</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// The agent on Results, with the scripted fake model against a fixture pool: it reads the
+// ranking, then shows two configurations on the Results tab (profiled and compared) for the user.
+// Run by tres.ui.tests.run (group agent_results).
+
+async function until(pred, ms = 10000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { try { if (await pred()) return true; } catch (e) { /* not yet */ } await T.sleep(120); }
+  return false;
+}
+
+T.main(async () => {
+  await T.load("");
+  const { w, d } = T;
+  const A = () => w.tresAgent;
+  const waitIdle = async (ms = 20000) => { const end = Date.now() + ms; await T.sleep(20); while (A().busy && Date.now() < end) await T.sleep(20); return !A().busy; };
+  T.check("the page found the pool", await until(() => w.tresMission.status && w.tres.pools.current()));
+  T.check("Results tools wait for the skill", !A().toolDefs().some(t => t.function.name === "results_ranking"));
+  const tr = msgs => msgs.filter(m => m.role === "tool").map(m => JSON.parse(m.content));
+  const fake = w.fakeAdapter((messages, n) => {
+    if (n === 1) return { content: "", tool_calls: [{ name: "use_skill", arguments: { name: "results" } }] };
+    if (n === 2) return { content: "", tool_calls: [{ name: "results_ranking", arguments: { time_source: "cpu" } }] };
+    if (n === 3) { const rk = tr(messages).at(-1); return { content: "", tool_calls: [{ name: "show_results",
+      arguments: { configs: rk.rows.slice(0, 2).map(r => r.config_id) } }] }; }
+    return { content: "The top two are on the Results tab." };
+  });
+  A().useAdapter(fake, "fake-model");
+  w.chatUI.open();
+  d.getElementById("chat-input").value = "which configurations are best?";
+  d.getElementById("chat-form").requestSubmit();
+  T.check("the turn ends", await waitIdle());
+  const rk = tr(fake.calls[2].messages).at(-1);
+  T.check("it read the ranking", rk.rows && rk.rows.length >= 2 && rk.time_source === "cpu", rk);
+  T.check("and showed two on the Results tab: profiled and compared", !d.querySelector('[data-tab-view="results"]').hidden
+    && await until(() => w.tresResults.R.chosen.length === 2 && d.getElementById("r-profile").querySelectorAll("path").length === 2
+      && !d.getElementById("r-compare-wrap").hidden), w.tresResults.R.chosen);
+  T.check("logged as the agent's", w.tresPage.eventLog.items.some(e => e.type === "results" && e.actor === "agent"));
+  T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
+});
+</script></body></html>

@@ -311,6 +311,31 @@ const tres = (() => {
       }, { people: true }),
   };
 
+  // ---- Results (tres/ui/results.py) ----
+  const qs = o => Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== "")
+    .map(([k, v]) => `${k}=${encodeURIComponent(Array.isArray(v) ? v.join(",") : v)}`).join("&");
+  const results = {
+    groups: command("results", "groups", "The pool's comparability groups (UNO build, time limit, threads, CPU model), with how many solves each.",
+      async ({ pool } = {}) => api(poolPath(parseRef(pool), "results-groups"))),
+    ranking: command("results", "ranking", "The ranking of configurations in a group: complete first, then reliability, then cumulative time (cpu, solve or wall); common: only the problems every configuration finished.",
+      async ({ pool, group, time_source, common } = {}) => api(poolPath(parseRef(pool), `results-ranking?${qs({ group, time_source, common: common ? 1 : "" })}`))),
+    grid: command("results", "grid", "The outcome grid: configurations (ranked) × problems, one letter per cell (s u t i c, - not done).",
+      async ({ pool, group, time_source, sort } = {}) => api(poolPath(parseRef(pool), `results-grid?${qs({ group, time_source, sort })}`))),
+    profile: command("results", "profile", "Performance profiles (Dolan-Moré) of up to 8 configurations.",
+      async ({ pool, group, time_source, configs } = {}) => api(poolPath(parseRef(pool), `results-profile?${qs({ group, time_source, configs })}`))),
+    compare: command("results", "compare", "Two configurations compared problem by problem.",
+      async ({ pool, group, time_source, a, b } = {}) => api(poolPath(parseRef(pool), `results-compare?${qs({ group, time_source, a, b })}`))),
+    cell: command("results", "cell", "The attempt behind one cell of the grid (a configuration × a problem); its log is pools.log.",
+      async ({ pool, group, config, problem } = {}) => api(poolPath(parseRef(pool), `results-cell?${qs({ group, config, problem })}`))),
+    show: command("results", "show", "Bring the Results tab forward with a group, time source, common, and chosen configurations.",
+      async (view = {}, { via = "page" } = {}) => {
+        if (via === "agent") asAgent(() => tresShell.show("results", { via: "agent" })); else tresShell.show("results", { via });
+        const v = await tresResults.show(view);
+        log("results", { value: "showed", config: (v.chosen || []).join(", ") || "the ranking" }, via);
+        return v;
+      }),
+  };
+
   // ---- the page itself ----
   const page = {
     show: command("page", "show", "Bring a tab forward: home (Mission Control), build, queue, results or graph.",
@@ -322,7 +347,7 @@ const tres = (() => {
       }),
   };
 
-  return { api, state, commands, on, emit, parseRef, refText, sameRef, poolPath, poolInfo, pools, queue, build, runners, jobs, page };
+  return { api, state, commands, on, emit, parseRef, refText, sameRef, poolPath, poolInfo, pools, queue, build, runners, jobs, results, page };
 })();
 window.tres = tres;
 

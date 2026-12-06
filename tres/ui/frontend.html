@@ -24,6 +24,9 @@
   --c-numeric: #00b894;
   --focus-up: #6a4ce2;
   --focus-down: #008a17;
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
+  --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647;
+  --o-solved: #257de0; --o-unsolved: #f47230; --o-timeout: #00b894; --o-failed: #666666; --o-none: #e7e7e7;
 }
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) .viz-root {
@@ -39,6 +42,9 @@
     --c-numeric: #00a888;
     --focus-up: #9887ef;
     --focus-down: #0aac23;
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+    --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+    --o-solved: #338ced; --o-unsolved: #e76624; --o-timeout: #00a888; --o-failed: #9c9c9c; --o-none: #303030;
   }
 }
 :root[data-theme="dark"] .viz-root {
@@ -54,6 +60,9 @@
   --c-numeric: #00a888;
   --focus-up: #9887ef;
   --focus-down: #0aac23;
+  --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+  --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+  --o-solved: #338ced; --o-unsolved: #e76624; --o-timeout: #00a888; --o-failed: #9c9c9c; --o-none: #303030;
 }
 
 * { box-sizing: border-box; }
@@ -112,6 +121,17 @@ header.app-bar {
 .q-bar { display: inline-block; width: 120px; height: 7px; border-radius: 4px; background: var(--border);
   overflow: hidden; vertical-align: middle; }
 .q-fill { display: block; height: 100%; background: var(--ink-1); }
+/* Results (js/results.js): colours validated with the dataviz skill (2026-12-06) */
+.r-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; margin: 4px 0; }
+.r-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.r-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-left: 4px; vertical-align: middle; }
+.r-gridbox { overflow-x: auto; border: 1px solid var(--border); border-radius: 6px; padding: 2px; }
+.r-gridbox canvas { display: block; cursor: crosshair; }
+.r-tip { position: fixed; z-index: 20; pointer-events: none; background: var(--surface-1); color: var(--ink-1);
+  border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; max-width: 520px; }
+.r-axis { font-size: 11px; fill: var(--ink-2); }
+.r-direct { font-size: 11px; fill: var(--ink-1); }
+.results th.r-num, .results td.r-num { text-align: right; font-variant-numeric: tabular-nums; }
 /* Build (js/build.js) */
 .b-subtabs { display: flex; gap: 4px; margin: 10px 0 8px; border-bottom: 1px solid var(--border); }
 .b-subtabs button { font: inherit; color: var(--ink-2); background: none; border: 0; border-bottom: 2px solid transparent;
@@ -607,8 +627,32 @@ aside.side {
     <section class="tab-view home results" data-tab-view="results" aria-label="Results" hidden>
       <div class="home-inner wide">
         <h2>Results</h2>
-        <p class="muted" id="results-soon">Rankings, the configuration × problem grid, performance profiles and every solve's log
-          come here. Until then, Mission Control lists the pool's saved reports.</p>
+        <div class="mc">
+          <p id="r-empty" class="muted" hidden>No results in this pool yet.</p>
+          <div id="r-body">
+            <div class="mc-head">
+              <label>Group <select id="r-group"></select></label>
+              <label>time <select id="r-source"><option value="cpu">cpu (the process)</option><option value="solve">solve (UNO's own)</option>
+                <option value="wall">wall</option></select></label>
+              <label><input id="r-common" type="checkbox"> only the problems every configuration finished</label>
+              <span id="r-note" class="muted"></span></div>
+            <p id="r-summary" class="muted"></p>
+            <h3>Ranking <span class="muted">(tick up to 8 to profile them; two to compare them)</span></h3>
+            <div class="b-scroll"><table id="r-ranking"></table></div>
+            <div id="r-profile-wrap" hidden>
+              <h3>Performance profiles</h3>
+              <div id="r-profile-legend" class="r-legend"></div>
+              <div id="r-profile"></div>
+              <details><summary>As a table</summary><table id="r-profile-table"></table></details>
+            </div>
+            <div id="r-compare-wrap" hidden><h3>Two configurations</h3><div id="r-compare"></div></div>
+            <h3>Outcome grid <span class="muted">(configurations, ranked, × problems; hover a cell, click it for the solve's log)</span></h3>
+            <div id="r-grid-legend" class="r-legend"></div>
+            <div class="r-gridbox"><canvas id="r-grid"></canvas><p id="r-grid-empty" class="muted" hidden>none yet</p></div>
+            <pre id="r-log" hidden></pre>
+          </div>
+          <div id="r-tip" class="r-tip" hidden></div>
+        </div>
       </div>
     </section>
     <section class="tab-view graph-tab" data-tab-view="graph" aria-label="UNO option dependencies" hidden>
@@ -734,6 +778,7 @@ aside.side {
 <script src="js/mission_control.js"></script>
 <script src="js/queue.js"></script>
 <script src="js/build.js"></script>
+<script src="js/results.js"></script>
 <script>
 "use strict";
 // Start: build the graph tab (drawn even while hidden), open the tab the URL names, turn the chat on.

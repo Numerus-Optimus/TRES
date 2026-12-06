@@ -1,0 +1,56 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Results checks</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// The Results tab against a fixture pool: the ranking, the time source, the grid (its legend,
+// hover text, a click opening that solve's log), choosing configurations (profiles with a legend,
+// direct labels and a table view; two compared). Run by tres.ui.tests.run (group results).
+
+async function until(pred, ms = 10000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { try { if (await pred()) return true; } catch (e) { /* not yet */ } await T.sleep(120); }
+  return false;
+}
+
+T.main(async () => {
+  await T.load("#tab=results");
+  const { w, d } = T;
+  const $ = id => d.getElementById(id);
+  const R = w.tresResults.R;
+  T.check("opens on Results with the pool's ranking", await until(() => R.ranking && R.ranking.rows.length), R.ranking);
+  const rows = () => [...$("r-ranking").querySelectorAll("tr")].slice(1);
+  T.check("the ranking: one row per configuration with results, reliability and time", rows().length === R.ranking.rows.length
+    && /%/.test(rows()[0].textContent) && /Time \(cpu, s\)/.test($("r-ranking").textContent), rows().map(r => r.textContent));
+  T.check("the summary says how complete it is", /^\d+ configurations, \d+ problems; \d+ finished by every configuration/.test($("r-summary").textContent), $("r-summary").textContent);
+  T.check("the grid is drawn, with a legend naming every outcome", !$("r-grid").hidden && $("r-grid").width > 0
+    && /solved/.test($("r-grid-legend").textContent) && /not done/.test($("r-grid-legend").textContent), $("r-grid-legend").textContent);
+  const g = R.grid, geo = w.tresResults.R.gridGeom;
+  let hit = null;
+  g.rows.forEach((row, r) => { const p = row.indexOf("s"); if (hit === null && p >= 0) hit = { r, p }; });
+  const rect = $("r-grid").getBoundingClientRect();
+  T.check("the grid's rows are labelled (few configurations)", geo.left > 0, geo);
+  const at = { clientX: rect.left + geo.left + (hit.p + 0.5) * geo.cw, clientY: rect.top + (hit.r + 0.5) * geo.ch, bubbles: true };
+  $("r-grid").dispatchEvent(new w.MouseEvent("mousemove", at));
+  T.check("hovering a cell names it", !$("r-tip").hidden && / × m\d: solved$/.test($("r-tip").textContent), $("r-tip").textContent);
+  $("r-grid").dispatchEvent(new w.MouseEvent("click", at));
+  T.check("clicking it shows that solve's log", await until(() => !$("r-log").hidden && /Optimization status/.test($("r-log").textContent)),
+    $("r-log").textContent.slice(0, 200));
+  const boxes = () => [...$("r-ranking").querySelectorAll("input[type=checkbox]")];
+  boxes()[0].click();
+  T.check("one configuration chosen: its profile, with a legend and a table view", await until(() => !$("r-profile-wrap").hidden
+    && $("r-profile").querySelectorAll("path").length === 1 && $("r-profile-legend").textContent.includes("solved")
+    && $("r-profile-table").querySelectorAll("tr").length === 2), $("r-profile-legend").textContent);
+  boxes()[1].click();
+  T.check("two: both profiled (direct labels), and compared", await until(() => $("r-profile").querySelectorAll("path").length === 2
+    && $("r-profile").querySelectorAll("text.r-direct").length === 2 && !$("r-compare-wrap").hidden
+    && /on the \d+ problems both finished/.test($("r-compare").textContent)), $("r-compare").textContent);
+  T.check("a chosen configuration keeps its colour (slot) as others come and go", (() => { const first = R.chosen[0], s = R.slots.get(first);
+    boxes()[1].click(); return R.slots.get(first) === s; })());
+  $("r-source").value = "solve";
+  $("r-source").dispatchEvent(new w.Event("change"));
+  T.check("the time source changes the ranking's time", await until(() => /Time \(solve, s\)/.test($("r-ranking").textContent)));
+  T.check("choices are logged as the user's", w.tresPage.eventLog.items.some(e => e.type === "results" && e.actor === "user"));
+  T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
+});
+</script></body></html>

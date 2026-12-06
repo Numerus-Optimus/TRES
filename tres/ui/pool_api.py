@@ -188,16 +188,19 @@ class PoolApi:
         self._req_meta: dict = {}           # request id -> what its file says (read once)
         self._keys: collections.OrderedDict = collections.OrderedDict()
         self._mean = None                   # (done count, (mean seconds per solve, n) | None)
+        from tres.ui.results import Results
+        self.results = Results()            # the Results tab's numbers, fed as rows are read
         self._lock = threading.RLock()
 
     def work(self):
         with self._lock:
             if self._work is None:
-                self._work = self.pool.work(slim=True)
+                self._work = self.pool.work(slim=True, read_results=False)
+                self._work.read_results(on_row=self.results.add)
             else:
                 if self._work.load_requests():
                     self._req = None          # new requests: progress counted again
-                self._absorb(self._work.read_results())
+                self._absorb(self._work.read_results(on_row=self.results.add))
             return self._work
 
     def _absorb(self, newly) -> None:
@@ -521,6 +524,59 @@ class PoolApi:
         write_atomic(self.pool.path("drain.d", job), f"drain requested via {via_of(body)}\n")
         append_event(self.pool, "runner-drain", node=node_name(), job="mc", via=via_of(body), runner=st["runner"])
         return {"runner": st["runner"], "drain": job}
+
+    # ---- the Results tab (tres/ui/results.py) ----
+    def _labels(self) -> dict:
+        return {cid: c["label"] for cid, c in self.work().configs.items()}
+
+    @staticmethod
+    def _source(q) -> str:
+        from tres.core.classify import TIME_SOURCES
+        s = q.get("time_source") or "cpu"
+        if s not in TIME_SOURCES:
+            raise ApiFail(400, f"time_source is one of {', '.join(TIME_SOURCES)}")
+        return s
+
+    def get_results_groups(self, q):
+        self.work()
+        return {"groups": self.results.summary()}
+
+    def get_results_ranking(self, q):
+        labels = self._labels()
+        return self.results.ranking(q.get("group"), self._source(q), labels, common=q.get("common") in ("1", "true"))
+
+    def get_results_grid(self, q):
+        labels = self._labels()
+        sort = q.get("sort") or "name"
+        if sort not in ("name", "solved"):
+            raise ApiFail(400, "sort is name or solved")
+        return self.results.grid(q.get("group"), self._source(q), labels, sort)
+
+    def get_results_profile(self, q):
+        labels = self._labels()
+        cfgs = [c for c in (q.get("configs") or "").split(",") if c][:8]
+        if not cfgs:
+            raise ApiFail(400, "give configs (ids, comma-separated, at most 8)")
+        return self.results.profile(q.get("group"), self._source(q), labels, cfgs)
+
+    def get_results_compare(self, q):
+        labels = self._labels()
+        if not q.get("a") or not q.get("b"):
+            raise ApiFail(400, "give a and b (two configuration ids)")
+        return self.results.compare(q.get("group"), self._source(q), labels, q["a"], q["b"])
+
+    def get_results_cell(self, q):
+        """The attempt behind one cell of the grid (a configuration × a problem's name)."""
+        self.work()
+        g = self.results.group(q.get("group"))
+        cid, name = q.get("config"), q.get("problem")
+        if g is None or not cid or not name:
+            raise ApiFail(400, "give config and problem")
+        for sha, n in g.problems.items():
+            if n == name and (sha, cid) in g.cells:
+                cell = g.cells[(sha, cid)]
+                return {"attempt": cell[1], "round": cell[0], "category": cell[2]}
+        raise ApiFail(404, "no result there")
 
     def get_requests(self, q):
         return {"requests": self.requests()}
