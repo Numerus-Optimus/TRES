@@ -117,6 +117,15 @@ const tres = (() => {
       async ({ pool, attempt } = {}) => api(poolPath(parseRef(pool), `log?attempt=${encodeURIComponent(attempt)}`))),
     report: command("pools", "report", "A saved report's ranking (Markdown).",
       async ({ pool, name, stamp } = {}) => api(poolPath(parseRef(pool), `report?name=${encodeURIComponent(name)}&stamp=${encodeURIComponent(stamp)}`))),
+    create: command("pools", "create", "Create a pool on this machine (in a project folder it is shared with the project's group), then choose it.",
+      async ({ name } = {}, { via = "page" } = {}) => {
+        const d = await api("/api/pools", { method: "POST", body: { name, via } });
+        log("create", { value: d.name, pool: `local:${d.key}`, shared: d.shared }, via);
+        await pools.list();
+        await pools.choose({ pool: `local:${d.key}` }, { via: via === "agent" ? "agent" : "auto" });
+        emit("changed", { machine: "local", key: d.key });
+        return d;
+      }),
   };
 
   // ---- the queue: requests, the order, what runs next ----
@@ -156,6 +165,82 @@ const tres = (() => {
       }),
   };
 
+  // ---- Build: problems x configurations x settings -> a pool ----
+  /** A Build spec ({problems, configs, settings}) as the body of POST add. */
+  function addBody(spec) {
+    const p = (spec && spec.problems) || {}, st = (spec && spec.settings) || {};
+    const problems = Array.isArray(p.paths) ? { paths: p.paths } : Array.isArray(p.names) ? { set: p.set, names: p.names }
+      : p.filters ? { set: p.set, filters: p.filters } : { set: p.set };
+    return { problems, configs: (spec && spec.configs) || "all", time_limit: st.time_limit ?? 20, threads: st.threads ?? 1,
+      repeats: st.repeats ?? 1, again: !!st.again, tag: st.tag || "" };
+  }
+  const form = () => (window.tresBuild ? tresBuild.spec() : null);
+  const build = {
+    addBody,
+    sets: command("build", "sets", "The problem sets (problems/sets/*.json): name, description, how many problems, how many are on this machine.",
+      async () => api("/api/library/sets")),
+    problems: command("build", "problems", "A problem set's problems: name, variables, constraints, CUTE class, best known objective, in UNO's benchmark subset, file here.",
+      async ({ set } = {}) => api(`/api/library/problems?set=${encodeURIComponent(set || "")}`)),
+    space: command("build", "space", "The configuration space: the six ingredients and their values, the presets, the deferred combinations, counts; and the default selection.",
+      async () => api("/api/library/space")),
+    form: command("build", "form", "What the Build form says now (problems, configurations, settings).",
+      async () => { if (window.tresBuild) await tresBuild.ensure(); return form(); }),
+    fill: command("build", "fill", "Set the Build form, whole or in part: problems {set, names | paths | null = all}, configs {matrix, presets, fixed, list, include_deferred}, settings {time_limit, threads, repeats, again, tag}.",
+      async (part = {}, { via = "page" } = {}) => tresBuild.fill(part, via)),
+    preview: command("build", "preview", "Dry run: what adding this work (the form, or a spec) to a pool would do: new solves, already done or pending, left out, files missing, an estimate.",
+      async ({ pool, spec } = {}) => {
+        const r = parseRef(pool), sp = spec || (await build.form());
+        return api(poolPath(r, "add"), { method: "POST", body: Object.assign(addBody(sp), { dry_run: true }) });
+      }),
+    add: command("build", "add", "Add the work (the form, or a spec) to a pool, with a tag; runners start it by themselves.",
+      async ({ pool, spec, key } = {}, { via = "page" } = {}) => {
+        const r = parseRef(pool), sp = spec || (await build.form());
+        const d = await api(poolPath(r, "add"), { method: "POST", body: Object.assign(addBody(sp), { via,
+          client_key: key || `${via}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}` }) });
+        log("add", { value: (sp.settings || {}).tag, solves: d.solves, new_attempts: d.new_attempts, pool: refText(r) }, via);
+        emit("changed", r);
+        return d;
+      }),
+    selections: command("build", "selections", "The saved Build selections (names).", async () => api("/api/selections")),
+    save: command("build", "save", "Save the form (or a spec) as a named selection (the user's, on the machine serving the page).",
+      async ({ name, spec } = {}, { via = "page" } = {}) => {
+        const d = await api("/api/selections", { method: "POST", body: { name, spec: spec || (await build.form()) } });
+        log("selection", { value: "saved", name }, via);
+        return d;
+      }),
+    load: command("build", "load", "Load a saved selection into the Build form.",
+      async ({ name } = {}, { via = "page" } = {}) => {
+        const d = await api(`/api/selections?name=${encodeURIComponent(name || "")}`);
+        log("selection", { value: "loaded", name }, via);
+        return tresBuild.fill(d.spec, via === "agent" ? "agent" : "auto");
+      }),
+    remove: command("build", "remove", "Delete a saved selection.",
+      async ({ name } = {}, { via = "page" } = {}) => {
+        const d = await api("/api/selections/delete", { method: "POST", body: { name } });
+        log("selection", { value: "deleted", name }, via);
+        return d;
+      }),
+    showOnGraph: command("build", "show_on_graph", "Show the options the form's configurations set (the ingredients, presets, fixed options) on the option graph.",
+      async ({ spec } = {}, { via = "page" } = {}) => {
+        const sp = spec || (await build.form());
+        const c = (sp && sp.configs) || {};
+        const fixed = typeof c.fixed === "string" ? c.fixed.split("\n").map(l => l.split("=")[0].trim()).filter(Boolean) : Object.keys(c.fixed || {});
+        const ids = [...(c.matrix !== null ? Object.keys((tresBuild.B.library.space || {}).ingredients || {}) : []),
+          ...((c.presets || []).length ? ["preset"] : []), ...fixed].filter(id => byId.has(id));
+        if (!ids.length) throw new Error("no option of the form is on the graph");
+        if (via === "agent") return tresGraph.highlight(ids, { mode: "only" });
+        tresShell.show("graph", { via: "build" });                 // a person's click: their own highlight
+        const gs = window.tresPage.state;                          // the graph's state (not window.tres's)
+        gs.focus = null;
+        gs.highlight = { ids, mode: "only", labels: null };
+        revealNodes(ids);
+        logEvent("build-graph", { ids }, { actor: "user" });
+        writeHash();
+        update({ layout: "settle" });
+        return { ok: true, ids };
+      }),
+  };
+
   // ---- the page itself ----
   const page = {
     show: command("page", "show", "Bring a tab forward: home (Mission Control), build, queue, results or graph.",
@@ -167,10 +252,13 @@ const tres = (() => {
       }),
   };
 
-  return { api, state, commands, on, emit, parseRef, refText, sameRef, poolPath, poolInfo, pools, queue, page };
+  return { api, state, commands, on, emit, parseRef, refText, sameRef, poolPath, poolInfo, pools, queue, build, page };
 })();
 window.tres = tres;
 
 registerEventDescriber("pool", e => `chose the pool ${e.label || e.value} (${e.value})`);
 registerEventDescriber("order", e => `changed the order of ${e.pool}: ${e.change || e.value} (now version ${e.version})`);
 registerEventDescriber("add", e => `added work to ${e.pool}: tag ${e.value}, ${e.solves} solves (${e.new_attempts} new)`);
+registerEventDescriber("create", e => `created the pool ${e.value} (${e.pool})${e.shared ? ", shared with its group" : ""}`);
+registerEventDescriber("selection", e => `${e.value} the Build selection ${e.name}`);
+registerEventDescriber("build-graph", e => `showed the Build form's options on the graph: ${(e.ids || []).join(", ")}`);

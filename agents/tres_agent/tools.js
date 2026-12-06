@@ -35,6 +35,24 @@ const tresAgentDef = (() => {
     settings: obj({ uno: str("UNO label."), time_limit: { type: "number", description: "Seconds." }, threads: int("Threads."), repeat: int("Repeat index.") }),
   });
   SELECTOR.description = "Which solves (for first, park, unpark): every key given must match.";
+  const PROBLEMS = obj({ set: str("A problem set, e.g. problems/sets/hs_model_all.json (problem_sets lists them)."),
+    names: strs("Only these problems of the set."), paths: strs("Exact problem files (repo-relative .nl paths)."),
+    filters: obj({ search: str("Name contains."), n_min: int("Variables at least."), n_max: int("Variables at most."),
+      m_min: int("Constraints at least."), m_max: int("Constraints at most."), constrained: { type: "boolean", description: "Only (un)constrained problems." },
+      class: str("CUTE classification contains, e.g. QQR2."), uno_subset: { type: "boolean", description: "Only UNO's benchmark subset." } }) });
+  PROBLEMS.description = "Which problems: a set, narrowed by names or filters; or exact paths.";
+  const CONFIGS = obj({ matrix: { description: "\"all\" (every combination of the six ingredients), or {ingredient: [values] | \"all\"} (config_space lists them); null: no combinations." },
+    presets: strs("Preset configurations to add (ipopt, filtersqp, funnelsqp, filterslp)."),
+    fixed: { description: "Options set in every configuration: {option: value}, or \"key=value\" lines." },
+    list: { type: "array", items: { type: "object" }, description: "Extra configurations, each an object of options." },
+    include_deferred: { type: "boolean", description: "Keep the combinations UNO refuses for now (interior_point + TR)." } });
+  CONFIGS.description = "Which configurations.";
+  const SETTINGS = obj({ time_limit: { type: "number", description: "Seconds per solve (default 20).", minimum: 1 },
+    threads: int("Threads per solve (default 1).", { minimum: 1 }), repeats: int("Repeats (default 1).", { minimum: 1 }),
+    again: { type: "boolean", description: "Solve what is done once more, in a new round." }, tag: str("A tag for the work (letters, digits, . _ -).") });
+  SETTINGS.description = "Run settings.";
+  const SPEC = obj({ problems: PROBLEMS, configs: CONFIGS, settings: SETTINGS });
+  SPEC.description = "The work: problems × configurations × settings. Leave it out to use what the Build form says.";
 
   const poolOf = a => tres.parseRef(a.pool || turn.pool || tres.pools.current());
   const AGENT = { via: "agent" };
@@ -124,6 +142,48 @@ const tresAgentDef = (() => {
         again: { type: "boolean", description: "Solve again, in a new round, what is already done." } }, ["problem_set", "configs", "tag"]),
       async a => tres.queue.add({ pool: poolOf(a), problem_set: a.problem_set, configs: a.configs, tag: a.tag,
         time_limit: a.time_limit || 20, threads: a.threads || 1, repeats: a.repeats || 1, again: !!a.again }, AGENT), "queue"),
+
+    // ---- Build (skill: build) ----
+    tool("problem_sets", "build.sets", "read", "The problem sets: name, path, description, how many problems, how many are on this machine.",
+      obj({}), async () => tres.build.sets({}), "build"),
+    tool("problem_list", "build.problems", "read",
+      "A problem set's problems (name, variables, constraints, CUTE class, best known objective, in UNO's subset, file here), optionally narrowed; at most `limit` listed, with the count.",
+      obj({ set: str("The set's path (problem_sets)."), search: str("Name contains."), n_min: int("Variables at least."), n_max: int("Variables at most."),
+        constrained: { type: "boolean", description: "Only (un)constrained problems." }, limit: int("At most this many listed (default 60, at most 400).", { minimum: 1, maximum: 400 }) }, ["set"]),
+      async a => {
+        const d = await tres.build.problems({ set: a.set });
+        const rows = (d.problems || []).filter(p => (!a.search || p.name.includes(a.search)) && (a.n_min === undefined || p.n >= a.n_min)
+          && (a.n_max === undefined || p.n <= a.n_max) && (a.constrained === undefined || p.constrained === a.constrained));
+        return { set: a.set, count: rows.length, problems: rows.slice(0, a.limit || 60).map(p => ({ name: p.name, n: p.n, m: p.m, class: p.class,
+          uno_subset: p.uno_subset, here: p.here })) };
+      }, "build"),
+    tool("config_space", "build.space", "read", "The six ingredients and their values, the presets, the deferred combinations and the counts (240 combinations, 180 run on UNO 2.9.3).",
+      obj({}), async () => { const d = await tres.build.space({}); return { uno_version: d.uno_version, ingredients: d.ingredients,
+        presets: Object.keys(d.presets || {}), deferred: d.deferred, combinations: d.combinations, runnable: d.runnable, defaults: d.defaults }; }, "build"),
+    tool("build_form", "build.form", "read", "What the Build form says now (problems, configurations, settings).", obj({}), async () => tres.build.form({}), "build"),
+    tool("build_fill", "build.fill", "pool",
+      "Fill in the Build form (whole or in part) and bring the Build tab forward, so the user sees and can change it. Problems {set, names | paths | null for every problem of the set}, configs, settings.",
+      obj({ problems: obj({ set: str("A problem set's path."), names: strs("Only these problems."), paths: strs("Exact problem files.") }),
+        configs: CONFIGS, settings: SETTINGS }),
+      async a => { tres.page.show({ tab: "build" }, AGENT); return tres.build.fill(a, AGENT); }, "build"),
+    tool("build_preview", "build.preview", "read",
+      "Dry run in a pool: problems (and files missing here), configurations (deferred left out), solves new, already done, already pending, and an estimate (CPU hours, Improv node hours).",
+      obj({ pool: POOL, spec: SPEC }), async a => tres.build.preview({ pool: poolOf(a), spec: a.spec }), "build"),
+    tool("build_add", "build.add", "pool",
+      "Add the work (the Build form, or a spec) to a pool, with a tag; runners start it by themselves. Do a build_preview first and say what it adds.",
+      obj({ pool: POOL, spec: SPEC }), async a => tres.build.add({ pool: poolOf(a), spec: a.spec }, AGENT), "build"),
+    tool("list_selections", "build.selections", "read", "The saved Build selections.", obj({}), async () => tres.build.selections({}), "build"),
+    tool("save_selection", "build.save", "pool", "Save the Build form (or a spec) as a named selection.",
+      obj({ name: str("The name (letters, digits, . _ -)."), spec: SPEC }, ["name"]), async a => tres.build.save({ name: a.name, spec: a.spec }, AGENT), "build"),
+    tool("load_selection", "build.load", "pool", "Load a saved selection into the Build form.",
+      obj({ name: str("Its name.") }, ["name"]), async a => { tres.page.show({ tab: "build" }, AGENT); return tres.build.load({ name: a.name }, AGENT); }, "build"),
+    tool("delete_selection", "build.remove", "pool", "Delete a saved selection.",
+      obj({ name: str("Its name.") }, ["name"]), async a => tres.build.remove({ name: a.name }, AGENT), "build"),
+    tool("show_build_on_graph", "build.show_on_graph", "pool", "Highlight on the option graph the options the Build form's configurations set.",
+      obj({ spec: SPEC }), async a => tres.build.showOnGraph({ spec: a.spec }, AGENT), "build"),
+    tool("create_pool", "pools.create", "pool",
+      "Create a new pool on this machine (in a project folder, shared with the project's group) and choose it.",
+      obj({ name: str("The pool's name (letters, digits, . _ -).") }, ["name"]), async a => tres.pools.create({ name: a.name }, AGENT), "build"),
   ];
 
   function systemPrompt(ctx) {
@@ -169,6 +229,19 @@ const tresAgentDef = (() => {
       case "queue_requests": return `read the requests${where}`;
       case "list_problem_sets": return "listed the problem sets";
       case "queue_add": return `added ${a.problem_set} × ${Array.isArray(a.configs) ? `${a.configs.length} configs` : a.configs}, tag ${a.tag}${where}`;
+      case "problem_sets": return "listed the problem sets";
+      case "problem_list": return `listed the problems of ${a.set}`;
+      case "config_space": return "read the configuration space";
+      case "build_form": return "read the Build form";
+      case "build_fill": return `filled in the Build form (${Object.keys(a).join(", ") || "nothing"})`;
+      case "build_preview": return `previewed the work${where}`;
+      case "build_add": return `added the work${where}${a.spec && a.spec.settings && a.spec.settings.tag ? `, tag ${a.spec.settings.tag}` : ""}`;
+      case "list_selections": return "listed the saved selections";
+      case "save_selection": return `saved the selection ${a.name}`;
+      case "load_selection": return `loaded the selection ${a.name}`;
+      case "delete_selection": return `deleted the selection ${a.name}`;
+      case "show_build_on_graph": return "showed the Build options on the graph";
+      case "create_pool": return `created the pool ${a.name}`;
       default: return G.describeCall(name, a);
     }
   }

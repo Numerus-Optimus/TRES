@@ -47,13 +47,13 @@ PAGE_FILE = serve.PAGE
 # (name, kind): "py" = CHECK_MODULES[name].run(ctx); "page" = <name>.html in PAGE_DIRS; "file" = the page
 # opened from disk; "live" = a page through a helper connected to the mock model API; "setup" = the
 # same with no model API yet, set up from the page
-GROUPS = [("privacy", "py"), ("probe", "py"), ("skills", "py"), ("serve", "py"), ("pool", "py"), ("claims", "py"), ("push", "py"), ("light", "py"), ("static", "file"), ("shell", "page"), ("layout", "page"), ("panel", "page"),
+GROUPS = [("privacy", "py"), ("probe", "py"), ("skills", "py"), ("serve", "py"), ("pool", "py"), ("claims", "py"), ("push", "py"), ("light", "py"), ("build_api", "py"), ("static", "file"), ("shell", "page"), ("layout", "page"), ("panel", "page"),
           ("commands", "page"), ("select", "page"), ("hide", "page"), ("setup", "setup"),
-          ("chat_fake", "page"), ("chat_live", "live"), ("mission", "py"), ("mission_control", "mission"), ("queue", "mission"), ("agent_pools", "mission"),
+          ("chat_fake", "page"), ("chat_live", "live"), ("mission", "py"), ("mission_control", "mission"), ("queue", "mission"), ("build", "mission"), ("agent_pools", "mission"), ("agent_build", "mission"),
           ("finish", "page")]
 CHECK_MODULES = {"probe": "agents.core.tests.check_probe", "skills": "agents.core.tests.check_skills",
                  "serve": "tres.ui.tests.check_serve", "pool": "tres.core.tests.check_pool",
-                 "claims": "tres.core.tests.check_claims", "push": "tres.core.tests.check_push", "light": "tres.ui.tests.check_light",
+                 "claims": "tres.core.tests.check_claims", "push": "tres.core.tests.check_push", "light": "tres.ui.tests.check_light", "build_api": "tres.ui.tests.check_build",
                  "privacy": "tres.ui.tests.check_privacy",
                  "mission": "tres.ui.tests.check_mission"}
 LIVE_KEY = "live-test-key-4b1d"
@@ -124,7 +124,7 @@ class TestServer:
     ``local`` in it), so no check reads or writes the real tres/ui/settings.local.json."""
 
     def __init__(self, llm_base: str | None = None, llm_key: str | None = None, local: dict | None = None,
-                 pool: str | None = None):
+                 pool: str | None = None, new_pools_dir: str | None = None):
         src = settings.uno_src()                     # read before the settings file is swapped
         self._real_local = settings.LOCAL_FILE
         self._tmp = tempfile.mkdtemp(prefix="tres-settings-")
@@ -136,7 +136,8 @@ class TestServer:
         self.cfg = serve.Config(token=self.token, port=self.port, quiet=True,
                                 uno=serve.UnoRepo(src, uno_commit(load_catalog())) if src else serve.UnoRepo(None, None),
                                 llm=serve.ModelApi(llm_base, llm_key), key_from_env=bool(llm_key),
-                                pool=pool, pool_roots=[])     # never the checkout's own pools/
+                                pool=pool, pool_roots=[],      # never the checkout's own pools/
+                                new_pools_dir=new_pools_dir)
         self.httpd = serve.make_server(self.cfg, test_handler(serve.Handler))
         self.httpd.reports = {}
         self.httpd.reported = threading.Event()
@@ -310,7 +311,8 @@ def run_mission(chrome: str, name: str) -> Checks:
                 "counts": {"done": 0, "pending": 2, "parked": 0}, "claims": []}))
         try:
             pool = make_fixture_pool(Path(tmp, "fx"))
-            server = TestServer(pool=str(pool.root))
+            server = TestServer(pool=str(pool.root), new_pools_dir=str(Path(tmp, "new-pools")))
+            Path(tmp, "new-pools").mkdir()
             server.httpd.hooks = {"new-pool": new_pool}
             try:
                 c = run_page(chrome, server, name)
@@ -318,10 +320,11 @@ def run_mission(chrome: str, name: str) -> Checks:
                 server.stop()
         finally:
             os.environ["TRES_POOL_REGISTRY"] = saved
-        hist = Priority(pool).history()
-        want = "agent" if name.startswith("agent") else "page"
-        c(f"the page's order changes reached the pool, as the {want}'s",
-          len(hist) >= 1 and all(h["via"] == want for h in hist), hist)
+        want = {"mission_control": "page", "queue": "page", "agent_pools": "agent"}.get(name)
+        if want:                                  # the pages that change the order
+            hist = Priority(pool).history()
+            c(f"the page's order changes reached the pool, as the {want}'s",
+              len(hist) >= 1 and all(h["via"] == want for h in hist), hist)
     return c
 
 

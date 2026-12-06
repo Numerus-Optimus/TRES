@@ -112,6 +112,24 @@ header.app-bar {
 .q-bar { display: inline-block; width: 120px; height: 7px; border-radius: 4px; background: var(--border);
   overflow: hidden; vertical-align: middle; }
 .q-fill { display: block; height: 100%; background: var(--ink-1); }
+/* Build (js/build.js) */
+.b-subtabs { display: flex; gap: 4px; margin: 10px 0 8px; border-bottom: 1px solid var(--border); }
+.b-subtabs button { font: inherit; color: var(--ink-2); background: none; border: 0; border-bottom: 2px solid transparent;
+  padding: 4px 10px 6px; cursor: pointer; }
+.b-subtabs button[aria-selected="true"] { color: var(--ink-1); border-bottom-color: var(--ink-1); font-weight: 600; }
+.b-count { color: var(--ink-2); font-weight: 400; }
+.b-scroll { max-height: 46vh; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+.b-matrix .b-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 4px 0; }
+.b-ing { width: 220px; color: var(--ink-2); font-size: 12px; }
+.b-chip { font: inherit; font-size: 12px; border: 1px solid var(--border); border-radius: 12px; padding: 1px 9px;
+  background: var(--page); color: var(--ink-2); cursor: pointer; }
+.b-chip.on { background: var(--ink-1); color: var(--page); border-color: var(--ink-1); }
+.b-presets { display: flex; gap: 14px; }
+.build-form textarea { width: 100%; }
+.b-sep { flex: 1; }
+.b-bar { position: sticky; bottom: 0; display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-1); }
+.b-primary { font-weight: 600; }
 .mc table { border-collapse: collapse; width: 100%; font-size: 12px; }
 .mc th, .mc td { text-align: left; padding: 3px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .mc th { color: var(--ink-2); font-weight: 600; }
@@ -475,8 +493,57 @@ aside.side {
     <section class="tab-view home build" data-tab-view="build" aria-label="Build" hidden>
       <div class="home-inner wide">
         <h2>Build</h2>
-        <p class="muted" id="build-soon">Choosing problems, UNO configurations and run settings, and adding them to a pool, comes
-          here. Until then, add work from the Queue tab.</p>
+        <div id="b-form" class="mc build-form">
+          <div class="mc-head">
+            <span class="muted">Into the pool chosen in the TRES bar, or a new one:</span>
+            <input id="b-newpool" placeholder="new pool name" size="16"><button type="button" id="b-create">Create</button>
+            <span class="b-sep"></span>
+            <select id="b-sels"></select><button type="button" id="b-load">Load</button><button type="button" id="b-delete">Delete</button>
+            <input id="b-selname" placeholder="save as" size="14"><button type="button" id="b-save">Save</button>
+          </div>
+          <nav class="b-subtabs" role="tablist" aria-label="Build steps">
+            <button type="button" data-b-sub="problems" aria-selected="true">Problems <span id="b-n-problems" class="b-count"></span></button>
+            <button type="button" data-b-sub="configs" aria-selected="false">Configurations <span id="b-n-configs" class="b-count"></span></button>
+            <button type="button" data-b-sub="settings" aria-selected="false">Settings</button>
+            <button type="button" data-b-sub="review" aria-selected="false">Review</button>
+          </nav>
+          <div data-b-view="problems">
+            <div class="mc-form">
+              <label>Set <select id="b-set"></select></label>
+              <input id="b-search" placeholder="name" size="10">
+              <label>variables <input id="b-nmin" type="number" min="0" placeholder="min" style="width:64px">–<input id="b-nmax" type="number" min="0" placeholder="max" style="width:64px"></label>
+              <label>constraints <input id="b-mmin" type="number" min="0" placeholder="min" style="width:64px">–<input id="b-mmax" type="number" min="0" placeholder="max" style="width:64px"></label>
+              <label>constrained <select id="b-constrained"><option value="">any</option><option value="yes">yes</option><option value="no">no</option></select></label>
+              <input id="b-class" placeholder="class (e.g. QQR2)" size="12">
+              <label><input id="b-subset" type="checkbox"> UNO's subset</label>
+              <button type="button" id="b-all">Choose shown</button><button type="button" id="b-none">Drop shown</button>
+              <span id="b-shown" class="muted"></span></div>
+            <div class="b-scroll"><table id="b-problems"></table></div>
+          </div>
+          <div data-b-view="configs" hidden>
+            <label><input id="b-usematrix" type="checkbox" checked> combinations of the six ingredients (click a value to drop or add it)</label>
+            <div id="b-matrix" class="b-matrix"></div>
+            <h3>Presets</h3><div id="b-presets" class="b-presets"></div>
+            <h3>Fixed options <span class="muted">(every configuration; one key=value per line)</span></h3>
+            <textarea id="b-fixed" rows="3" placeholder="linear_solver=MA57"></textarea>
+            <div class="mc-head"><label><input id="b-include-deferred" type="checkbox"> include deferred combinations</label>
+              <strong id="b-ncfg"></strong><button type="button" id="b-graph">Show on the graph</button></div>
+          </div>
+          <div data-b-view="settings" hidden>
+            <div class="mc-form">
+              <label>time limit (s) <input id="b-tl" type="number" min="1" style="width:70px"></label>
+              <label>threads per solve <input id="b-threads" type="number" min="1" style="width:56px"></label>
+              <label>repeats <input id="b-repeats" type="number" min="1" style="width:56px"></label>
+              <label><input id="b-again" type="checkbox"> again (solve what is done once more, in a new round)</label>
+              <label>tag <input id="b-tag" placeholder="e.g. cute-large" size="16"></label></div>
+          </div>
+          <div data-b-view="review" hidden><div id="b-review"></div></div>
+          <div class="b-bar">
+            <div><strong id="b-product"></strong><div id="b-dry" class="muted"></div></div>
+            <div><button type="button" id="b-dryrun">Dry run</button> <button type="button" id="b-add" class="b-primary">Add ▸</button>
+              <span id="b-note" class="muted"></span></div>
+          </div>
+        </div>
       </div>
     </section>
     <section class="tab-view home queue" data-tab-view="queue" aria-label="Queue" hidden>
@@ -641,6 +708,7 @@ aside.side {
 <script src="js/pools.js"></script>
 <script src="js/mission_control.js"></script>
 <script src="js/queue.js"></script>
+<script src="js/build.js"></script>
 <script>
 "use strict";
 // Start: build the graph tab (drawn even while hidden), open the tab the URL names, turn the chat on.

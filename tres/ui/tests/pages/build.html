@@ -1,0 +1,89 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Build checks</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// The Build tab against a fixture pool: the default selection (all of hs_model_all × every
+// runnable combination), the product bar and the dry run, dropping an ingredient value, filters
+// and choosing problems, settings, the review, adding the work (logged as the user's), saved
+// selections, a new pool, and showing the form's options on the graph. Needs this checkout's
+// problems/HS_model. Run by tres.ui.tests.run (group build).
+
+async function until(pred, ms = 10000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { try { if (pred()) return true; } catch (e) { /* not yet */ } await T.sleep(100); }
+  return false;
+}
+
+T.main(async () => {
+  await T.load("#tab=build");
+  const { w, d } = T;
+  const $ = id => d.getElementById(id);
+  const B = w.tresBuild.B;
+  T.check("opens on Build with the default selection", await until(() => B.spec && B.library.problems.length === 121 && w.tres.pools.current()),
+    [B.spec, B.library.problems.length]);
+  T.check("the sub-tabs count problems and configurations", $("b-n-problems").textContent === "121" && $("b-n-configs").textContent === "180",
+    [$("b-n-problems").textContent, $("b-n-configs").textContent]);
+  T.check("…and the deferred ones are said", /^180 configurations \(60 deferred left out: UNO 2\.9\.3 refuses them\)$/.test($("b-ncfg").textContent), $("b-ncfg").textContent);
+  T.check("the product bar", $("b-product").textContent === "121 problems × 180 configurations × 1 repeat = 21,780 solves", $("b-product").textContent);
+  T.check("the dry run follows: all new in this pool, with an estimate", await until(() => /^21,780 new, 0 already done/.test($("b-dry").textContent)
+    && /Improv node hours/.test($("b-dry").textContent)), $("b-dry").textContent);
+
+  d.querySelector('[data-b-sub="configs"]').click();
+  T.check("six ingredient rows of values", d.querySelectorAll("#b-matrix .b-row").length === 6 && d.querySelectorAll("#b-matrix .b-chip.on").length === 17);
+  d.querySelector('#b-matrix .b-chip[data-ing="hessian_model"][data-value="zero"]').click();
+  T.check("dropping a value narrows the combinations", /^144 configurations/.test($("b-ncfg").textContent) && $("b-n-configs").textContent === "144", $("b-ncfg").textContent);
+  d.querySelector('#b-presets input[data-preset="ipopt"]').click();
+  T.check("a preset adds one", $("b-n-configs").textContent === "145", $("b-n-configs").textContent);
+
+  d.querySelector('[data-b-sub="problems"]').click();
+  $("b-search").value = "hs00";
+  $("b-search").dispatchEvent(new w.Event("input"));
+  const shownRows = () => d.querySelectorAll("#b-problems tr").length - 1;
+  T.check("a filter shows fewer problems", shownRows() === 9, shownRows());
+  $("b-none").click();
+  T.check("Drop shown", /^112 of 121 chosen; 9 shown$/.test($("b-shown").textContent) && $("b-n-problems").textContent === "112", $("b-shown").textContent);
+  $("b-search").value = "";
+  $("b-search").dispatchEvent(new w.Event("input"));
+
+  d.querySelector('[data-b-sub="settings"]').click();
+  $("b-tag").value = "page-build";
+  $("b-tag").dispatchEvent(new w.Event("change"));
+  $("b-tl").value = "7";
+  $("b-tl").dispatchEvent(new w.Event("change"));
+  T.check("settings in the form", B.spec.settings.tag === "page-build" && B.spec.settings.time_limit === 7, B.spec.settings);
+  d.querySelector('[data-b-sub="review"]').click();
+  T.check("the review", await until(() => /Solves: 16,240: 16,240 new/.test($("b-review").textContent)), $("b-review").textContent);
+
+  $("b-add").click();
+  T.check("Add: the request is added", await until(() => /^added to fixture: request .*, 16,240 solves, 16,240 new$/.test($("b-note").textContent)), $("b-note").textContent);
+  const reqs = await w.tres.queue.requests({});
+  const mine = reqs.requests.find(r => (r.tags || []).includes("page-build"));
+  T.check("…as the page's, with the settings", mine && mine.via === "page" && mine.time_limit === 7 && mine.problems === 112 && mine.configs === 145, mine);
+  T.check("…and the dry run now finds it pending", await until(() => /^0 new, 0 already done, 16,240 already pending/.test($("b-dry").textContent)), $("b-dry").textContent);
+  T.check("the form's changes and the add are in the event log, as the user's", w.tresPage.eventLog.items.some(e => e.type === "build" && e.actor === "user")
+    && w.tresPage.eventLog.items.some(e => e.type === "add" && e.actor === "user"));
+
+  $("b-selname").value = "mine";
+  $("b-save").click();
+  T.check("save a selection", await until(() => [...$("b-sels").options].some(o => o.value === "mine")));
+  $("b-tag").value = "other";
+  $("b-tag").dispatchEvent(new w.Event("change"));
+  $("b-sels").value = "mine";
+  $("b-load").click();
+  T.check("load it back", await until(() => B.spec.settings.tag === "page-build" && $("b-n-problems").textContent === "112"), B.spec.settings);
+
+  $("b-newpool").value = "fresh";
+  $("b-create").click();
+  T.check("create a pool: it is chosen", await until(() => /created the pool fresh/.test($("b-note").textContent)
+    && /^fresh \(not run yet/.test($("pool-select").selectedOptions[0].textContent)), [$("b-note").textContent, $("pool-select").selectedOptions[0] && $("pool-select").selectedOptions[0].textContent]);
+  T.check("…and the dry run is for it now", await until(() => /^16,240 new/.test($("b-dry").textContent)), $("b-dry").textContent);
+
+  d.querySelector('[data-b-sub="configs"]').click();
+  $("b-graph").click();
+  T.check("show on the graph: the ingredients and the preset, highlighted, as the user's", await until(() => !d.querySelector('[data-tab-view="graph"]').hidden
+    && w.tresPage.state.highlight && w.tresPage.state.highlight.ids.includes("hessian_model") && w.tresPage.state.highlight.ids.includes("preset"))
+    && w.tresPage.eventLog.items.some(e => e.type === "build-graph" && e.actor === "user"), w.tresPage.state.highlight);
+  T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
+});
+</script></body></html>

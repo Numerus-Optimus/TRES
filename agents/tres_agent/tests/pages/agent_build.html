@@ -1,0 +1,53 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>agent checks: Build (fake model)</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// The agent on the Build tab, with the scripted fake model against a fixture pool: Build's tools
+// wait for the skill; the agent fills the form (the user sees it on the Build tab), previews,
+// adds; everything is recorded as the agent's. Run by tres.ui.tests.run (group agent_build).
+
+async function until(pred, ms = 10000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { try { if (pred()) return true; } catch (e) { /* not yet */ } await T.sleep(100); }
+  return false;
+}
+
+T.main(async () => {
+  await T.load("");
+  const { w, d } = T;
+  const A = () => w.tresAgent;
+  const waitIdle = async (ms = 20000) => { const end = Date.now() + ms; await T.sleep(20); while (A().busy && Date.now() < end) await T.sleep(20); return !A().busy; };
+  T.check("the page found the pool", await until(() => w.tresMission.status && w.tres.pools.current()));
+  T.check("Build's tools wait for the skill", !A().toolDefs().some(t => t.function.name === "build_add"));
+  const commands = [...w.tres.commands.keys()];
+  const covered = new Set(w.tresAgentTools.map(t => t.command));
+  T.check("parity: every command has a tool (Build's included)", commands.filter(c => c.startsWith("build.")).length >= 12
+    && commands.every(c => covered.has(c)), commands.filter(c => !covered.has(c)));
+
+  const fake = w.fakeAdapter([
+    { content: "", tool_calls: [{ name: "use_skill", arguments: { name: "build" } }] },
+    { content: "", tool_calls: [{ name: "build_fill", arguments: { problems: { set: "problems/sets/hs_model_all.json", names: ["hs071", "hs001"] },
+      configs: { matrix: null, presets: ["ipopt"] }, settings: { tag: "agent-build", time_limit: 10 } } }] },
+    { content: "", tool_calls: [{ name: "build_preview", arguments: {} }] },
+    { content: "", tool_calls: [{ name: "build_add", arguments: {} }] },
+    { content: "Added 2 solves." },
+  ]);
+  A().useAdapter(fake, "fake-model");
+  w.chatUI.open();
+  d.getElementById("chat-input").value = "run hs071 and hs001 with ipopt, 10 s";
+  d.getElementById("chat-form").requestSubmit();
+  T.check("the turn ends", await waitIdle());
+  const res = i => JSON.parse(fake.calls[i].messages.filter(m => m.role === "tool").at(-1).content);
+  T.check("the form was filled, and the Build tab brought forward", !d.querySelector('[data-tab-view="build"]').hidden
+    && d.getElementById("b-n-problems").textContent === "2" && d.getElementById("b-n-configs").textContent === "1", res(2));
+  T.check("the preview: 2 new solves", res(3).solves === 2 && res(3).new === 2, res(3));
+  T.check("added", res(4).new_attempts === 2, res(4));
+  const reqs = await w.tres.queue.requests({});
+  const mine = reqs.requests.find(r => (r.tags || []).includes("agent-build"));
+  T.check("…as the agent's, with its settings", mine && mine.via === "agent" && mine.time_limit === 10, mine);
+  T.check("the agent's changes are logged as the agent's", w.tresPage.eventLog.items.some(e => e.type === "build" && e.actor === "agent")
+    && w.tresPage.eventLog.items.some(e => e.type === "add" && e.actor === "agent"));
+  T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
+});
+</script></body></html>

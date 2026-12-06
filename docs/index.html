@@ -112,6 +112,24 @@ header.app-bar {
 .q-bar { display: inline-block; width: 120px; height: 7px; border-radius: 4px; background: var(--border);
   overflow: hidden; vertical-align: middle; }
 .q-fill { display: block; height: 100%; background: var(--ink-1); }
+/* Build (js/build.js) */
+.b-subtabs { display: flex; gap: 4px; margin: 10px 0 8px; border-bottom: 1px solid var(--border); }
+.b-subtabs button { font: inherit; color: var(--ink-2); background: none; border: 0; border-bottom: 2px solid transparent;
+  padding: 4px 10px 6px; cursor: pointer; }
+.b-subtabs button[aria-selected="true"] { color: var(--ink-1); border-bottom-color: var(--ink-1); font-weight: 600; }
+.b-count { color: var(--ink-2); font-weight: 400; }
+.b-scroll { max-height: 46vh; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+.b-matrix .b-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 4px 0; }
+.b-ing { width: 220px; color: var(--ink-2); font-size: 12px; }
+.b-chip { font: inherit; font-size: 12px; border: 1px solid var(--border); border-radius: 12px; padding: 1px 9px;
+  background: var(--page); color: var(--ink-2); cursor: pointer; }
+.b-chip.on { background: var(--ink-1); color: var(--page); border-color: var(--ink-1); }
+.b-presets { display: flex; gap: 14px; }
+.build-form textarea { width: 100%; }
+.b-sep { flex: 1; }
+.b-bar { position: sticky; bottom: 0; display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-1); }
+.b-primary { font-weight: 600; }
 .mc table { border-collapse: collapse; width: 100%; font-size: 12px; }
 .mc th, .mc td { text-align: left; padding: 3px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .mc th { color: var(--ink-2); font-weight: 600; }
@@ -475,8 +493,57 @@ aside.side {
     <section class="tab-view home build" data-tab-view="build" aria-label="Build" hidden>
       <div class="home-inner wide">
         <h2>Build</h2>
-        <p class="muted" id="build-soon">Choosing problems, UNO configurations and run settings, and adding them to a pool, comes
-          here. Until then, add work from the Queue tab.</p>
+        <div id="b-form" class="mc build-form">
+          <div class="mc-head">
+            <span class="muted">Into the pool chosen in the TRES bar, or a new one:</span>
+            <input id="b-newpool" placeholder="new pool name" size="16"><button type="button" id="b-create">Create</button>
+            <span class="b-sep"></span>
+            <select id="b-sels"></select><button type="button" id="b-load">Load</button><button type="button" id="b-delete">Delete</button>
+            <input id="b-selname" placeholder="save as" size="14"><button type="button" id="b-save">Save</button>
+          </div>
+          <nav class="b-subtabs" role="tablist" aria-label="Build steps">
+            <button type="button" data-b-sub="problems" aria-selected="true">Problems <span id="b-n-problems" class="b-count"></span></button>
+            <button type="button" data-b-sub="configs" aria-selected="false">Configurations <span id="b-n-configs" class="b-count"></span></button>
+            <button type="button" data-b-sub="settings" aria-selected="false">Settings</button>
+            <button type="button" data-b-sub="review" aria-selected="false">Review</button>
+          </nav>
+          <div data-b-view="problems">
+            <div class="mc-form">
+              <label>Set <select id="b-set"></select></label>
+              <input id="b-search" placeholder="name" size="10">
+              <label>variables <input id="b-nmin" type="number" min="0" placeholder="min" style="width:64px">–<input id="b-nmax" type="number" min="0" placeholder="max" style="width:64px"></label>
+              <label>constraints <input id="b-mmin" type="number" min="0" placeholder="min" style="width:64px">–<input id="b-mmax" type="number" min="0" placeholder="max" style="width:64px"></label>
+              <label>constrained <select id="b-constrained"><option value="">any</option><option value="yes">yes</option><option value="no">no</option></select></label>
+              <input id="b-class" placeholder="class (e.g. QQR2)" size="12">
+              <label><input id="b-subset" type="checkbox"> UNO's subset</label>
+              <button type="button" id="b-all">Choose shown</button><button type="button" id="b-none">Drop shown</button>
+              <span id="b-shown" class="muted"></span></div>
+            <div class="b-scroll"><table id="b-problems"></table></div>
+          </div>
+          <div data-b-view="configs" hidden>
+            <label><input id="b-usematrix" type="checkbox" checked> combinations of the six ingredients (click a value to drop or add it)</label>
+            <div id="b-matrix" class="b-matrix"></div>
+            <h3>Presets</h3><div id="b-presets" class="b-presets"></div>
+            <h3>Fixed options <span class="muted">(every configuration; one key=value per line)</span></h3>
+            <textarea id="b-fixed" rows="3" placeholder="linear_solver=MA57"></textarea>
+            <div class="mc-head"><label><input id="b-include-deferred" type="checkbox"> include deferred combinations</label>
+              <strong id="b-ncfg"></strong><button type="button" id="b-graph">Show on the graph</button></div>
+          </div>
+          <div data-b-view="settings" hidden>
+            <div class="mc-form">
+              <label>time limit (s) <input id="b-tl" type="number" min="1" style="width:70px"></label>
+              <label>threads per solve <input id="b-threads" type="number" min="1" style="width:56px"></label>
+              <label>repeats <input id="b-repeats" type="number" min="1" style="width:56px"></label>
+              <label><input id="b-again" type="checkbox"> again (solve what is done once more, in a new round)</label>
+              <label>tag <input id="b-tag" placeholder="e.g. cute-large" size="16"></label></div>
+          </div>
+          <div data-b-view="review" hidden><div id="b-review"></div></div>
+          <div class="b-bar">
+            <div><strong id="b-product"></strong><div id="b-dry" class="muted"></div></div>
+            <div><button type="button" id="b-dryrun">Dry run</button> <button type="button" id="b-add" class="b-primary">Add ▸</button>
+              <span id="b-note" class="muted"></span></div>
+          </div>
+        </div>
       </div>
     </section>
     <section class="tab-view home queue" data-tab-view="queue" aria-label="Queue" hidden>
@@ -2536,6 +2603,15 @@ const tres = (() => {
       async ({ pool, attempt } = {}) => api(poolPath(parseRef(pool), `log?attempt=${encodeURIComponent(attempt)}`))),
     report: command("pools", "report", "A saved report's ranking (Markdown).",
       async ({ pool, name, stamp } = {}) => api(poolPath(parseRef(pool), `report?name=${encodeURIComponent(name)}&stamp=${encodeURIComponent(stamp)}`))),
+    create: command("pools", "create", "Create a pool on this machine (in a project folder it is shared with the project's group), then choose it.",
+      async ({ name } = {}, { via = "page" } = {}) => {
+        const d = await api("/api/pools", { method: "POST", body: { name, via } });
+        log("create", { value: d.name, pool: `local:${d.key}`, shared: d.shared }, via);
+        await pools.list();
+        await pools.choose({ pool: `local:${d.key}` }, { via: via === "agent" ? "agent" : "auto" });
+        emit("changed", { machine: "local", key: d.key });
+        return d;
+      }),
   };
 
   // ---- the queue: requests, the order, what runs next ----
@@ -2575,6 +2651,82 @@ const tres = (() => {
       }),
   };
 
+  // ---- Build: problems x configurations x settings -> a pool ----
+  /** A Build spec ({problems, configs, settings}) as the body of POST add. */
+  function addBody(spec) {
+    const p = (spec && spec.problems) || {}, st = (spec && spec.settings) || {};
+    const problems = Array.isArray(p.paths) ? { paths: p.paths } : Array.isArray(p.names) ? { set: p.set, names: p.names }
+      : p.filters ? { set: p.set, filters: p.filters } : { set: p.set };
+    return { problems, configs: (spec && spec.configs) || "all", time_limit: st.time_limit ?? 20, threads: st.threads ?? 1,
+      repeats: st.repeats ?? 1, again: !!st.again, tag: st.tag || "" };
+  }
+  const form = () => (window.tresBuild ? tresBuild.spec() : null);
+  const build = {
+    addBody,
+    sets: command("build", "sets", "The problem sets (problems/sets/*.json): name, description, how many problems, how many are on this machine.",
+      async () => api("/api/library/sets")),
+    problems: command("build", "problems", "A problem set's problems: name, variables, constraints, CUTE class, best known objective, in UNO's benchmark subset, file here.",
+      async ({ set } = {}) => api(`/api/library/problems?set=${encodeURIComponent(set || "")}`)),
+    space: command("build", "space", "The configuration space: the six ingredients and their values, the presets, the deferred combinations, counts; and the default selection.",
+      async () => api("/api/library/space")),
+    form: command("build", "form", "What the Build form says now (problems, configurations, settings).",
+      async () => { if (window.tresBuild) await tresBuild.ensure(); return form(); }),
+    fill: command("build", "fill", "Set the Build form, whole or in part: problems {set, names | paths | null = all}, configs {matrix, presets, fixed, list, include_deferred}, settings {time_limit, threads, repeats, again, tag}.",
+      async (part = {}, { via = "page" } = {}) => tresBuild.fill(part, via)),
+    preview: command("build", "preview", "Dry run: what adding this work (the form, or a spec) to a pool would do: new solves, already done or pending, left out, files missing, an estimate.",
+      async ({ pool, spec } = {}) => {
+        const r = parseRef(pool), sp = spec || (await build.form());
+        return api(poolPath(r, "add"), { method: "POST", body: Object.assign(addBody(sp), { dry_run: true }) });
+      }),
+    add: command("build", "add", "Add the work (the form, or a spec) to a pool, with a tag; runners start it by themselves.",
+      async ({ pool, spec, key } = {}, { via = "page" } = {}) => {
+        const r = parseRef(pool), sp = spec || (await build.form());
+        const d = await api(poolPath(r, "add"), { method: "POST", body: Object.assign(addBody(sp), { via,
+          client_key: key || `${via}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}` }) });
+        log("add", { value: (sp.settings || {}).tag, solves: d.solves, new_attempts: d.new_attempts, pool: refText(r) }, via);
+        emit("changed", r);
+        return d;
+      }),
+    selections: command("build", "selections", "The saved Build selections (names).", async () => api("/api/selections")),
+    save: command("build", "save", "Save the form (or a spec) as a named selection (the user's, on the machine serving the page).",
+      async ({ name, spec } = {}, { via = "page" } = {}) => {
+        const d = await api("/api/selections", { method: "POST", body: { name, spec: spec || (await build.form()) } });
+        log("selection", { value: "saved", name }, via);
+        return d;
+      }),
+    load: command("build", "load", "Load a saved selection into the Build form.",
+      async ({ name } = {}, { via = "page" } = {}) => {
+        const d = await api(`/api/selections?name=${encodeURIComponent(name || "")}`);
+        log("selection", { value: "loaded", name }, via);
+        return tresBuild.fill(d.spec, via === "agent" ? "agent" : "auto");
+      }),
+    remove: command("build", "remove", "Delete a saved selection.",
+      async ({ name } = {}, { via = "page" } = {}) => {
+        const d = await api("/api/selections/delete", { method: "POST", body: { name } });
+        log("selection", { value: "deleted", name }, via);
+        return d;
+      }),
+    showOnGraph: command("build", "show_on_graph", "Show the options the form's configurations set (the ingredients, presets, fixed options) on the option graph.",
+      async ({ spec } = {}, { via = "page" } = {}) => {
+        const sp = spec || (await build.form());
+        const c = (sp && sp.configs) || {};
+        const fixed = typeof c.fixed === "string" ? c.fixed.split("\n").map(l => l.split("=")[0].trim()).filter(Boolean) : Object.keys(c.fixed || {});
+        const ids = [...(c.matrix !== null ? Object.keys((tresBuild.B.library.space || {}).ingredients || {}) : []),
+          ...((c.presets || []).length ? ["preset"] : []), ...fixed].filter(id => byId.has(id));
+        if (!ids.length) throw new Error("no option of the form is on the graph");
+        if (via === "agent") return tresGraph.highlight(ids, { mode: "only" });
+        tresShell.show("graph", { via: "build" });                 // a person's click: their own highlight
+        const gs = window.tresPage.state;                          // the graph's state (not window.tres's)
+        gs.focus = null;
+        gs.highlight = { ids, mode: "only", labels: null };
+        revealNodes(ids);
+        logEvent("build-graph", { ids }, { actor: "user" });
+        writeHash();
+        update({ layout: "settle" });
+        return { ok: true, ids };
+      }),
+  };
+
   // ---- the page itself ----
   const page = {
     show: command("page", "show", "Bring a tab forward: home (Mission Control), build, queue, results or graph.",
@@ -2586,13 +2738,16 @@ const tres = (() => {
       }),
   };
 
-  return { api, state, commands, on, emit, parseRef, refText, sameRef, poolPath, poolInfo, pools, queue, page };
+  return { api, state, commands, on, emit, parseRef, refText, sameRef, poolPath, poolInfo, pools, queue, build, page };
 })();
 window.tres = tres;
 
 registerEventDescriber("pool", e => `chose the pool ${e.label || e.value} (${e.value})`);
 registerEventDescriber("order", e => `changed the order of ${e.pool}: ${e.change || e.value} (now version ${e.version})`);
 registerEventDescriber("add", e => `added work to ${e.pool}: tag ${e.value}, ${e.solves} solves (${e.new_attempts} new)`);
+registerEventDescriber("create", e => `created the pool ${e.value} (${e.pool})${e.shared ? ", shared with its group" : ""}`);
+registerEventDescriber("selection", e => `${e.value} the Build selection ${e.name}`);
+registerEventDescriber("build-graph", e => `showed the Build form's options on the graph: ${(e.ids || []).join(", ")}`);
 </script>
 <!-- the agent: the shared core (agents/core), then this page's agent (agents/graph_agent) -->
 <script>
@@ -3570,7 +3725,7 @@ window.graphAgentParts = graphAgent;       // the page's agent (agents/tres_agen
 // command has a tool.
 
 const TRES_AGENT_PROMPT = "You are the assistant in the TRES front end. TRES (Thorough Ranking of Every Strategy) benchmarks\nconfigurations of UNO, a nonlinear optimization solver, by running every configuration on many\nproblems and ranking them. The work runs in **solve pools**: folders of independent solves\n(problem × configuration × settings) that runners on this workstation or on LCRC's Improv cluster\ntake in order. People add work to a pool, reorder it while it runs, and read the results.\n\nThe page has tabs: **Mission Control** (home: the chosen pool now: progress, outcomes, runners,\nrequests, running solves, events), **Build** (making new work), **Queue** (the pool's order, what\nruns next, its requests and the history of its order), **Results** and **UNO options** (the\noption graph). The pool every tab shows is chosen in the TRES bar. The chat sits under every tab;\nthe context block says which tab the user is on and which pool is chosen.\n\n# What you can do\n\nYou can do on the page what the user can do, through the same commands, and everything you do is\nrecorded as yours (\"via agent\"). The user sees each of your actions as a line in the chat.\n\n- **Pools**: `list_pools`, `pool_overview`, `choose_pool`, `show_tab`, and the output of a running\n  solve (`live_output`), a finished one (`solve_log`) or a saved report (`read_report`).\n- **The queue** (load the skill `queue` first): change the order (`queue_order`), read what runs\n  next, the requests and the history, and add work (`queue_add`).\n- **The option graph**: everything in the part below.\n\nRules:\n- **Facts come from the tools.** Never guess a pool's state, its numbers or what runs next: read\n  them (`pool_overview`, `queue_next`). Say which pool you mean, by name.\n- **Name the pool you act on.** Tools act on the pool chosen when the turn started unless you give\n  `pool`; if the user names another pool, pass it.\n- **Changes are real.** Pausing or stopping a pool affects every runner on it, adding work makes\n  runners start it. Do what the user asked; when a change was not asked for, propose it and wait.\n  After a change, say what you did and what it means (e.g. \"parked the CUTE problems: runners skip\n  them until you unpark them\").\n\n{{SKILLS}}\n\n# The option graph\n\n{{GRAPH}}\n";
-const TRES_AGENT_SKILLS = [{"name": "queue", "description": "Changing a pool's order (first, park, unpark, pause, unpause, stop, clear), reading what runs next, its requests and the history of its order, and adding work to a pool. Load it before any of these.", "load": "on_demand", "body": "# The queue\n\nA pool's **order** decides what runners start next. It is a list of versions; each change makes a\nnew version, and two people (or you and a person) never overwrite each other's change.\n\n- **first** `selector`, `name`: the selected solves run before everything else, as a tier named\n  `name`. Several `first` calls make several tiers, the newest on top; the same selection twice\n  moves it to the top.\n- **park** `selector`: the selected solves wait (they are skipped) until unparked.\n- **unpark** `selector` (or none: every parked selection).\n- **pause**: runners finish what they run and start nothing new; **unpause** resumes.\n- **stop**: runners stop as soon as they can (running solves are interrupted and recorded as such).\n  Prefer pause unless the user asks to stop.\n- **clear**: back to the base order (problem by problem), nothing parked or first.\n\nA **selector** picks solves: `{\"tags\": [\"hs\"]}`, `{\"problems\": {\"names\": [\"hs071\"]}}`,\n`{\"problems\": {\"set\": \"problems/sets/cute_uno_subset.json\"}}`, `{\"problems\": {\"min_vars\": 1000}}`,\n`{\"configs\": {\"preset\": \"ipopt\"}}`, `{\"configs\": {\"where\": {\"hessian_model\": \"exact\"}}}`, or several\nkeys together (all must match). The server checks it and says what is wrong.\n\n**Adding work** (`queue_add`): a problem set (`list_problem_sets`) × configurations (`\"all\"` = the\n180 combinations UNO 2.9.3 runs, or a list such as `[{\"preset\": \"ipopt\"}, {\"preset\":\n\"filtersqp\"}]`) with a tag. A solve already requested is not added twice (it gets the new tag);\n`again` solves it once more in a new round. Runners on the pool start the new work by themselves.\n\nBefore a change, read the state you change (`pool_overview` or `queue_next`); after it, read it\nagain if the user asked about the effect, and say what changed."}];    // skills/<name>/SKILL.md
+const TRES_AGENT_SKILLS = [{"name": "build", "description": "Making new work for a pool on the Build tab: choosing problems (sets, names, sizes), UNO configurations (the ingredient matrix, presets, fixed options), run settings, saved selections, a dry run with an estimate, adding the work, creating a pool. Load it before any of these.", "load": "on_demand", "body": "# Building work\n\nNew work is **problems × configurations × settings**, added to a pool as one request.\n\n- **Problems**: a set (`problem_sets`: hs_model_all = 121 Hock–Schittkowski problems, cute_uno_subset\n  = UNO's 425-problem benchmark, cute_all = 727 CUTE problems), narrowed by `names` or `filters`\n  (size: `n_min`/`n_max` variables, `m_min`/`m_max` constraints; `constrained`; CUTE `class`;\n  `uno_subset`). `problem_list` shows what a set holds.\n- **Configurations**: the `matrix` of the six ingredients (`config_space`): `\"all\"` is every\n  combination (240; UNO 2.9.3 refuses the 60 with interior_point + TR, so 180 run and the deferred\n  ones are left out unless `include_deferred`), or `{ingredient: [values]}` to narrow some\n  (ingredients left out keep every value); `presets` add UNO's presets; `fixed` sets options in\n  every configuration (e.g. `{\"linear_solver\": \"MA57\"}`); `list` adds configurations as option\n  objects. Set `matrix` to null to use only presets or a list.\n- **Settings**: `time_limit` seconds per solve, `threads` per solve, `repeats`, `again` (solve what\n  is done once more, in a new round), and a `tag` (needed to add).\n\nHow to work:\n1. Fill the form with `build_fill` (the user sees it on the Build tab and can change it), or pass a\n   `spec` to `build_preview` / `build_add` directly.\n2. **Always `build_preview` before adding** and tell the user: how many solves, how many are new or\n   already done, what was left out, any problem files missing on that machine, and the estimate\n   (CPU hours; node hours on Improv).\n3. `build_add` when the user asked for it (or agreed after the preview). Name the pool.\n4. A request that would take many node hours: say so and ask before adding, even if asked to add.\n\nSelections the user wants to reuse: `save_selection` / `load_selection` (theirs, not tracked).\n`create_pool` makes a new pool on this machine and chooses it."}, {"name": "queue", "description": "Changing a pool's order (first, park, unpark, pause, unpause, stop, clear), reading what runs next, its requests and the history of its order, and adding work to a pool. Load it before any of these.", "load": "on_demand", "body": "# The queue\n\nA pool's **order** decides what runners start next. It is a list of versions; each change makes a\nnew version, and two people (or you and a person) never overwrite each other's change.\n\n- **first** `selector`, `name`: the selected solves run before everything else, as a tier named\n  `name`. Several `first` calls make several tiers, the newest on top; the same selection twice\n  moves it to the top.\n- **park** `selector`: the selected solves wait (they are skipped) until unparked.\n- **unpark** `selector` (or none: every parked selection).\n- **pause**: runners finish what they run and start nothing new; **unpause** resumes.\n- **stop**: runners stop as soon as they can (running solves are interrupted and recorded as such).\n  Prefer pause unless the user asks to stop.\n- **clear**: back to the base order (problem by problem), nothing parked or first.\n\nA **selector** picks solves: `{\"tags\": [\"hs\"]}`, `{\"problems\": {\"names\": [\"hs071\"]}}`,\n`{\"problems\": {\"set\": \"problems/sets/cute_uno_subset.json\"}}`, `{\"problems\": {\"min_vars\": 1000}}`,\n`{\"configs\": {\"preset\": \"ipopt\"}}`, `{\"configs\": {\"where\": {\"hessian_model\": \"exact\"}}}`, or several\nkeys together (all must match). The server checks it and says what is wrong.\n\n**Adding work** (`queue_add`): a problem set (`list_problem_sets`) × configurations (`\"all\"` = the\n180 combinations UNO 2.9.3 runs, or a list such as `[{\"preset\": \"ipopt\"}, {\"preset\":\n\"filtersqp\"}]`) with a tag. A solve already requested is not added twice (it gets the new tag);\n`again` solves it once more in a new round. Runners on the pool start the new work by themselves.\n\nBefore a change, read the state you change (`pool_overview` or `queue_next`); after it, read it\nagain if the user asked about the effect, and say what changed."}];    // skills/<name>/SKILL.md
 
 const tresAgentDef = (() => {
   const G = window.graphAgentParts;
@@ -3591,6 +3746,24 @@ const tresAgentDef = (() => {
     settings: obj({ uno: str("UNO label."), time_limit: { type: "number", description: "Seconds." }, threads: int("Threads."), repeat: int("Repeat index.") }),
   });
   SELECTOR.description = "Which solves (for first, park, unpark): every key given must match.";
+  const PROBLEMS = obj({ set: str("A problem set, e.g. problems/sets/hs_model_all.json (problem_sets lists them)."),
+    names: strs("Only these problems of the set."), paths: strs("Exact problem files (repo-relative .nl paths)."),
+    filters: obj({ search: str("Name contains."), n_min: int("Variables at least."), n_max: int("Variables at most."),
+      m_min: int("Constraints at least."), m_max: int("Constraints at most."), constrained: { type: "boolean", description: "Only (un)constrained problems." },
+      class: str("CUTE classification contains, e.g. QQR2."), uno_subset: { type: "boolean", description: "Only UNO's benchmark subset." } }) });
+  PROBLEMS.description = "Which problems: a set, narrowed by names or filters; or exact paths.";
+  const CONFIGS = obj({ matrix: { description: "\"all\" (every combination of the six ingredients), or {ingredient: [values] | \"all\"} (config_space lists them); null: no combinations." },
+    presets: strs("Preset configurations to add (ipopt, filtersqp, funnelsqp, filterslp)."),
+    fixed: { description: "Options set in every configuration: {option: value}, or \"key=value\" lines." },
+    list: { type: "array", items: { type: "object" }, description: "Extra configurations, each an object of options." },
+    include_deferred: { type: "boolean", description: "Keep the combinations UNO refuses for now (interior_point + TR)." } });
+  CONFIGS.description = "Which configurations.";
+  const SETTINGS = obj({ time_limit: { type: "number", description: "Seconds per solve (default 20).", minimum: 1 },
+    threads: int("Threads per solve (default 1).", { minimum: 1 }), repeats: int("Repeats (default 1).", { minimum: 1 }),
+    again: { type: "boolean", description: "Solve what is done once more, in a new round." }, tag: str("A tag for the work (letters, digits, . _ -).") });
+  SETTINGS.description = "Run settings.";
+  const SPEC = obj({ problems: PROBLEMS, configs: CONFIGS, settings: SETTINGS });
+  SPEC.description = "The work: problems × configurations × settings. Leave it out to use what the Build form says.";
 
   const poolOf = a => tres.parseRef(a.pool || turn.pool || tres.pools.current());
   const AGENT = { via: "agent" };
@@ -3680,6 +3853,48 @@ const tresAgentDef = (() => {
         again: { type: "boolean", description: "Solve again, in a new round, what is already done." } }, ["problem_set", "configs", "tag"]),
       async a => tres.queue.add({ pool: poolOf(a), problem_set: a.problem_set, configs: a.configs, tag: a.tag,
         time_limit: a.time_limit || 20, threads: a.threads || 1, repeats: a.repeats || 1, again: !!a.again }, AGENT), "queue"),
+
+    // ---- Build (skill: build) ----
+    tool("problem_sets", "build.sets", "read", "The problem sets: name, path, description, how many problems, how many are on this machine.",
+      obj({}), async () => tres.build.sets({}), "build"),
+    tool("problem_list", "build.problems", "read",
+      "A problem set's problems (name, variables, constraints, CUTE class, best known objective, in UNO's subset, file here), optionally narrowed; at most `limit` listed, with the count.",
+      obj({ set: str("The set's path (problem_sets)."), search: str("Name contains."), n_min: int("Variables at least."), n_max: int("Variables at most."),
+        constrained: { type: "boolean", description: "Only (un)constrained problems." }, limit: int("At most this many listed (default 60, at most 400).", { minimum: 1, maximum: 400 }) }, ["set"]),
+      async a => {
+        const d = await tres.build.problems({ set: a.set });
+        const rows = (d.problems || []).filter(p => (!a.search || p.name.includes(a.search)) && (a.n_min === undefined || p.n >= a.n_min)
+          && (a.n_max === undefined || p.n <= a.n_max) && (a.constrained === undefined || p.constrained === a.constrained));
+        return { set: a.set, count: rows.length, problems: rows.slice(0, a.limit || 60).map(p => ({ name: p.name, n: p.n, m: p.m, class: p.class,
+          uno_subset: p.uno_subset, here: p.here })) };
+      }, "build"),
+    tool("config_space", "build.space", "read", "The six ingredients and their values, the presets, the deferred combinations and the counts (240 combinations, 180 run on UNO 2.9.3).",
+      obj({}), async () => { const d = await tres.build.space({}); return { uno_version: d.uno_version, ingredients: d.ingredients,
+        presets: Object.keys(d.presets || {}), deferred: d.deferred, combinations: d.combinations, runnable: d.runnable, defaults: d.defaults }; }, "build"),
+    tool("build_form", "build.form", "read", "What the Build form says now (problems, configurations, settings).", obj({}), async () => tres.build.form({}), "build"),
+    tool("build_fill", "build.fill", "pool",
+      "Fill in the Build form (whole or in part) and bring the Build tab forward, so the user sees and can change it. Problems {set, names | paths | null for every problem of the set}, configs, settings.",
+      obj({ problems: obj({ set: str("A problem set's path."), names: strs("Only these problems."), paths: strs("Exact problem files.") }),
+        configs: CONFIGS, settings: SETTINGS }),
+      async a => { tres.page.show({ tab: "build" }, AGENT); return tres.build.fill(a, AGENT); }, "build"),
+    tool("build_preview", "build.preview", "read",
+      "Dry run in a pool: problems (and files missing here), configurations (deferred left out), solves new, already done, already pending, and an estimate (CPU hours, Improv node hours).",
+      obj({ pool: POOL, spec: SPEC }), async a => tres.build.preview({ pool: poolOf(a), spec: a.spec }), "build"),
+    tool("build_add", "build.add", "pool",
+      "Add the work (the Build form, or a spec) to a pool, with a tag; runners start it by themselves. Do a build_preview first and say what it adds.",
+      obj({ pool: POOL, spec: SPEC }), async a => tres.build.add({ pool: poolOf(a), spec: a.spec }, AGENT), "build"),
+    tool("list_selections", "build.selections", "read", "The saved Build selections.", obj({}), async () => tres.build.selections({}), "build"),
+    tool("save_selection", "build.save", "pool", "Save the Build form (or a spec) as a named selection.",
+      obj({ name: str("The name (letters, digits, . _ -)."), spec: SPEC }, ["name"]), async a => tres.build.save({ name: a.name, spec: a.spec }, AGENT), "build"),
+    tool("load_selection", "build.load", "pool", "Load a saved selection into the Build form.",
+      obj({ name: str("Its name.") }, ["name"]), async a => { tres.page.show({ tab: "build" }, AGENT); return tres.build.load({ name: a.name }, AGENT); }, "build"),
+    tool("delete_selection", "build.remove", "pool", "Delete a saved selection.",
+      obj({ name: str("Its name.") }, ["name"]), async a => tres.build.remove({ name: a.name }, AGENT), "build"),
+    tool("show_build_on_graph", "build.show_on_graph", "pool", "Highlight on the option graph the options the Build form's configurations set.",
+      obj({ spec: SPEC }), async a => tres.build.showOnGraph({ spec: a.spec }, AGENT), "build"),
+    tool("create_pool", "pools.create", "pool",
+      "Create a new pool on this machine (in a project folder, shared with the project's group) and choose it.",
+      obj({ name: str("The pool's name (letters, digits, . _ -).") }, ["name"]), async a => tres.pools.create({ name: a.name }, AGENT), "build"),
   ];
 
   function systemPrompt(ctx) {
@@ -3725,6 +3940,19 @@ const tresAgentDef = (() => {
       case "queue_requests": return `read the requests${where}`;
       case "list_problem_sets": return "listed the problem sets";
       case "queue_add": return `added ${a.problem_set} × ${Array.isArray(a.configs) ? `${a.configs.length} configs` : a.configs}, tag ${a.tag}${where}`;
+      case "problem_sets": return "listed the problem sets";
+      case "problem_list": return `listed the problems of ${a.set}`;
+      case "config_space": return "read the configuration space";
+      case "build_form": return "read the Build form";
+      case "build_fill": return `filled in the Build form (${Object.keys(a).join(", ") || "nothing"})`;
+      case "build_preview": return `previewed the work${where}`;
+      case "build_add": return `added the work${where}${a.spec && a.spec.settings && a.spec.settings.tag ? `, tag ${a.spec.settings.tag}` : ""}`;
+      case "list_selections": return "listed the saved selections";
+      case "save_selection": return `saved the selection ${a.name}`;
+      case "load_selection": return `loaded the selection ${a.name}`;
+      case "delete_selection": return `deleted the selection ${a.name}`;
+      case "show_build_on_graph": return "showed the Build options on the graph";
+      case "create_pool": return `created the pool ${a.name}`;
       default: return G.describeCall(name, a);
     }
   }
@@ -4766,6 +4994,400 @@ const tresQueue = (() => {
 })();
 window.tresQueue = tresQueue;
 window.addEventListener("load", () => tresQueue.start());
+</script>
+<script>
+// ---- tres/ui/js/build.js ----
+"use strict";
+// The Build tab (plans/frontend.md, "Build"): problems × configurations × settings → a pool.
+// Sub-tabs Problems, Configurations, Settings and Review, with the product always in view (the
+// bar at the bottom: problems × configurations × repeats, and the helper's dry run: new solves,
+// already done, left out, problem files missing, an estimate). Everything goes through
+// window.tres.build (js/tres_api.js), as the agent's tools do; the agent fills the form with
+// tres.build.fill(spec). The form starts from tres/ui/build_defaults.json; saved selections are
+// the user's (~/.tres/selections on the machine serving the page, never tracked). Values from the
+// server are written with textContent. window.tresBuild exposes the state to the checks.
+
+const tresBuild = (() => {
+  const $ = id => document.getElementById(id);
+  const B = {
+    started: false, sub: "problems", library: { sets: [], problems: [], space: null, defaults: null },
+    spec: null, preview: null, previewTimer: null, setLoaded: null,
+  };
+
+  const el = (tag, text, cls) => {
+    const e = document.createElement(tag);
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    if (cls) e.className = cls;
+    return e;
+  };
+  const fmt = n => (n === null || n === undefined ? "" : Number(n).toLocaleString("en-US"));
+  function note(msg, bad) { const n = $("b-note"); n.textContent = msg || ""; n.classList.toggle("bad", !!bad); }
+
+  // ---- the spec (what the form says) ----
+  function emptySpec() {
+    const d = B.library.defaults || {};
+    return {
+      problems: { set: (d.problems || {}).set || null, paths: null },      // paths: null = every problem of the set
+      configs: { matrix: "all", presets: [], fixed: "", include_deferred: false, list: [] },
+      settings: Object.assign({ time_limit: 20, threads: 1, repeats: 1, again: false, tag: "" }, d.settings || {}),
+    };
+  }
+
+  /** The spec the form shows, as plain JSON (what tres.build.preview / add send). */
+  function spec() {
+    const s = B.spec || emptySpec();
+    return JSON.parse(JSON.stringify(s));
+  }
+
+  // ---- problems ----
+  function filters() {
+    const num = id => ($(id).value === "" ? null : Number($(id).value));
+    return { search: $("b-search").value.trim().toLowerCase(), nmin: num("b-nmin"), nmax: num("b-nmax"),
+      mmin: num("b-mmin"), mmax: num("b-mmax"), constrained: $("b-constrained").value, cls: $("b-class").value.trim().toUpperCase(),
+      subset: $("b-subset").checked };
+  }
+
+  function passes(p, f) {
+    if (f.search && !p.name.toLowerCase().includes(f.search)) return false;
+    if (f.nmin !== null && !(p.n >= f.nmin)) return false;
+    if (f.nmax !== null && !(p.n <= f.nmax)) return false;
+    if (f.mmin !== null && !(p.m >= f.mmin)) return false;
+    if (f.mmax !== null && !(p.m <= f.mmax)) return false;
+    if (f.constrained === "yes" && p.constrained !== true) return false;
+    if (f.constrained === "no" && p.constrained !== false) return false;
+    if (f.cls && !(p.class || "").includes(f.cls)) return false;
+    if (f.subset && !p.uno_subset) return false;
+    return true;
+  }
+
+  const chosenPaths = () => {
+    const all = B.library.problems.map(p => p.path);
+    return B.spec.problems.paths === null ? all : B.spec.problems.paths.filter(p => all.includes(p));
+  };
+
+  function renderProblems() {
+    const f = filters(), chosen = new Set(chosenPaths());
+    const t = $("b-problems");
+    t.replaceChildren();
+    const head = el("tr");
+    ["", "Problem", "Variables", "Constraints", "Class", "Best known", "UNO subset", "Here"].forEach(h => head.append(el("th", h)));
+    t.append(head);
+    let shown = 0;
+    for (const p of B.library.problems) {
+      if (!passes(p, f)) continue;
+      shown++;
+      const tr = el("tr");
+      const cb = el("input");
+      cb.type = "checkbox";
+      cb.checked = chosen.has(p.path);
+      cb.dataset.path = p.path;
+      cb.addEventListener("change", () => togglePaths([p.path], cb.checked, "page"));
+      const td = el("td");
+      td.append(cb);
+      tr.append(td, el("td", p.name), el("td", p.n ?? ""), el("td", p.m ?? ""), el("td", p.class || ""), el("td", p.fbest || ""),
+        el("td", p.uno_subset ? "yes" : ""), el("td", p.here ? "" : "missing", p.here ? "" : "bad"));
+      t.append(tr);
+    }
+    $("b-shown").textContent = `${fmt(chosen.size)} of ${fmt(B.library.problems.length)} chosen; ${fmt(shown)} shown`;
+  }
+
+  function togglePaths(paths, on, via) {
+    const cur = new Set(chosenPaths());
+    for (const p of paths) { if (on) cur.add(p); else cur.delete(p); }
+    B.spec.problems.paths = cur.size === B.library.problems.length ? null : [...cur];
+    changed(via);
+  }
+
+  async function loadSet(set) {
+    if (!set) return;
+    const d = await tres.build.problems({ set });
+    B.library.problems = d.problems || [];
+    B.setLoaded = set;
+    $("b-set").value = set;
+  }
+
+  // ---- configurations ----
+  function matrixValues(ing) {
+    const m = B.spec.configs.matrix;
+    if (m === null) return [];
+    if (m === "all" || !m || m[ing] === undefined || m[ing] === "all") return B.library.space.ingredients[ing].slice();
+    return m[ing].slice();
+  }
+
+  function deferredCount(combos) {
+    // the deferred rules are option-only ("all" of "option in"): count the combinations they catch
+    const rules = (B.library.space.deferred || []).map(r => (r.when && r.when.all) || []);
+    return combos.filter(c => rules.some(all => all.length && all.every(x => x.option && (x.in || []).includes(c[x.option])))).length;
+  }
+
+  function configCount() {
+    const sp = B.library.space;
+    if (!sp) return { configs: 0, deferred: 0 };
+    let combos = [];
+    if (B.spec.configs.matrix !== null) {
+      combos = [{}];
+      for (const ing of Object.keys(sp.ingredients)) {
+        const vals = matrixValues(ing), next = [];
+        for (const c of combos) for (const v of vals) next.push(Object.assign({}, c, { [ing]: v }));
+        combos = next;
+      }
+    }
+    const deferred = B.spec.configs.include_deferred ? 0 : deferredCount(combos);
+    const n = combos.length - deferred + (B.spec.configs.presets || []).length + (B.spec.configs.list || []).length;
+    return { configs: n, deferred };
+  }
+
+  function renderConfigs() {
+    const sp = B.library.space;
+    if (!sp) return;
+    const box = $("b-matrix");
+    box.replaceChildren();
+    const useMatrix = B.spec.configs.matrix !== null;
+    $("b-usematrix").checked = useMatrix;
+    for (const [ing, values] of Object.entries(sp.ingredients)) {
+      const row = el("div", null, "b-row");
+      row.append(el("span", ing, "b-ing"));
+      const on = new Set(matrixValues(ing));
+      for (const v of values) {
+        const chip = el("button", v, "b-chip" + (useMatrix && on.has(v) ? " on" : ""));
+        chip.type = "button";
+        chip.disabled = !useMatrix;
+        chip.dataset.ing = ing;
+        chip.dataset.value = v;
+        chip.addEventListener("click", () => toggleValue(ing, v, "page"));
+        row.append(chip);
+      }
+      box.append(row);
+    }
+    const pr = $("b-presets");
+    pr.replaceChildren();
+    for (const name of Object.keys(sp.presets).sort()) {
+      const lab = el("label", null, "b-preset");
+      const cb = el("input");
+      cb.type = "checkbox";
+      cb.checked = (B.spec.configs.presets || []).includes(name);
+      cb.dataset.preset = name;
+      cb.addEventListener("change", () => {
+        const s = new Set(B.spec.configs.presets || []);
+        if (cb.checked) s.add(name); else s.delete(name);
+        B.spec.configs.presets = [...s].sort();
+        changed("page");
+      });
+      lab.append(cb, document.createTextNode(` ${name}`));
+      pr.append(lab);
+    }
+    $("b-fixed").value = typeof B.spec.configs.fixed === "string" ? B.spec.configs.fixed
+      : Object.entries(B.spec.configs.fixed || {}).map(([k, v]) => `${k}=${v}`).join("\n");
+    $("b-include-deferred").checked = !!B.spec.configs.include_deferred;
+    const c = configCount();
+    $("b-ncfg").textContent = `${fmt(c.configs)} configuration${c.configs === 1 ? "" : "s"}`
+      + (c.deferred ? ` (${fmt(c.deferred)} deferred left out: UNO ${sp.uno_version} refuses them)` : "");
+  }
+
+  function toggleValue(ing, v, via) {
+    const sp = B.library.space;
+    let m = B.spec.configs.matrix;
+    if (m === "all" || !m) m = Object.fromEntries(Object.keys(sp.ingredients).map(k => [k, "all"]));
+    const cur = new Set(m[ing] === "all" || m[ing] === undefined ? sp.ingredients[ing] : m[ing]);
+    if (cur.has(v)) cur.delete(v); else cur.add(v);
+    m[ing] = cur.size === sp.ingredients[ing].length ? "all" : sp.ingredients[ing].filter(x => cur.has(x));
+    B.spec.configs.matrix = Object.values(m).every(x => x === "all") ? "all" : m;
+    changed(via);
+  }
+
+  // ---- settings ----
+  function renderSettings() {
+    const s = B.spec.settings;
+    $("b-tl").value = s.time_limit;
+    $("b-threads").value = s.threads;
+    $("b-repeats").value = s.repeats;
+    $("b-again").checked = !!s.again;
+    $("b-tag").value = s.tag || "";
+  }
+
+  function readSettings() {
+    B.spec.settings = { time_limit: Number($("b-tl").value || 20), threads: Number($("b-threads").value || 1),
+      repeats: Number($("b-repeats").value || 1), again: $("b-again").checked, tag: $("b-tag").value.trim() };
+  }
+
+  // ---- the product bar, the dry run, the review ----
+  function renderBar() {
+    const np = chosenPaths().length, c = configCount(), r = Number(B.spec.settings.repeats || 1);
+    $("b-n-problems").textContent = fmt(np);
+    $("b-n-configs").textContent = fmt(c.configs);
+    $("b-product").textContent = `${fmt(np)} problems × ${fmt(c.configs)} configurations × ${r} repeat${r === 1 ? "" : "s"} = ${fmt(np * c.configs * r)} solves`;
+    const pv = B.preview;
+    if (!pv) { $("b-dry").textContent = "dry run: …"; return; }
+    if (pv.error) { $("b-dry").textContent = `dry run: ${pv.error}`; return; }
+    const e = pv.estimate || {};
+    $("b-dry").textContent = `${fmt(pv.new)} new, ${fmt(pv.already_done)} already done, ${fmt(pv.already_pending)} already pending`
+      + (pv.deferred ? ` · ${fmt(pv.deferred)} deferred left out` : "") + (pv.missing.length ? ` · ${pv.missing.length} problem files missing` : "")
+      + (e.solve_hours !== undefined ? ` · ≈ ${e.solve_hours < 1 ? fmt(Math.round(e.solve_hours * 60)) + " CPU minutes" : e.solve_hours.toFixed(1) + " CPU hours"}`
+        + ` (${e.node_hours_improv.toFixed(2)} Improv node hours; ${e.per_solve_s}s per solve, ${e.from})` : "");
+  }
+
+  function renderReview() {
+    const pv = B.preview, box = $("b-review");
+    box.replaceChildren();
+    const into = tres.pools.current();
+    box.append(el("p", into ? `Into ${(tres.poolInfo(into) || {}).name || into.key} (${tres.refText(into)})` : "No pool chosen: choose one in the TRES bar, or create one above."));
+    if (!pv) { box.append(el("p", "The dry run comes here.", "muted")); return; }
+    if (pv.error) { box.append(el("p", pv.error, "bad")); return; }
+    const ul = el("ul");
+    [[`Problems: ${fmt(pv.problems)}${pv.missing.length ? ` (${pv.missing.length} missing on this machine: ${pv.missing.slice(0, 8).join(", ")}${pv.missing.length > 8 ? ", …" : ""})` : ""}`],
+     [`Configurations: ${fmt(pv.configs)}${pv.deferred ? `; ${fmt(pv.deferred)} deferred left out` : ""}${pv.errors.length ? `; refused: ${pv.errors.slice(0, 3).join("; ")}` : ""}`],
+     [`Settings: ${B.spec.settings.time_limit} s, ${B.spec.settings.threads} thread(s), ${B.spec.settings.repeats} repeat(s)${B.spec.settings.again ? ", again (a new round)" : ""}, tag ${B.spec.settings.tag || "(none yet)"}`],
+     [`Solves: ${fmt(pv.solves)}: ${fmt(pv.new)} new, ${fmt(pv.already_done)} already done, ${fmt(pv.already_pending)} already pending`],
+    ].forEach(([t]) => ul.append(el("li", t)));
+    if (pv.estimate) ul.append(el("li", `Estimate: ${pv.estimate.solve_hours.toFixed(2)} CPU hours = ${pv.estimate.node_hours_improv.toFixed(2)} node hours on Improv (${pv.estimate.cores_improv} solves at once), about ${Math.round(pv.estimate.minutes_here)} min on this machine; ${pv.estimate.per_solve_s} s per solve, ${pv.estimate.from}.`));
+    (pv.warnings || []).forEach(w => ul.append(el("li", w, "bad")));
+    box.append(ul);
+  }
+
+  function render() {
+    if (!B.spec) return;
+    renderProblems();
+    renderConfigs();
+    renderSettings();
+    renderBar();
+    renderReview();
+  }
+
+  /** The form changed (by the person or the agent): log it, redraw, ask for a dry run soon. */
+  function changed(via) {
+    if (via && via !== "auto") logEvent("build", { value: "changed", summary: $("b-product") ? $("b-product").textContent : "" },
+      { actor: via === "agent" ? "agent" : "user" });
+    B.preview = null;
+    render();
+    clearTimeout(B.previewTimer);
+    B.previewTimer = setTimeout(() => dryRun().catch(() => {}), 400);
+  }
+
+  async function dryRun() {
+    if (!tres.pools.current() || !B.spec) return null;
+    try { B.preview = await tres.build.preview({}); }
+    catch (e) { B.preview = { error: String(e.message || e) }; }
+    renderBar();
+    renderReview();
+    return B.preview;
+  }
+
+  async function add() {
+    readSettings();
+    try {
+      const d = await tres.build.add({}, { via: "page" });
+      note(`added to ${(tres.poolInfo(tres.pools.current()) || {}).name || "the pool"}: request ${d.id}, ${fmt(d.solves)} solves, ${fmt(d.new_attempts)} new`);
+      B.preview = null;
+      dryRun();
+    } catch (e) { note(String(e.message || e), true); }
+  }
+
+  // ---- saved selections ----
+  async function listSelections() {
+    const d = await tres.build.selections({});
+    const s = $("b-sels");
+    s.replaceChildren();
+    const o0 = el("option", d.selections.length ? "(saved selections)" : "(none saved)");
+    o0.value = "";
+    s.append(o0);
+    d.selections.forEach(x => { const o = el("option", x.name); o.value = x.name; s.append(o); });
+  }
+
+  // ---- the commands' view side (tres.build.fill sets the form) ----
+  /** Set the form from a spec (whole or in part). */
+  async function fill(part, via) {
+    await ensure();
+    const s = B.spec;
+    if (part.problems) {
+      if (part.problems.set && part.problems.set !== B.setLoaded) {
+        s.problems.set = part.problems.set;
+        await loadSet(part.problems.set);
+      }
+      if ("paths" in part.problems) s.problems.paths = part.problems.paths === null ? null : part.problems.paths.slice();
+      if (part.problems.names) {
+        const want = new Set(part.problems.names);
+        s.problems.paths = B.library.problems.filter(p => want.has(p.name)).map(p => p.path);
+      }
+    }
+    if (part.configs) Object.assign(s.configs, JSON.parse(JSON.stringify(part.configs)));
+    if (part.settings) Object.assign(s.settings, part.settings);
+    changed(via);
+    return spec();
+  }
+
+  /** Load the library and set the form to the defaults, once: callers at the same moment (the
+   *  agent filling the form while the tab starts) share one load, so none resets another's fill. */
+  function ensure() {
+    if (B.spec) return Promise.resolve();
+    if (!B.ensuring) B.ensuring = load().finally(() => { B.ensuring = null; });
+    return B.ensuring;
+  }
+
+  async function load() {
+    const [sets, sp] = await Promise.all([tres.build.sets({}), tres.build.space({})]);
+    B.library.sets = sets.sets || [];
+    B.library.space = sp;
+    B.library.defaults = sp.defaults || {};
+    const s = $("b-set");
+    s.replaceChildren();
+    B.library.sets.forEach(x => { const o = el("option", `${x.name} (${x.problems}${x.here < x.problems ? `, ${x.here} here` : ""})`); o.value = x.path; s.append(o); });
+    B.spec = emptySpec();
+    if (B.spec.problems.set) await loadSet(B.spec.problems.set);
+  }
+
+  function showSub(name) {
+    B.sub = name;
+    document.querySelectorAll("[data-b-sub]").forEach(b => b.setAttribute("aria-selected", String(b.dataset.bSub === name)));
+    document.querySelectorAll("[data-b-view]").forEach(v => { v.hidden = v.dataset.bView !== name; });
+    if (name === "review") dryRun();
+  }
+
+  async function start() {
+    if (B.started || !$("b-form")) return;
+    B.started = true;
+    if (B.retry) { B.retry = false; render(); listSelections().catch(() => {}); return void ensure().then(() => { render(); dryRun(); }).catch(e => { note(String(e.message || e), true); B.started = false; B.retry = true; }); }
+    document.querySelectorAll("[data-b-sub]").forEach(b => b.addEventListener("click", () => showSub(b.dataset.bSub)));
+    $("b-set").addEventListener("change", async ev => { B.spec.problems.set = ev.target.value; B.spec.problems.paths = null; await loadSet(ev.target.value); changed("page"); });
+    for (const id of ["b-search", "b-nmin", "b-nmax", "b-mmin", "b-mmax", "b-class"]) $(id).addEventListener("input", renderProblems);
+    for (const id of ["b-constrained", "b-subset"]) $(id).addEventListener("change", renderProblems);
+    $("b-all").addEventListener("click", () => togglePaths(B.library.problems.filter(p => passes(p, filters())).map(p => p.path), true, "page"));
+    $("b-none").addEventListener("click", () => togglePaths(B.library.problems.filter(p => passes(p, filters())).map(p => p.path), false, "page"));
+    $("b-usematrix").addEventListener("change", ev => { B.spec.configs.matrix = ev.target.checked ? "all" : null; changed("page"); });
+    $("b-fixed").addEventListener("change", ev => { B.spec.configs.fixed = ev.target.value; changed("page"); });
+    $("b-include-deferred").addEventListener("change", ev => { B.spec.configs.include_deferred = ev.target.checked; changed("page"); });
+    for (const id of ["b-tl", "b-threads", "b-repeats", "b-again", "b-tag"]) $(id).addEventListener("change", () => { readSettings(); changed("page"); });
+    $("b-graph").addEventListener("click", () => tres.build.showOnGraph({}, { via: "page" }).catch(e => note(String(e.message || e), true)));
+    $("b-add").addEventListener("click", add);
+    $("b-dryrun").addEventListener("click", () => dryRun());
+    $("b-save").addEventListener("click", async () => {
+      try { await tres.build.save({ name: $("b-selname").value.trim() }, { via: "page" }); note("saved"); listSelections(); }
+      catch (e) { note(String(e.message || e), true); }
+    });
+    $("b-load").addEventListener("click", async () => {
+      try { if ($("b-sels").value) { await tres.build.load({ name: $("b-sels").value }, { via: "page" }); note(`loaded ${$("b-sels").value}`); } }
+      catch (e) { note(String(e.message || e), true); }
+    });
+    $("b-delete").addEventListener("click", async () => {
+      try { if ($("b-sels").value) { await tres.build.remove({ name: $("b-sels").value }, { via: "page" }); listSelections(); } }
+      catch (e) { note(String(e.message || e), true); }
+    });
+    $("b-create").addEventListener("click", async () => {
+      try {
+        const d = await tres.pools.create({ name: $("b-newpool").value.trim() }, { via: "page" });
+        note(`created the pool ${d.name}${d.shared ? " (shared with its group)" : ""}`);
+      } catch (e) { note(String(e.message || e), true); }
+    });
+    tres.on("pool", () => { B.preview = null; if (B.spec) changed("auto"); });
+    try { await ensure(); render(); showSub("problems"); listSelections().catch(() => {}); dryRun(); }
+    catch (e) { note(String(e.message || e), true); B.started = false; B.retry = true; }   // shown again: try again
+  }
+
+  return { B, start, spec, fill, render, dryRun, showSub, ensure, chosenPaths, configCount };
+})();
+window.tresBuild = tresBuild;
+registerEventDescriber("build", e => `changed the Build form (now ${e.summary || "…"})`);
+// after tresAgent.boot() (same script as tresShell.start()) has stored the session token
+tresShell.onShow("build", () => setTimeout(() => tresBuild.start(), 0));
 </script>
 <script>
 "use strict";
