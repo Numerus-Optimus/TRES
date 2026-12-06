@@ -26,6 +26,7 @@ it. Stdlib only.
 """
 from __future__ import annotations
 
+import collections
 import csv
 import getpass
 import gzip
@@ -499,16 +500,17 @@ class Pool:
                "settings": {"uno": uno_label, "time_limit": float(time_limit),
                             "threads": int(threads)},
                "repeats": int(repeats)}
-        before = self.work() if not check_only else None
         rid = f"{now.strftime('%Y%m%dT%H%M%S%fZ')}-{node_name()}-{os.getpid()}"
         req["id"] = rid
         if check_only:
             return {"id": None, "solves": len(probs) * len(entries) * int(repeats),
                     "skipped_deferred": skipped, "warnings": warnings}
+        work = self.work(read_results=False)     # the requests so far; results don't matter here
+        before = len(work.attempts)
         write_atomic(self.path("requests.d", f"{rid}.json"), json.dumps(req, indent=1) + "\n")
-        after = self.work()
+        work.load_requests()
         return {"id": rid, "solves": len(probs) * len(entries) * int(repeats),
-                "new_attempts": len(after.attempts) - len(before.attempts),
+                "new_attempts": len(work.attempts) - before,
                 "skipped_deferred": skipped, "warnings": warnings}
 
     def _changed_problem_warnings(self, probs) -> tuple[list[str], set]:
@@ -532,8 +534,8 @@ class Pool:
                            f"{p['path']} will not count for the current file")
         return out, rounds
 
-    def work(self) -> "Work":
-        return Work(self)
+    def work(self, **kw) -> "Work":
+        return Work(self, **kw)
 
     # ---- results ----
     def results_files(self) -> list[Path]:
@@ -675,6 +677,44 @@ class Pool:
 # --------------------------------------------------------------------------- #
 # The expanded view: requests -> solves -> attempts; results -> done
 # --------------------------------------------------------------------------- #
+# What a slim Work keeps of a done attempt (runners and Mission Control): about 300 bytes against
+# about 2.3 KB for the whole row; reports read whole rows (Work(slim=False), the default).
+Done = collections.namedtuple("Done", "category rewritten cpu solve wall proc finished node job")
+
+
+def _num(v: str):
+    try:
+        return float(v) if v not in ("", None) else None
+    except ValueError:
+        return None
+
+
+def _complete_lines(f: Path, off: int, size: int, state: dict, block: int = 4 << 20):
+    """The lines of `f` from byte `off` to the last newline before `size`, decoded, read a block at a
+    time (a whole results file at once, held by io.StringIO, cost ~4 bytes per character).
+    state["tail"] is left as the number of bytes not read (an unfinished last line)."""
+    try:
+        with open(f, "rb") as fh:
+            fh.seek(off)
+            left, tail = size - off, b""
+            while left > 0:
+                buf = fh.read(min(block, left))
+                if not buf:
+                    break
+                left -= len(buf)
+                buf = tail + buf
+                cut = buf.rfind(b"\n")
+                if cut < 0:
+                    tail = buf
+                    continue
+                tail = buf[cut + 1:]
+                for ln in buf[:cut + 1].splitlines(keepends=True):
+                    yield ln.decode("utf-8", "replace")
+            state["tail"] = len(tail) + left
+    except OSError:
+        state["tail"] = size - off
+
+
 class Work:
     """Every solve requested in a pool, its rounds and attempts, and which are done.
 
@@ -683,14 +723,15 @@ class Work:
     a normal request joins a solve's latest round, `--again` starts a new one. An attempt is a
     (solve, round) pair; it is done when a results row names it."""
 
-    def __init__(self, pool: Pool, *, read_results: bool = True):
+    def __init__(self, pool: Pool, *, read_results: bool = True, slim: bool = False):
         self.pool = pool
+        self.slim = slim
         self.problems: dict = {}      # sha -> {"sha", "name", "paths": [..], "names": set()}
         self.configs: dict = {}       # cid -> {"label", "options", "preset_match"}
         self.settings: dict = {}      # key -> {"uno", "build", "time_limit", "threads"}
         self.solves: dict = {}        # sid -> {...}
         self.attempts: dict = {}      # "sid@round" -> (sid, round)
-        self.done: dict = {}          # attempt -> first row
+        self.done: dict = {}          # attempt -> first row (slim: a Done record)
         self.duplicates: dict = {}    # attempt -> extra row count
         self.request_ids: list = []
         self.errors: list = []
@@ -751,39 +792,49 @@ class Work:
                                                 "repeat": r, "tags": set(), "rounds": [],
                                                 "requests": []}
                         s["rounds"].append(req["round"])
-                        self.attempts[f"{sid}@{req['round']}"] = (sid, req["round"])
+                        self.attempts[sys.intern(f"{sid}@{req['round']}")] = (sid, req["round"])
                     elif req.get("again") and req["round"] not in s["rounds"]:
                         s["rounds"].append(req["round"])
-                        self.attempts[f"{sid}@{req['round']}"] = (sid, req["round"])
+                        self.attempts[sys.intern(f"{sid}@{req['round']}")] = (sid, req["round"])
                     s["tags"] |= tags
                     s["requests"].append(req["id"])
 
     # ---- results ----
-    def read_results(self) -> list[dict]:
-        """Read rows added to any results file since the last call; return them."""
+    def _record(self, row: dict):
+        if not self.slim:
+            return row
+        g = row.get
+        return Done(sys.intern(g("category") or ""), g("rewritten") == "True", _num(g("cpu_time")),
+                    _num(g("solve_time")), _num(g("wall_time")), _num(g("proc_cpu_time")), g("finished") or "",
+                    sys.intern(g("node") or ""), sys.intern(g("job") or ""))
+
+    def mark_done(self, attempt: str, row: dict) -> bool:
+        """A row this process wrote itself (a runner's finished solve); False if already done."""
+        if attempt in self.done:
+            return False
+        self.done[sys.intern(attempt)] = self._record(row)
+        return True
+
+    def read_results(self, on_row=None) -> list:
+        """Read rows added to any results file since the last call. Returns the new rows (slim:
+        the attempts that became done, without duplicates); `on_row(row)` is called with each
+        new row as a dict, so callers can aggregate without keeping them."""
         new_rows = []
         for f in self.pool.results_files():
             off = self._offsets.get(f, 0)
             try:
                 size = f.stat().st_size
-                if size <= off:
-                    continue
-                with open(f, "rb") as fh:
-                    fh.seek(off)
-                    chunk = fh.read(size - off)
             except OSError:
                 continue
-            end = chunk.rfind(b"\n")
-            if end < 0:
+            if size <= off:
                 continue
-            text = chunk[:end + 1].decode("utf-8", "replace")
-            self._offsets[f] = off + end + 1
-            rows = list(csv.reader(io.StringIO(text)))
+            state = {"tail": size - off}
+            rows = csv.reader(_complete_lines(f, off, size, state))   # streamed, a block at a time
             if f not in self._headers:
-                if not rows:
+                first = next(rows, None)
+                if first is None:
                     continue
-                self._headers[f] = rows[0]
-                rows = rows[1:]
+                self._headers[f] = first
             header = self._headers[f]
             for vals in rows:
                 if len(vals) != len(header):
@@ -792,11 +843,17 @@ class Work:
                 a = row.get("attempt")
                 if not a:
                     continue
+                a = sys.intern(a)
                 if a in self.done:
                     self.duplicates[a] = self.duplicates.get(a, 0) + 1
+                    if not self.slim:
+                        new_rows.append(row)
                 else:
-                    self.done[a] = row
-                new_rows.append(row)
+                    self.done[a] = self._record(row)
+                    new_rows.append(a if self.slim else row)
+                if on_row is not None:
+                    on_row(row)
+            self._offsets[f] = size - state["tail"]    # up to the last complete line
         return new_rows
 
     def pending(self) -> list[str]:

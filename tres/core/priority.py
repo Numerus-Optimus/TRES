@@ -33,6 +33,7 @@ import getpass
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 
 from .pool import Pool, PoolError, create_exclusive, iso, stable_rank, write_atomic
@@ -107,6 +108,8 @@ class Priority:
     def __init__(self, pool: Pool):
         self.pool = pool
         self.dir = pool.path("priority.d")
+        self._current = None              # (stamp of priority.d, version, errors)
+        self._history: dict = {}          # version number -> its history entry (files never change)
 
     def version_files(self) -> list[tuple[int, Path]]:
         out = []
@@ -118,9 +121,30 @@ class Priority:
     def load(self, n: int) -> dict:
         return json.loads(self.dir.joinpath(f"{n:06d}.json").read_text())
 
+    def _stamp(self):
+        try:
+            st = os.stat(self.dir)
+            return (st.st_mtime_ns, st.st_size, st.st_nlink)
+        except OSError:
+            return None
+
     def current(self, errors: list | None = None) -> dict:
         """The highest-numbered valid version (EMPTY if none). Invalid ones are skipped and
-        reported in `errors`."""
+        reported in `errors`. Remembered until priority.d/ changes (a new version is a new file
+        there), since validating may read problem sets."""
+        stamp = self._stamp()
+        if self._current is not None and stamp is not None and self._current[0] == stamp:
+            if errors is not None:
+                errors.extend(self._current[2])
+            return copy.deepcopy(self._current[1])
+        errs: list = []
+        v = self._read_current(errs)
+        self._current = (stamp, v, errs)
+        if errors is not None:
+            errors.extend(errs)
+        return copy.deepcopy(v)
+
+    def _read_current(self, errors: list) -> dict:
         for n, f in reversed(self.version_files()):
             try:
                 v = json.loads(f.read_text())
@@ -177,14 +201,18 @@ class Priority:
     def history(self) -> list[dict]:
         out = []
         for n, f in self.version_files():
-            try:
-                v = json.loads(f.read_text())
-                by = v.get("by") or {}
-                out.append({"version": n, "user": by.get("user"), "via": by.get("via"),
-                            "time": by.get("time"), "change": by.get("change"),
-                            "valid": not validate(v, self.pool)})
-            except (OSError, ValueError):
-                out.append({"version": n, "valid": False, "change": "unreadable"})
+            h = self._history.get(n)
+            if h is None:
+                try:
+                    v = json.loads(f.read_text())
+                    by = v.get("by") or {}
+                    h = {"version": n, "user": by.get("user"), "via": by.get("via"),
+                         "time": by.get("time"), "change": by.get("change"),
+                         "valid": not validate(v, self.pool)}
+                    self._history[n] = h             # a version file never changes once written
+                except (OSError, ValueError):
+                    h = {"version": n, "valid": False, "change": "unreadable"}
+            out.append(h)
         return out
 
     # ---- first lists ----
@@ -365,6 +393,7 @@ class Ranking:
         self.tiers = version.get("tiers", [])
         self.park = version.get("park", [])
         self._cache: dict = {}
+        self._parked: dict = {}
 
     def base(self, sid: str) -> tuple:
         s = self.work.solves[sid]
@@ -372,7 +401,10 @@ class Ranking:
                 stable_rank(self.seed, "solve", sid), s["repeat"])
 
     def parked(self, sid: str) -> bool:
-        return any(self.matcher.matches(p, sid) for p in self.park)
+        p = self._parked.get(sid)
+        if p is None:
+            p = self._parked[sid] = any(self.matcher.matches(x, sid) for x in self.park)
+        return p
 
     def tier(self, sid: str) -> int | None:
         if sid in self.first_pos:

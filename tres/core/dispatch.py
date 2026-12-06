@@ -118,6 +118,7 @@ class Runner:
         self.paths: dict = {}            # problem sha -> Path on this machine
         self.version: dict = {}
         self.ranking = None
+        self._tiers, self._parked_n = collections.Counter(), 0
         self.order: list = []
         self.by_problem: dict = {}
         self.errors: list = []
@@ -157,7 +158,9 @@ class Runner:
         new results only drop finished attempts from it (they change no one's rank, and ranking
         130,000 attempts takes about a quarter of a second, during which nothing starts)."""
         rerank = self.work.load_requests() > 0
-        new_results = bool(self.work.read_results())
+        newly = self.work.read_results()
+        new_results = bool(newly)
+        self._note_done(newly)
         errs: list = []
         version = self.prio.current(errs)
         if errs != self.errors:
@@ -178,6 +181,7 @@ class Runner:
             self.by_problem = collections.defaultdict(set)
             for a in self.order:
                 self.by_problem[self.work.solves[self.work.attempts[a][0]]["problem"]].add(a)
+            self._build_tally()
         elif new_results:
             done = self.work.done
             self.order = [a for a in self.order if a not in done]
@@ -185,9 +189,40 @@ class Runner:
 
     def on_claimed(self, sha: str) -> None:
         """A problem was just claimed: read results other runners wrote since the last poll."""
-        if self.work.read_results():
+        newly = self.work.read_results()
+        if newly:
+            self._note_done(newly)
             for a in [a for a in self.by_problem.get(sha, set()) if a in self.work.done]:
                 self.by_problem[sha].discard(a)
+
+    # ---- pending counts, kept as attempts finish (not recounted every second: on a pool of
+    # 130,000 attempts that matched every pending one against the park list each loop) ----
+    def _build_tally(self) -> None:
+        tiers, parked = collections.Counter(), 0
+        done = self.work.done
+        for a, (sid, _) in self.work.attempts.items():
+            if a in done:
+                continue
+            if self.ranking.parked(sid):
+                parked += 1
+            else:
+                tiers[self.ranking.tier_name(a)] += 1
+        self._tiers, self._parked_n = tiers, parked
+
+    def _note_done(self, attempts) -> None:
+        if self.ranking is None:
+            return
+        for a in attempts:
+            at = self.work.attempts.get(a)
+            if at is None:
+                continue
+            if self.ranking.parked(at[0]):
+                self._parked_n -= 1
+            else:
+                name = self.ranking.tier_name(a)
+                self._tiers[name] -= 1
+                if self._tiers[name] <= 0:
+                    del self._tiers[name]
 
     def running_here(self, sha: str) -> bool:
         return any(info["sha"] == sha for info in self.running.values())
@@ -355,28 +390,29 @@ class Runner:
         self.writer.write(row)
         self.archive.append(attempt, text, "finished")
         live.finish(row["category"])
-        self.work.done[attempt] = row
+        if self.work.mark_done(attempt, row):
+            self._note_done([attempt])
         self.done_times.append(time.time())
         self.claims.after_solve(info["sha"], self)
 
     # ---- status ----
     def counts(self) -> dict:
-        pending = self.work.pending()
         running = {i["attempt"] for i in self.running.values()}
-        parked = by_tier = 0
-        tiers: dict = {}
-        for a in pending:
-            if a in running:
-                continue
-            sid = self.work.attempts[a][0]
-            if self.ranking.parked(sid):
-                parked += 1
-                continue
-            name = self.ranking.tier_name(a)
-            tiers[name] = tiers.get(name, 0) + 1
-            by_tier += 1
+        tiers, parked = dict(self._tiers), self._parked_n
+        if self.ranking is not None:
+            for a in running:                     # running attempts are not pending
+                if a in self.work.done or a not in self.work.attempts:
+                    continue
+                if self.ranking.parked(self.work.attempts[a][0]):
+                    parked -= 1
+                else:
+                    name = self.ranking.tier_name(a)
+                    if tiers.get(name, 0) > 0:
+                        tiers[name] -= 1
+                        if not tiers[name]:
+                            del tiers[name]
         return {"attempts": len(self.work.attempts), "done": len(self.work.done),
-                "running": len(running), "pending": by_tier, "parked": parked,
+                "running": len(running), "pending": sum(tiers.values()), "parked": max(parked, 0),
                 "pending_by_tier": tiers, "duplicates": sum(self.work.duplicates.values())}
 
     def write_status(self, state: str) -> None:
@@ -418,7 +454,7 @@ class Runner:
         self.commit = git_state()
         self.t_start = time.time()
         self.started_iso = iso()
-        self.work = self.pool.work()
+        self.work = self.pool.work(slim=True)
         self.writer = ResultWriter(self.pool, self.node, self.job)
         self.archive = LogArchive(self.pool, self.node, self.job)
         signal.signal(signal.SIGUSR1, self._on_usr1)
