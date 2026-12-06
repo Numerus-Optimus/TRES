@@ -47,15 +47,15 @@ PAGE_FILE = serve.PAGE
 # (name, kind): "py" = CHECK_MODULES[name].run(ctx); "page" = <name>.html in PAGE_DIRS; "file" = the page
 # opened from disk; "live" = a page through a helper connected to the mock model API; "setup" = the
 # same with no model API yet, set up from the page
-GROUPS = [("privacy", "py"), ("probe", "py"), ("skills", "py"), ("serve", "py"), ("pool", "py"), ("claims", "py"), ("push", "py"), ("light", "py"), ("build_api", "py"), ("jobs", "py"), ("static", "file"), ("shell", "page"), ("layout", "page"), ("panel", "page"),
+GROUPS = [("privacy", "py"), ("probe", "py"), ("skills", "py"), ("serve", "py"), ("pool", "py"), ("claims", "py"), ("push", "py"), ("light", "py"), ("build_api", "py"), ("jobs", "py"), ("hub", "py"), ("static", "file"), ("shell", "page"), ("layout", "page"), ("panel", "page"),
           ("commands", "page"), ("select", "page"), ("hide", "page"), ("setup", "setup"),
           ("chat_fake", "page"), ("chat_live", "live"), ("mission", "py"), ("mission_control", "mission"), ("queue", "mission"), ("build", "mission"), ("jobs_panel", "mission"), ("agent_pools", "mission"), ("agent_build", "mission"),
-          ("agent_jobs", "mission"),
+          ("agent_jobs", "mission"), ("hub_page", "mission"),
           ("finish", "page")]
 CHECK_MODULES = {"probe": "agents.core.tests.check_probe", "skills": "agents.core.tests.check_skills",
                  "serve": "tres.ui.tests.check_serve", "pool": "tres.core.tests.check_pool",
                  "claims": "tres.core.tests.check_claims", "push": "tres.core.tests.check_push", "light": "tres.ui.tests.check_light", "build_api": "tres.ui.tests.check_build",
-                 "jobs": "tres.core.tests.check_jobs",
+                 "jobs": "tres.core.tests.check_jobs", "hub": "tres.ui.tests.check_hub",
                  "privacy": "tres.ui.tests.check_privacy",
                  "mission": "tres.ui.tests.check_mission"}
 LIVE_KEY = "live-test-key-4b1d"
@@ -126,7 +126,7 @@ class TestServer:
     ``local`` in it), so no check reads or writes the real tres/ui/settings.local.json."""
 
     def __init__(self, llm_base: str | None = None, llm_key: str | None = None, local: dict | None = None,
-                 pool: str | None = None, new_pools_dir: str | None = None, pbs: dict | None = None):
+                 pool: str | None = None, new_pools_dir: str | None = None, pbs: dict | None = None, hub=None):
         src = settings.uno_src()                     # read before the settings file is swapped
         self._real_local = settings.LOCAL_FILE
         self._tmp = tempfile.mkdtemp(prefix="tres-settings-")
@@ -139,7 +139,7 @@ class TestServer:
                                 uno=serve.UnoRepo(src, uno_commit(load_catalog())) if src else serve.UnoRepo(None, None),
                                 llm=serve.ModelApi(llm_base, llm_key), key_from_env=bool(llm_key),
                                 pool=pool, pool_roots=[],      # never the checkout's own pools/
-                                new_pools_dir=new_pools_dir, pbs=pbs)
+                                new_pools_dir=new_pools_dir, pbs=pbs, hub=hub)
         self.httpd = serve.make_server(self.cfg, test_handler(serve.Handler))
         self.httpd.reports = {}
         self.httpd.reported = threading.Event()
@@ -325,24 +325,57 @@ def run_mission(chrome: str, name: str) -> Checks:
                     except Exception:
                         pass
                     time.sleep(0.1)
+        hub, far_home = None, None
+        if name == "hub_page":                            # a second machine: the stand-in ssh of check_hub
+            from tres.ui.hub import Hub
+            from tres.ui.tests.check_hub import STAND_IN
+            state = Path(tmp, "far-state")
+            (state / "home").mkdir(parents=True)
+            (state / "up").write_text("")
+            ssh = Path(tmp, "ssh")
+            ssh.write_text(STAND_IN.replace("__STATE__", str(state)))
+            ssh.chmod(0o755)
+            pbs_env = {"TRES_PUSH_SSH": f"{ssh} {{host}}", "TRES_PUSH_CHECK": f"{ssh} -O check {{host}}"}
+            os.environ["TRES_POOL_REGISTRY"] = str(state / "registry")
+            make_fixture_pool(Path(tmp, "far"))
+            os.environ["TRES_POOL_REGISTRY"] = str(Path(tmp, "registry"))
+            hub = Hub({"far": {"ssh_host": "far.example", "checkout": str(REPO_ROOT), "python": sys.executable,
+                               "login_shell": False, "socket": str(Path(tmp, "far-sock", "mc.sock")), "public_port": 8813,
+                               "pools_dirs": [str(Path(tmp, "far"))], "local_socket": str(Path(tmp, "hubsock", "hub-far.sock")),
+                               "backoff": 0}})
+            far_home = state / "home"
+
+            def far_down():
+                (state / "up").unlink(missing_ok=True)
+                hub.links["far"].token = None
+                Path(tmp, "hubsock", "hub-far.sock").unlink(missing_ok=True)
+
+            def far_up():
+                (state / "up").write_text("")
         saved_env = {k: os.environ.get(k) for k in pbs_env}
         os.environ.update(pbs_env)
-        if pbs_env:
+        if pbs_env and hub is None:
             threading.Thread(target=ticker, daemon=True).start()
         try:
             pool = make_fixture_pool(Path(tmp, "fx"))
             server = TestServer(pool=str(pool.root), new_pools_dir=str(Path(tmp, "new-pools")),
                                 pbs={"account": "acct", "queue": "debug", "select": "1:ncpus=4", "cores": 2,
                                      "walltime": "00:10:00", "max_jobs": 2, "node_hour_cap": 5,
-                                     "node_hour_cap_total": 50} if pbs_env else None)
+                                     "node_hour_cap_total": 50} if pbs_env and hub is None else None, hub=hub)
             Path(tmp, "new-pools").mkdir()
             server.httpd.hooks = {"new-pool": new_pool}
+            if hub is not None:
+                server.httpd.hooks.update({"far-down": far_down, "far-up": far_up})
             try:
                 c = run_page(chrome, server, name)
             finally:
                 server.stop()
         finally:
             stop_pbs.set()
+            if hub is not None:
+                hub.close()
+                subprocess.run([sys.executable, "-m", "tres.ui.serve", "--stop"], cwd=REPO_ROOT,
+                               env={**os.environ, "HOME": str(far_home)}, capture_output=True, timeout=60)
             for k, v in saved_env.items():
                 if v is None:
                     os.environ.pop(k, None)

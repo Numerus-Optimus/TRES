@@ -1,0 +1,42 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>hub checks (two machines)</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// One page for two machines (the hub, against check_hub's stand-in machine "far"): the switcher
+// lists both machines' pools, a far pool's dashboard and changes go through the hub, the far
+// machine's connection closes (the page says so; its pools stay listed, marked) and opens again.
+// Run by tres.ui.tests.run (group hub_page).
+
+async function until(pred, ms = 15000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { try { if (await pred()) return true; } catch (e) { /* not yet */ } await T.sleep(150); }
+  return false;
+}
+
+T.main(async () => {
+  await T.load("");
+  const { w, d } = T;
+  const $ = id => d.getElementById(id);
+  const opts = () => [...$("pool-select").options].map(o => o.textContent);
+  T.check("both machines' pools in the switcher, each marked with its machine", await until(() => opts().some(t => /\[far\]/.test(t))
+    && opts().some(t => /\[local\]/.test(t))), opts());
+  const far = [...$("pool-select").options].find(o => /^fixture \[far\]/.test(o.textContent));
+  $("pool-select").value = far.value;
+  $("pool-select").dispatchEvent(new w.Event("change"));
+  T.check("a far pool's dashboard, through the hub", await until(() => /^fixture: 5 of 9 solves done/.test($("mc-summary").textContent)
+    && /^far · /.test($("mc-where").textContent)), [$("mc-summary").textContent, $("mc-where").textContent]);
+  d.querySelector('[data-mc-switch="pause"]').click();
+  T.check("a change to a far pool, through the hub", await until(() => /PAUSED/.test($("mc-summary").textContent)), $("mc-summary").textContent);
+  await fetch("/_tests/hook/far-down");
+  await w.tresPools.tick(false);
+  T.check("the far connection closed: the bar says so, its pools stay listed, marked", await until(async () => {
+    await w.tresPools.tick(false);
+    return /far unreachable/.test($("pool-state").textContent) && opts().some(t => /\[far\].*machine unreachable/.test(t));
+  }), [$("pool-state").textContent, opts()]);
+  await fetch("/_tests/hook/far-up");
+  T.check("…and back", await until(async () => { await w.tresPools.tick(false); return !/unreachable/.test($("pool-state").textContent); }),
+    $("pool-state").textContent);
+  T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
+});
+</script></body></html>

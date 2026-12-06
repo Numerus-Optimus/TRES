@@ -81,6 +81,17 @@ def run(ctx) -> Checks:
               "code (tracked files): 1 file(s) to send" in out.getvalue(), out.getvalue()[:300])
             hs = sorted((REPO_ROOT / "problems/HS_model").glob("*.nl"))
             if hs:
+                only = tmp / "only" / "TRES"
+                r2 = push.Remote({"cluster_host": "standin", "cluster_checkout": str(only)})
+                with contextlib.redirect_stdout(io.StringIO()):
+                    n = push.push_problems(r2, yes=True, dry=False, only=[str(hs[0].relative_to(REPO_ROOT))])
+                sent = [str(p.relative_to(only)) for p in only.rglob("*.nl")]
+                c("push problems --only: just the files named", n == 1 and sent == [str(hs[0].relative_to(REPO_ROOT))], sent)
+                try:
+                    push.push_problems(r2, yes=True, dry=False, only=["tres/core/pool.py"])
+                    c("--only refuses a file outside problems/", False)
+                except push.PoolError:
+                    c("--only refuses a file outside problems/", True)
                 with contextlib.redirect_stdout(io.StringIO()):
                     push.push_problems(remote, yes=True, dry=False)
                 c("push problems: the HS models arrive", (dest / "problems/HS_model" / hs[0].name).is_file())

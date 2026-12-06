@@ -287,6 +287,7 @@ class Config:
     pool_roots: list | None = None                 # folders of pools (default: this checkout's pools/)
     new_pools_dir: str | None = None               # where Build's new pools go (None: nowhere)
     pbs: dict | None = None                        # this machine's PBS settings (jobs; no runners here)
+    hub: object | None = None                      # tres.ui.hub.Hub: the other machines (None: this one only)
 
     def __post_init__(self):
         port = self.public_port or self.port
@@ -377,9 +378,9 @@ class Handler(BaseHTTPRequestHandler):
     def _api(self, method: str, path: str, q: dict) -> None:
         uno, llm = self.cfg.uno, self.cfg.llm
         m = re.fullmatch(r"/api/m/([A-Za-z0-9_.-]+)(/.*)", path)
-        if m:                         # a machine's API: this helper is "local" (a hub adds others)
+        if m:                         # a machine's API: this helper is "local"; a hub passes the others on
             if m.group(1) != "local":
-                raise ApiError(404, f"no machine {m.group(1)!r} here (this helper is 'local')")
+                return self._to_machine(m.group(1), method, m.group(2), q)
             path = "/api" + m.group(2)
         if method == "GET" and path == "/api/health":
             out = {"ok": True, "uno": uno.info(), "tres": self.cfg.tres.info(), "page_stale": page_is_stale(),
@@ -408,13 +409,20 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(405, "GET or POST")
             return self._json(200, self._llm_config())
         if method == "GET" and path == "/api/pools":
-            return self._json(200, self.cfg.pools.list())
+            out = self.cfg.pools.list()
+            if self.cfg.hub is not None and self.cfg.hub.names():
+                more, machines = self.cfg.hub.pools()
+                out["pools"] = out["pools"] + more
+                out["machines"] = out["machines"] + machines
+            return self._json(200, out)
         if method == "POST" and path == "/api/pools":
             from tres.ui.pool_api import ApiFail
             try:
                 return self._json(200, self.cfg.pools.create(self._body_json(16 * 1024)))
             except ApiFail as e:
                 raise ApiError(e.status, str(e))
+        if method == "POST" and path == "/api/hub/push-problems":
+            return self._json(200, self._push_problems(self._body_json(256 * 1024)))
         if path.startswith("/api/library/") and method == "GET":
             return self._json(200, self._library(path[len("/api/library/"):], q))
         if path in ("/api/selections", "/api/selections/delete"):
@@ -434,6 +442,45 @@ class Handler(BaseHTTPRequestHandler):
             if method == "POST" and path == "/api/llm/chat":
                 return self._chat()
         raise ApiError(404, f"no endpoint {method} {path}")
+
+    # --- the hub: another machine's helper ---------------------------------------------------------
+    def _to_machine(self, machine: str, method: str, rest: str, q: dict) -> None:
+        from tres.ui.hub import Unreachable
+        if self.cfg.hub is None:
+            raise ApiError(404, f"no machine {machine!r} here (this helper is 'local')")
+        body = json.dumps(self._body_json(256 * 1024)).encode() if method == "POST" else None
+        query = urllib.parse.urlencode(q)
+        try:
+            status, data = self.cfg.hub.forward(machine, method, rest + (f"?{query}" if query else ""), body)
+        except Unreachable as e:
+            status = 404 if str(e).startswith("no machine") else 502
+            raise ApiError(status, str(e))
+        except PermissionError as e:
+            raise ApiError(403, str(e))
+        return self._send(status, data, "application/json")
+
+    def _push_problems(self, body: dict) -> dict:
+        """Send problem files a far machine's dry run said it is missing (Build), through the user's
+        ssh connection (tres.core.push, rsync)."""
+        import contextlib
+        import io
+        from tres.core import push
+        from tres.core.pool import PoolError
+        hub = self.cfg.hub
+        machine, paths = body.get("machine"), body.get("paths")
+        if hub is None or machine not in hub.links:
+            raise ApiError(404, f"no machine {machine!r} to push to")
+        if not isinstance(paths, list) or not paths or len(paths) > 2000:
+            raise ApiError(400, "paths: the problem files (repo-relative), at most 2,000")
+        link = hub.links[machine]
+        remote = push.Remote({"cluster_host": link.host, "cluster_checkout": link.cfg["checkout"]})
+        try:
+            remote.check()
+            with contextlib.redirect_stdout(io.StringIO()):
+                n = push.push_problems(remote, yes=True, dry=False, only=paths)
+        except PoolError as e:
+            raise ApiError(409, str(e))
+        return {"machine": machine, "sent": n, "files": len(paths)}
 
     # --- Build: the problem library, the configuration space, saved selections -----------------
     def _library(self, what: str, q: dict) -> dict:
@@ -753,6 +800,16 @@ def ensure_background(argv: list, sock: Path, public_port: int, as_json: bool = 
     return 1
 
 
+def _make_hub(args):
+    """The other machines (the local settings' machines, else cluster_*), unless --no-remote,
+    TRES_HUB_NO_REMOTE=1 (every check sets it), or this is a background helper (a hub's far end)."""
+    from tres.ui.hub import Hub, machines_from_settings
+    if args.no_remote or args.background_child or os.environ.get("TRES_HUB_NO_REMOTE") == "1":
+        return None
+    machines = machines_from_settings()
+    return Hub(machines) if machines else None
+
+
 def show_status() -> int:
     """The background helpers' state files in ~/.tres (shared by every login node of a cluster):
     which node each belongs to, and whether this node's is running."""
@@ -807,6 +864,8 @@ def main(argv=None) -> int:
     ap.add_argument("--idle-exit", type=float, metavar="SECONDS",
                     help="exit after this long without a request (default: 24 h in the background, "
                          "never in the foreground; 0 = never)")
+    ap.add_argument("--no-remote", action="store_true",
+                    help="show this machine's pools only (no hub: the local settings' machines are not reached)")
     ap.add_argument("--background-child", action="store_true", help=argparse.SUPPRESS)
     raw = list(sys.argv[1:] if argv is None else argv)
     args = ap.parse_args(argv)
@@ -836,7 +895,7 @@ def main(argv=None) -> int:
                  pool_roots=[REPO_ROOT / "pools", *args.pools_dir, *settings.pools_dirs()]
                  + ([args.new_pools_dir] if args.new_pools_dir else []),
                  new_pools_dir=args.new_pools_dir or (settings.pools_dirs() or [str(REPO_ROOT / "pools")])[0],
-                 pbs=settings.local_settings().get("pbs") or None)
+                 pbs=settings.local_settings().get("pbs") or None, hub=_make_hub(args))
     try:
         httpd = make_server(cfg, socket_path=args.socket)
     except OSError as e:
@@ -891,6 +950,8 @@ def main(argv=None) -> int:
         pass
     finally:
         httpd.server_close()
+        if cfg.hub is not None:
+            cfg.hub.close()                       # the forwards (ssh -O cancel)
         if args.socket:
             Path(args.socket).unlink(missing_ok=True)
         if args.background_child:

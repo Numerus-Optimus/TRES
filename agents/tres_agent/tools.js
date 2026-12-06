@@ -206,8 +206,13 @@ const tresAgentDef = (() => {
       obj({ pool: POOL, runner: str("The runner.") }, ["runner"]),
       async a => tres.runners.drain({ pool: poolOf(a), runner: a.runner }, AGENT), "jobs"),
     tool("create_pool", "pools.create", "pool",
-      "Create a new pool on this machine (in a project folder, shared with the project's group) and choose it.",
-      obj({ name: str("The pool's name (letters, digits, . _ -).") }, ["name"]), async a => tres.pools.create({ name: a.name }, AGENT), "build"),
+      "Create a new pool on a machine (default: the chosen pool's; in a project folder, shared with the project's group) and choose it.",
+      obj({ name: str("The pool's name (letters, digits, . _ -)."), machine: str("The machine (list_pools names them; local is this one).") }, ["name"]),
+      async a => tres.pools.create({ name: a.name, machine: a.machine }, AGENT), "build"),
+    tool("push_missing_problems", "build.push_missing", "pool",
+      "Send the problem files a far machine's dry run says it is missing, from this machine (through the user's ssh connection). Give their paths (problem_list).",
+      obj({ machine: str("The far machine (default: the chosen pool's)."), paths: strs("The problem files, repo-relative (problems/...).") }, ["paths"]),
+      async a => tres.build.pushMissing({ machine: a.machine, paths: a.paths }, AGENT), "build"),
   ];
 
   function systemPrompt(ctx) {
@@ -265,7 +270,8 @@ const tresAgentDef = (() => {
       case "load_selection": return `loaded the selection ${a.name}`;
       case "delete_selection": return `deleted the selection ${a.name}`;
       case "show_build_on_graph": return "showed the Build options on the graph";
-      case "create_pool": return `created the pool ${a.name}`;
+      case "create_pool": return `created the pool ${a.name}${a.machine ? ` on ${a.machine}` : ""}`;
+      case "push_missing_problems": return `pushed ${(a.paths || []).length} problem file(s)${a.machine ? ` to ${a.machine}` : ""}`;
       case "jobs_status": return `looked at the jobs${where}`;
       case "job_limits": return `read the job limits${where}`;
       case "job_submit": return `submitted ${a.count || 1} job(s)${where}`;

@@ -221,6 +221,9 @@ const tresBuild = (() => {
     if (!pv) { $("b-dry").textContent = "dry run: …"; return; }
     if (pv.error) { $("b-dry").textContent = `dry run: ${pv.error}`; return; }
     const e = pv.estimate || {};
+    const far = (tres.pools.current() || {}).machine;
+    $("b-push").hidden = !(pv.missing && pv.missing.length && far && far !== "local");
+    $("b-push").textContent = `Push the ${pv.missing ? pv.missing.length : 0} missing problem file(s) to ${far}`;
     $("b-dry").textContent = `${fmt(pv.new)} new, ${fmt(pv.already_done)} already done, ${fmt(pv.already_pending)} already pending`
       + (pv.deferred ? ` · ${fmt(pv.deferred)} deferred left out` : "") + (pv.missing.length ? ` · ${pv.missing.length} problem files missing` : "")
       + (e.solve_hours !== undefined ? ` · ≈ ${e.solve_hours < 1 ? fmt(Math.round(e.solve_hours * 60)) + " CPU minutes" : e.solve_hours.toFixed(1) + " CPU hours"}`
@@ -360,6 +363,15 @@ const tresBuild = (() => {
     $("b-graph").addEventListener("click", () => tres.build.showOnGraph({}, { via: "page" }).catch(e => note(String(e.message || e), true)));
     $("b-add").addEventListener("click", add);
     $("b-dryrun").addEventListener("click", () => dryRun());
+    $("b-push").addEventListener("click", async () => {
+      const missing = new Set((B.preview && B.preview.missing) || []);
+      const paths = B.library.problems.filter(p => missing.has(p.name)).map(p => p.path);
+      try {
+        const d = await tres.build.pushMissing({ paths }, { via: "page" });
+        note(`pushed ${d.files} problem file(s) to ${d.machine}`);
+        dryRun();
+      } catch (e) { note(String(e.message || e), true); }
+    });
     $("b-save").addEventListener("click", async () => {
       try { await tres.build.save({ name: $("b-selname").value.trim() }, { via: "page" }); note("saved"); listSelections(); }
       catch (e) { note(String(e.message || e), true); }

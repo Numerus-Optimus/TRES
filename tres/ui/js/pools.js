@@ -19,7 +19,8 @@ const tresPools = (() => {
   const SINCE = "tres-mc-last-event:";              // + machine:key: the last event seen there
 
   function line(x) {
-    const st = x.state === "running" ? `running, ${x.alive} runner${x.alive === 1 ? "" : "s"}` : x.state;
+    const st = x.unreachable ? `${x.state} when last seen; machine unreachable`
+      : x.state === "running" ? `running, ${x.alive} runner${x.alive === 1 ? "" : "s"}` : x.state;
     const n = x.done != null ? `, ${x.done} done, ${x.pending} to go` : "";
     const where = tres.state.machines.length > 1 ? ` [${x.ref.machine}]` : "";
     return `${x.name}${where} (${st}${n})`;
@@ -41,8 +42,11 @@ const tresPools = (() => {
     sel.disabled = !tres.state.pools.length;
     const info = cur && tres.poolInfo(cur);
     const running = tres.state.pools.filter(x => x.state === "running").length;
-    $("pool-state").textContent = !tres.state.pools.length ? "no pool yet"
-      : `${tres.state.pools.length} pool${tres.state.pools.length === 1 ? "" : "s"}, ${running} running`;
+    const down = tres.state.machines.filter(m => m.reachable === false);
+    $("pool-state").textContent = (!tres.state.pools.length ? "no pool yet"
+      : `${tres.state.pools.length} pool${tres.state.pools.length === 1 ? "" : "s"}, ${running} running`)
+      + down.map(m => ` · ${m.name} unreachable`).join("");
+    $("pool-state").title = down.map(m => `${m.name}: ${m.error}`).join("\n");
     $("pool-path").textContent = info ? info.path : "";
     $("pool-switch").classList.toggle("running", !!(info && info.state === "running"));
   }

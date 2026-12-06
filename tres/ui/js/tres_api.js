@@ -118,13 +118,14 @@ const tres = (() => {
       async ({ pool, attempt } = {}) => api(poolPath(parseRef(pool), `log?attempt=${encodeURIComponent(attempt)}`))),
     report: command("pools", "report", "A saved report's ranking (Markdown).",
       async ({ pool, name, stamp } = {}) => api(poolPath(parseRef(pool), `report?name=${encodeURIComponent(name)}&stamp=${encodeURIComponent(stamp)}`))),
-    create: command("pools", "create", "Create a pool on this machine (in a project folder it is shared with the project's group), then choose it.",
-      async ({ name } = {}, { via = "page" } = {}) => {
-        const d = await api("/api/pools", { method: "POST", body: { name, via } });
-        log("create", { value: d.name, pool: `local:${d.key}`, shared: d.shared }, via);
+    create: command("pools", "create", "Create a pool on a machine (default: the chosen pool's; in a project folder it is shared with the project's group), then choose it.",
+      async ({ name, machine } = {}, { via = "page" } = {}) => {
+        const m = machine || (state.pool && state.pool.machine) || "local";
+        const d = await api(`/api/m/${encodeURIComponent(m)}/pools`, { method: "POST", body: { name, via } });
+        log("create", { value: d.name, pool: `${m}:${d.key}`, shared: d.shared }, via);
         await pools.list();
-        await pools.choose({ pool: `local:${d.key}` }, { via: via === "agent" ? "agent" : "auto" });
-        emit("changed", { machine: "local", key: d.key });
+        await pools.choose({ pool: `${m}:${d.key}` }, { via: via === "agent" ? "agent" : "auto" });
+        emit("changed", { machine: m, key: d.key });
         return d;
       }),
   };
@@ -176,14 +177,16 @@ const tres = (() => {
       repeats: st.repeats ?? 1, again: !!st.again, tag: st.tag || "" };
   }
   const form = () => (window.tresBuild ? tresBuild.spec() : null);
+  // the library of the machine the work goes to (its problem files, its UNO)
+  const lib = what => `/api/m/${encodeURIComponent((state.pool && state.pool.machine) || "local")}/library/${what}`;
   const build = {
     addBody,
     sets: command("build", "sets", "The problem sets (problems/sets/*.json): name, description, how many problems, how many are on this machine.",
-      async () => api("/api/library/sets")),
+      async () => api(lib("sets"))),
     problems: command("build", "problems", "A problem set's problems: name, variables, constraints, CUTE class, best known objective, in UNO's benchmark subset, file here.",
-      async ({ set } = {}) => api(`/api/library/problems?set=${encodeURIComponent(set || "")}`)),
+      async ({ set } = {}) => api(lib(`problems?set=${encodeURIComponent(set || "")}`))),
     space: command("build", "space", "The configuration space: the six ingredients and their values, the presets, the deferred combinations, counts; and the default selection.",
-      async () => api("/api/library/space")),
+      async () => api(lib("space"))),
     form: command("build", "form", "What the Build form says now (problems, configurations, settings).",
       async () => { if (window.tresBuild) await tresBuild.ensure(); return form(); }),
     fill: command("build", "fill", "Set the Build form, whole or in part: problems {set, names | paths | null = all}, configs {matrix, presets, fixed, list, include_deferred}, settings {time_limit, threads, repeats, again, tag}.",
@@ -200,6 +203,14 @@ const tres = (() => {
           client_key: key || `${via}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}` }) });
         log("add", { value: (sp.settings || {}).tag, solves: d.solves, new_attempts: d.new_attempts, pool: refText(r) }, via);
         emit("changed", r);
+        return d;
+      }),
+    pushMissing: command("build", "push_missing", "Send problem files a far machine is missing (its dry run lists them) from this machine, through the user's ssh connection.",
+      async ({ machine, paths } = {}, { via = "page" } = {}) => {
+        const m = machine || (state.pool && state.pool.machine);
+        if (!m || m === "local") throw new Error("the chosen pool is on this machine: nothing to push");
+        const d = await api("/api/hub/push-problems", { method: "POST", body: { machine: m, paths } });
+        log("push", { value: `${d.files} problem file(s)`, machine: m }, via);
         return d;
       }),
     selections: command("build", "selections", "The saved Build selections (names).", async () => api("/api/selections")),
@@ -318,6 +329,7 @@ window.tres = tres;
 registerEventDescriber("pool", e => `chose the pool ${e.label || e.value} (${e.value})`);
 registerEventDescriber("order", e => `changed the order of ${e.pool}: ${e.change || e.value} (now version ${e.version})`);
 registerEventDescriber("add", e => `added work to ${e.pool}: tag ${e.value}, ${e.solves} solves (${e.new_attempts} new)`);
+registerEventDescriber("push", e => `pushed ${e.value} to ${e.machine}`);
 registerEventDescriber("runner", e => `${e.value} the runner ${e.runner} (${e.pool})`);
 registerEventDescriber("job", e => `${e.value} PBS job(s) ${(e.jobs || []).join(", ")} for ${e.pool}${e.hours ? ` (up to ${e.hours.toFixed(2)} node hours)` : ""}`);
 registerEventDescriber("limits", e => `changed the job limits of ${e.pool}: ${e.value} (version ${e.version})`);

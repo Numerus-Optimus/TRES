@@ -57,8 +57,11 @@ class Remote:
             raise PoolError(f"no open shared connection to {self.host!r}: please run "
                             f"`ssh {self.host}` in your own terminal and keep it open, then retry")
 
-    def run(self, command: str) -> subprocess.CompletedProcess:
-        return subprocess.run(shlex.split(self.ssh) + [command], capture_output=True, text=True)
+    def run(self, command: str, timeout: float = 300) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run(shlex.split(self.ssh) + [command], capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise PoolError(f"ssh {self.host}: no answer in {timeout:g} s")
 
     def mkdir(self, path: str, private: bool = False, dry: bool = False) -> None:
         if dry:                               # a dry run changes nothing on the cluster
@@ -76,7 +79,10 @@ class Remote:
 
     def rsync(self, args: list, *, dry: bool) -> tuple[int, list]:
         cmd = ["rsync", "-a", "--itemize-changes", "-e", self.rsh] + (["-n"] if dry else []) + args
-        r = subprocess.run(cmd, capture_output=True, text=True)
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+        except subprocess.TimeoutExpired:
+            raise PoolError("rsync took more than an hour; stopped")
         if r.returncode != 0:
             raise PoolError(f"rsync failed ({r.returncode}): {r.stderr.strip()[:500]}")
         changes = [ln for ln in r.stdout.splitlines() if ln and not ln.startswith(("cd", ".d"))]
@@ -131,10 +137,20 @@ def push_code(remote: Remote, *, yes, dry, delete=False) -> None:
         os.unlink(lst)
 
 
-def push_problems(remote: Remote, *, yes, dry, all_files=False) -> None:
+def push_problems(remote: Remote, *, yes, dry, all_files=False, only=None) -> int:
+    """The problems' .nl files (and CUTE's summary); `only`: just these repo-relative files under
+    problems/ (Build's "push the missing ones"). Returns how many files were sent."""
     dest = remote.cfg["cluster_checkout"].rstrip("/")
     remote.mkdir(dest + "/problems", dry=dry)
-    if all_files:
+    if only is not None:
+        root = (REPO_ROOT / "problems").resolve()
+        rel = []
+        for x in only:
+            f = (REPO_ROOT / str(x)).resolve()
+            if root not in f.parents or f.suffix != ".nl" or not f.is_file():
+                raise PoolError(f"not a problem file here: {x}")
+            rel.append(str(f.relative_to(REPO_ROOT)))
+    elif all_files:
         rel = ["problems/CUTE", "problems/HS_model"]
     else:
         rel = ["problems/CUTE/summary.csv"]
@@ -147,8 +163,8 @@ def push_problems(remote: Remote, *, yes, dry, all_files=False) -> None:
         fh.write("\n".join(rel) + "\n")
         lst = fh.name
     try:
-        args = ([f"--files-from={lst}", "-r"] if all_files else [f"--files-from={lst}"]) + KEEP_MODES
-        _push(remote, "problems", args + [f"{REPO_ROOT}/", remote.dest(dest + "/")], yes=yes, dry=dry)
+        args = ([f"--files-from={lst}", "-r"] if all_files and only is None else [f"--files-from={lst}"]) + KEEP_MODES
+        return _push(remote, "problems", args + [f"{REPO_ROOT}/", remote.dest(dest + "/")], yes=yes, dry=dry)
     finally:
         os.unlink(lst)
 
@@ -239,6 +255,7 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--delete", action="store_true")
     ap.add_argument("--all-files", action="store_true")
+    ap.add_argument("--only", nargs="+", metavar="FILE", help="problems: only these files (repo-relative, under problems/)")
     ap.add_argument("--meson")
     a = ap.parse_args(argv)
     try:
@@ -247,7 +264,7 @@ def main(argv=None) -> int:
         if a.what == "code":
             push_code(remote, yes=a.yes, dry=a.dry_run, delete=a.delete)
         elif a.what == "problems":
-            push_problems(remote, yes=a.yes, dry=a.dry_run, all_files=a.all_files)
+            push_problems(remote, yes=a.yes, dry=a.dry_run, all_files=a.all_files, only=a.only)
         elif a.what == "settings":
             push_settings(remote, yes=a.yes, dry=a.dry_run)
         elif a.what == "uno-src":
