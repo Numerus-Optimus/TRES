@@ -336,7 +336,8 @@ def run_mission(chrome: str, name: str) -> Checks:
             ssh = Path(tmp, "ssh")
             ssh.write_text(STAND_IN.replace("__STATE__", str(state)))
             ssh.chmod(0o755)
-            pbs_env = {"TRES_PUSH_SSH": f"{ssh} {{host}}", "TRES_PUSH_CHECK": f"{ssh} -O check {{host}}"}
+            pbs_env = {"TRES_PUSH_SSH": f"{ssh} {{host}}", "TRES_PUSH_CHECK": f"{ssh} -O check {{host}}",
+                       "UNO_AMPL_BIN": str(fake_bin(Path(tmp, "bin-new")))}      # the UNO new pools link (a send)
             os.environ["TRES_POOL_REGISTRY"] = str(state / "registry")
             make_fixture_pool(Path(tmp, "far"))
             os.environ["TRES_POOL_REGISTRY"] = str(Path(tmp, "registry"))

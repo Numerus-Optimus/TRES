@@ -485,10 +485,23 @@ aside.side {
                 <button type="button" id="mc-alerts">Desktop alerts</button>
                 <span id="mc-note" class="muted"></span></div>
             </div>
+            <h3>Where it runs</h3>
+            <div id="mc-place">
+              <div id="mc-place-here" class="muted"></div>
+              <div id="mc-send" class="mc-head" hidden>Send its work to
+                <select id="mc-send-to" aria-label="the machine to send the pool's work to"></select>
+                <label>as <input id="mc-send-name" size="18" aria-label="the pool's name there"></label>
+                <button type="button" id="mc-send-go">Send</button>
+                <span class="muted">(requests and order, never results; this pool stays here)</span></div>
+              <ul id="mc-sends" class="mc-events"></ul></div>
             <h3>Runners</h3><table id="mc-runners"></table>
+            <div id="mc-exited" class="mc-head muted" hidden></div>
             <div id="mc-here" class="mc-head" hidden>Start a runner on this machine:
               <label>cores <input id="mc-cores" type="number" min="1" value="4" style="width:60px"></label>
               <button type="button" id="mc-start">Start</button></div>
+            <div id="mc-anyway" class="mc-banner" hidden><span id="mc-anyway-text"></span>
+              <button type="button" id="mc-anyway-go">Run here anyway</button>
+              <button type="button" id="mc-anyway-no">Cancel</button></div>
             <div id="mc-pbs" hidden>
               <h3>Jobs</h3>
               <div id="mc-usage" class="muted"></div>

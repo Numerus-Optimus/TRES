@@ -10,7 +10,8 @@
 
 const tresMission = (() => {
   const $ = id => document.getElementById(id);
-  const M = { enabled: false, status: null, overview: null, events: [], alerts: [], live: null, liveMs: 1000 };
+  const M = { enabled: false, status: null, overview: null, events: [], alerts: [], live: null, liveMs: 1000,
+    showExited: false, sendFor: null };
 
   const el = (tag, text, cls) => {
     const e = document.createElement(tag);
@@ -102,11 +103,15 @@ const tresMission = (() => {
       span.append(el("span", `${k} `, "k"), el("strong", fmt(n)));
       oc.append(span);
     }
+    const gone = (s.runners || []).filter(r => r.state === "exited");      // folded: live runners first
+    const shown = (s.runners || []).filter(r => r.state !== "exited").concat(M.showExited ? gone : []);
     table("mc-runners", ["Runner", "State", "Running", "Done", "Pending", "Parked", "Rate/min", "Time left", "Seen", ""],
-      (s.runners || []).map(r => ({ cells: [`${r.runner}${tres.others(r.user) ? ` (${tres.others(r.user)})` : ""}`, r.silent ? `not updating (was ${r.state}); probably gone` : r.state,
+      shown.map(r => ({ cells: [`${r.runner}${tres.others(r.user) ? ` (${tres.others(r.user)})` : ""}`, r.silent ? `not updating (was ${r.state}); probably gone` : r.state,
         r.silent ? "" : `${(r.running || []).length}/${r.cores}`,
         (r.counts || {}).done, (r.counts || {}).pending, (r.counts || {}).parked, r.rate_per_min,
         r.eta_s ? minutes(r.eta_s) : "", r.age_s != null ? `${Math.round(r.age_s)} s ago` : "", runnerActions(r)] })));
+    renderExited(gone, s.cleared || 0);
+    renderPlace(s);
     table("mc-requests", ["Request", "Tags", "Size", "Progress", "By"],
       (o.requests || []).slice().reverse().map(x => {
         const box = el("span");
@@ -169,6 +174,90 @@ const tresMission = (() => {
       ? `The TRES helper refuses this page's session token (${msg}): it was restarted with a new one; open the link it printed.`
       : `The TRES helper is not answering (${msg}). Start it with python -m tres.ui.serve and open the link it prints; `
         + `this page tries again every ${Math.round(tresPools.P.pollMs / 1000)} s. The runners do not need it.`;
+  }
+
+  // ---- exited runners: folded under one line, cleared on request (their records stay) ----
+  function renderExited(gone, cleared) {
+    const box = $("mc-exited");
+    box.replaceChildren();
+    box.hidden = !gone.length && !cleared;
+    if (gone.length) {
+      const t = button(`${gone.length} exited runner(s) ${M.showExited ? "▾" : "▸"}`, () => {
+        M.showExited = !M.showExited;
+        if (M.overview) renderOverview(M.overview);
+      }, M.showExited ? "hide them" : "show them");
+      t.className = "linkish";
+      t.id = "mc-exited-toggle";
+      const clear = button("Clear", () => act(() => tres.runners.clear({}, { via: "page" }),
+        d => `cleared ${d.cleared.length} exited runner(s) from the table (their records stay in the pool)`),
+        "take the exited runners out of this table; their records stay in the pool");
+      clear.id = "mc-exited-clear";
+      box.append(t, " ", clear);
+    }
+    if (cleared) box.append(el("span", `${gone.length ? " · " : ""}${cleared} cleared earlier`));
+  }
+
+  // ---- where the pool runs, and sending its work to another machine (tres/ui/send.py) ----
+  /** A machine named in a send record, as the page names it: a hub machine, or "local" when it
+   *  is this helper's own host; null when this page cannot reach it. */
+  function machineOf(name) {
+    const ms = tres.state.machines || [];
+    if (name !== "local" && ms.some(m => m.name === name)) return name;
+    return ms.some(m => m.name === "local" && m.host && m.host === name) ? "local" : null;
+  }
+
+  function openButton(machine, key) {
+    const m = machineOf(machine);
+    if (!m || !tres.poolInfo({ machine: m, key })) return null;
+    const b = button("Open", () => tres.pools.choose({ pool: { machine: m, key } }, { via: "page" }).catch(e => note(String(e.message || e), true)),
+      "show that pool");
+    b.className = "linkish";
+    return b;
+  }
+
+  function renderPlace(s) {
+    const r = tres.pools.current() || { machine: "local" };
+    const ms = tres.state.machines || [];
+    const here = ms.find(m => m.name === r.machine) || {};
+    $("mc-place-here").textContent = `This pool is on ${r.machine === "local" ? `this machine${here.host ? ` (${here.host})` : ""}` : r.machine}`
+      + (M.jobs ? (M.jobs.pbs ? ": it runs there in PBS jobs (below)." : ": it runs there with runners (below).") : ".");
+    const others = ms.filter(m => m.name !== r.machine && m.reachable !== false);
+    $("mc-send").hidden = !others.length;
+    const sel = $("mc-send-to"), key = tres.refText(r);
+    if (document.activeElement !== sel) {
+      const was = sel.value;
+      sel.replaceChildren(...others.map(m => { const o = el("option", m.name === "local" ? `this machine${m.host ? ` (${m.host})` : ""}` : m.name); o.value = m.name; return o; }));
+      if (others.some(m => m.name === was)) sel.value = was;
+    }
+    const nm = $("mc-send-name");
+    if (M.sendFor !== key && document.activeElement !== nm) { nm.value = s.name || ""; M.sendFor = key; }
+    const ul = $("mc-sends");
+    ul.replaceChildren();
+    const when = t => (t || "").replace("T", " ").slice(0, 16);
+    (s.sent || []).slice().reverse().forEach(x => {
+      const to = x.to || {};
+      const li = el("li", `${when(x.time)} sent to ${to.machine}:${to.name} by ${tres.who(x.user)}${x.via ? ` via ${x.via}` : ""}: `
+        + `${x.requests} new request(s)${x.already ? `, ${x.already} already there` : ""}, ${fmt(x.solves)} solves `);
+      const b = openButton(to.machine, to.key);
+      if (b) li.append(b);
+      ul.append(li);
+    });
+    (s.received || []).slice().reverse().forEach(x => {
+      const f = x.from || {};
+      const li = el("li", `${when(x.time)} work came from ${f.machine}:${f.name} (${x.requests} request(s), order ${x.order}) `);
+      const b = openButton(f.machine, f.key);
+      if (b) li.append(b);
+      ul.append(li);
+    });
+  }
+
+  function send() {
+    const to = $("mc-send-to").value, name = $("mc-send-name").value.trim();
+    note(`sending to ${to}…`);
+    return act(() => tres.pools.send({ to, name: name || undefined }, { via: "page" }),
+      d => `sent to ${d.machine}:${d.name}: ${d.requests} new request(s), ${fmt(d.solves)} solves`
+        + `${d.created ? " (a new pool there)" : `${d.already ? `, ${d.already} already there` : ""} (the order there kept)`}`
+        + `${d.problems_pushed ? `; ${d.problems_pushed} problem file(s) pushed` : ""}. Open it from the list above, then run it there.`);
   }
 
   // ---- runners here and PBS jobs ----
@@ -288,21 +377,32 @@ const tresMission = (() => {
       if (window.Notification) note(`desktop alerts: ${await Notification.requestPermission()}`);
     });
     $("mc-liveclose").addEventListener("click", closeLive);
-    $("mc-start").addEventListener("click", () => act(() => tres.runners.start({ cores: Number($("mc-cores").value) || 1 }, { via: "page" }),
-      d => `started ${d.runner} (${d.cores} cores)`));
+    const startHere = anyway => act(() => tres.runners.start({ cores: Number($("mc-cores").value) || 1, anyway }, { via: "page" }),
+      d => `started ${d.runner} (${d.cores} cores)`);
+    $("mc-start").addEventListener("click", () => {
+      const sent = (M.status && M.status.sent) || [];
+      if (!sent.length) return startHere(false);
+      const last = sent[sent.length - 1], to = last.to || {};
+      $("mc-anyway-text").textContent = `This pool's work was sent to ${to.machine}:${to.name} (${(last.time || "").replace("T", " ").slice(0, 16)}) `
+        + "to run there. Start a runner here too? ";
+      $("mc-anyway").hidden = false;
+    });
+    $("mc-anyway-go").addEventListener("click", () => { $("mc-anyway").hidden = true; startHere(true); });
+    $("mc-anyway-no").addEventListener("click", () => { $("mc-anyway").hidden = true; });
+    $("mc-send-go").addEventListener("click", send);
     $("mc-submit").addEventListener("click", () => act(() => tres.jobs.submit({ count: Number($("mc-submit-n").value) || 1 }, { via: "page" }),
       d => `submitted ${d.submitted.map(x => x.job).join(", ")} (up to ${d.submitted.reduce((t, x) => t + x.node_hours, 0).toFixed(2)} node hours)`
         + ((d.refused || []).length ? `; then refused: ${d.refused[0]}` : "")));
     $("mc-l-save").addEventListener("click", saveLimits);
     tres.on("overview", o => { if (o && tresShell.active() === "home") loadJobs(); });
-    tres.on("pool", () => { M.jobs = null; });
+    tres.on("pool", () => { M.jobs = null; M.showExited = false; $("mc-anyway").hidden = true; });
     tres.on("overview", onOverview);
     tres.on("helper", onHelper);
     tres.on("alerts", list => showAlerts(list, true));
     tres.on("error", e => note(String((e && e.message) || e), true));
   }
 
-  Object.assign(M, { start, openLive, openReport, flip, loadJobs, tick: f => tresPools.tick(f) });
+  Object.assign(M, { start, openLive, openReport, flip, loadJobs, send, machineOf, tick: f => tresPools.tick(f) });
   return M;
 })();
 window.tresMission = tresMission;

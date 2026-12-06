@@ -1,6 +1,6 @@
 ---
 name: jobs
-description: Running a pool: starting, stopping and draining runners on this machine, and on a cluster (Improv) submitting, draining and stopping PBS jobs within the pool's limits and node-hour caps. Load it before any of these.
+description: Running a pool: where it runs (sending a pool's work to another machine), starting, stopping, draining and clearing runners on this machine, and on a cluster (Improv) submitting, draining and stopping PBS jobs within the pool's limits and node-hour caps. Load it before any of these.
 load: on_demand
 ---
 # Runners and jobs
@@ -9,6 +9,19 @@ load: on_demand
 cores. On a cluster (Improv, PBS) runners never run on the login node: **jobs** run them, each one
 node for its walltime, and each spends up to that walltime in **node hours**, from the project's
 allocation. `jobs_status` says which kind this machine has.
+
+**Build here, choose later where it runs.** A pool lives on one machine and runs there. The user
+can build it on the workstation and later **send** it (`send_pool`) to another machine (Improv),
+or the other way: its requests and order go into a pool of the same name there (never results;
+the order's pause and stop stay behind); problem files the far machine lacks are pushed from
+this one. The pool here stays, marked sent (`pool_overview`'s `sent_to`). Sending again sends
+only the new requests and keeps the order there. After a send, run the pool *there*: choose it
+(`choose_pool`) and start a runner or submit jobs there, as the user asks. `runner_start` on a
+pool sent elsewhere is refused unless `anyway`: use that only when the user asks to run it here
+too (the two machines' results are never mixed: each pool keeps its own).
+
+**Exited runners** stay in a pool's table until cleared: `clear_runners` takes them out (their
+records stay); do it when the user asks.
 
 **Limits** (`job_limits`, set by people only; you cannot change them, and must not try another
 way): at most N jobs at once, a node-hour cap for the pool and a total cap across the user's pools,

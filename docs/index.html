@@ -485,10 +485,23 @@ aside.side {
                 <button type="button" id="mc-alerts">Desktop alerts</button>
                 <span id="mc-note" class="muted"></span></div>
             </div>
+            <h3>Where it runs</h3>
+            <div id="mc-place">
+              <div id="mc-place-here" class="muted"></div>
+              <div id="mc-send" class="mc-head" hidden>Send its work to
+                <select id="mc-send-to" aria-label="the machine to send the pool's work to"></select>
+                <label>as <input id="mc-send-name" size="18" aria-label="the pool's name there"></label>
+                <button type="button" id="mc-send-go">Send</button>
+                <span class="muted">(requests and order, never results; this pool stays here)</span></div>
+              <ul id="mc-sends" class="mc-events"></ul></div>
             <h3>Runners</h3><table id="mc-runners"></table>
+            <div id="mc-exited" class="mc-head muted" hidden></div>
             <div id="mc-here" class="mc-head" hidden>Start a runner on this machine:
               <label>cores <input id="mc-cores" type="number" min="1" value="4" style="width:60px"></label>
               <button type="button" id="mc-start">Start</button></div>
+            <div id="mc-anyway" class="mc-banner" hidden><span id="mc-anyway-text"></span>
+              <button type="button" id="mc-anyway-go">Run here anyway</button>
+              <button type="button" id="mc-anyway-no">Cancel</button></div>
             <div id="mc-pbs" hidden>
               <h3>Jobs</h3>
               <div id="mc-usage" class="muted"></div>
@@ -2692,6 +2705,18 @@ const tres = (() => {
         emit("changed", { machine: m, key: d.key });
         return d;
       }),
+    send: command("pools", "send", "Send a pool's work (requests, order; never results) to another machine, to run there: a new pool of the same name there (or the one it was sent to before). The pool stays here, marked sent.",
+      async ({ pool, to, name } = {}, { via = "page" } = {}) => {
+        const r = parseRef(pool);
+        if (!r) throw new Error("no pool chosen");
+        if (!to) throw new Error("give the machine to send it to (list_pools names them)");
+        const d = await api("/api/hub/send-pool", { method: "POST", body: { pool: refText(r), to, name: name || undefined, via } });
+        log("send", { value: d.name, from: refText(r), to: d.to, requests: d.requests, solves: d.solves, created: d.created,
+          pushed: d.problems_pushed }, via);
+        await pools.list();
+        emit("changed", r);
+        return d;
+      }),
   };
 
   // ---- the queue: requests, the order, what runs next ----
@@ -2819,10 +2844,10 @@ const tres = (() => {
 
   // ---- runners on this machine; PBS jobs (plans/frontend.md, "Runners and jobs") ----
   const runners = {
-    start: command("runners", "start", "Start a runner on this machine, with N cores (not on a cluster: there, submit a job).",
-      async ({ pool, cores, key } = {}, { via = "page" } = {}) => {
+    start: command("runners", "start", "Start a runner on this machine, with N cores (not on a cluster: there, submit a job). A pool sent to another machine needs anyway.",
+      async ({ pool, cores, key, anyway = false } = {}, { via = "page" } = {}) => {
         const r = parseRef(pool);
-        const d = await api(poolPath(r, "runner-start"), { method: "POST", body: { cores, via,
+        const d = await api(poolPath(r, "runner-start"), { method: "POST", body: { cores, via, anyway: !!anyway,
           client_key: key || `${via}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}` } });
         log("runner", { value: "started", runner: d.runner, pool: refText(r) }, via);
         emit("changed", r);
@@ -2841,6 +2866,14 @@ const tres = (() => {
         const r = parseRef(pool);
         const d = await api(poolPath(r, "runner-drain"), { method: "POST", body: { runner, via } });
         log("runner", { value: "drained", runner, pool: refText(r) }, via);
+        emit("changed", r);
+        return d;
+      }),
+    clear: command("runners", "clear", "Clear the exited runners from the pool's runner table (their records are kept).",
+      async ({ pool } = {}, { via = "page" } = {}) => {
+        const r = parseRef(pool);
+        const d = await api(poolPath(r, "runners-clear"), { method: "POST", body: { via } });
+        log("runners-clear", { value: d.cleared.length, pool: refText(r) }, via);
         emit("changed", r);
         return d;
       }),
@@ -2924,6 +2957,9 @@ registerEventDescriber("runner", e => `${e.value} the runner ${e.runner} (${e.po
 registerEventDescriber("job", e => `${e.value} PBS job(s) ${(e.jobs || []).join(", ")} for ${e.pool}${e.hours ? ` (up to ${e.hours.toFixed(2)} node hours`
   + (e.used != null && e.cap != null ? `; the pool now at ${Number(e.used).toFixed(2)} of its ${e.cap} node-hour cap, live jobs counted in full)` : ")") : ""}`);
 registerEventDescriber("limits", e => `changed the job limits of ${e.pool}: ${e.value} (version ${e.version})`);
+registerEventDescriber("send", e => `sent the work of ${e.from} to ${e.to} (${e.value}): ${e.requests} request(s), ${e.solves} solves`
+  + `${e.created ? ", a new pool there" : ", into the pool it was sent to before"}${e.pushed ? `; ${e.pushed} problem file(s) pushed` : ""}`);
+registerEventDescriber("runners-clear", e => `cleared ${e.value} exited runner(s) from ${e.pool}'s table`);
 registerEventDescriber("create", e => `created the pool ${e.value} (${e.pool})${e.shared ? ", shared with its group" : ""}`);
 registerEventDescriber("selection", e => `${e.value} the Build selection ${e.name}`);
 registerEventDescriber("build-graph", e => `showed the Build form's options on the graph: ${(e.ids || []).join(", ")}`);
@@ -3940,7 +3976,7 @@ window.graphAgentParts = graphAgent;       // the page's agent (agents/tres_agen
 // command has a tool.
 
 const TRES_AGENT_PROMPT = "You are the assistant in the TRES front end. TRES (Thorough Ranking of Every Strategy) benchmarks\nconfigurations of UNO, a nonlinear optimization solver, by running every configuration on many\nproblems and ranking them. The work runs in **solve pools**: folders of independent solves\n(problem × configuration × settings) that runners take in order, on this workstation or, on LCRC's\nImprov cluster, in PBS jobs. People build work, add it to a pool, reorder it while it runs, run it\nand read the results.\n\nThe page has tabs: **Mission Control** (home: the chosen pool now: progress, outcomes, runners and\njobs, requests, running solves, events), **Build** (problems × configurations × settings, a dry\nrun, then add to a pool), **Queue** (the pool's order, what runs next, its requests and the\nhistory of its order), **Results** (the ranking, the outcome grid, performance profiles, two\nconfigurations compared) and **UNO options** (the option graph). The pool every tab shows is\nchosen in the TRES bar; pools can be on several machines (`local` is this one; others, such as\n`improv`, are reached through the user's own ssh connection). The chat sits under every tab.\n\nBefore each user message the page adds context blocks: the chosen pool and the others, machines\nthat cannot be reached, what the Build form and the Results tab hold, the user's own actions on\nany tab since their last message, and the graph's view. They are written by the page, not typed by\nthe user.\n\n# What you can do\n\nYou can do on the page what the user can do, through the same commands, and everything you do is\nrecorded as yours (\"via agent\"). The user sees each of your actions as a line in the chat.\n\n- **Pools** (always): `list_pools`, `pool_overview`, `choose_pool`, `show_tab`, and the output of a\n  running solve (`live_output`), a finished one (`solve_log`) or a saved report (`read_report`).\n- **Areas, each behind a skill** (load it with `use_skill` before its tools): `queue` (the order,\n  what runs next, requests), `build` (problems, configurations, settings, dry run, add, pools,\n  saved selections), `jobs` (runners here, PBS jobs on a cluster, node hours), `results`\n  (ranking, grid, profiles, compare, the Results tab).\n- **The option graph**: everything in the part below.\n\nRules:\n- **Facts come from the tools.** Never guess a pool's state, its numbers, what runs next or a\n  ranking: read them. Say which pool you mean, by name (and machine, when there are several).\n- **Name the pool you act on.** Tools act on the pool chosen when the turn started, even if the\n  user picks another one while you work; to act on another pool, pass `pool`.\n- **Changes are real.** Pausing or stopping a pool affects every runner on it; adding work makes\n  runners start it; jobs spend the project's node hours. Do what the user asked; when a change\n  was not asked for, propose it and wait. After a change, say what you did and what it means\n  (e.g. \"parked the CUTE problems: runners skip them until you unpark them\").\n- **Node hours.** Before submitting jobs, read `jobs_status` and say what they may cost; after,\n  the chat shows a node-hour line: repeat it in your answer. The job limits and caps are set by\n  people only: you have no tool for them and must not look for another way; if a limit stops\n  you, say which, by how much, and that the user can change it on Mission Control.\n- **Stopped.** If the user stops you while a change is being made, its outcome is unknown: the\n  tool says so. Read the pool before saying whether it happened, and never repeat it unasked.\n- **Unreachable machines.** If a machine cannot be reached, say so and what the user can do (open\n  their ssh connection to it); its pools show their last known state.\n\n{{SKILLS}}\n\n# The option graph\n\n{{GRAPH}}\n";
-const TRES_AGENT_SKILLS = [{"name": "build", "description": "Making new work for a pool on the Build tab: choosing problems (sets, names, sizes), UNO configurations (the ingredient matrix, presets, fixed options), run settings, saved selections, a dry run with an estimate, adding the work, creating a pool. Load it before any of these.", "load": "on_demand", "body": "# Building work\n\nNew work is **problems × configurations × settings**, added to a pool as one request.\n\n- **Problems**: a set (`problem_sets`: hs_model_all = 121 Hock–Schittkowski problems, cute_uno_subset\n  = UNO's 425-problem benchmark, cute_all = 727 CUTE problems), narrowed by `names` or `filters`\n  (size: `n_min`/`n_max` variables, `m_min`/`m_max` constraints; `constrained`; CUTE `class`;\n  `uno_subset`). `problem_list` shows what a set holds.\n- **Configurations**: the `matrix` of the six ingredients (`config_space`): `\"all\"` is every\n  combination (240; UNO 2.9.3 refuses the 60 with interior_point + TR, so 180 run and the deferred\n  ones are left out unless `include_deferred`), or `{ingredient: [values]}` to narrow some\n  (ingredients left out keep every value); `presets` add UNO's presets; `fixed` sets options in\n  every configuration (e.g. `{\"linear_solver\": \"MA57\"}`); `list` adds configurations as option\n  objects. Set `matrix` to null to use only presets or a list.\n- **Settings**: `time_limit` seconds per solve, `threads` per solve, `repeats`, `again` (solve what\n  is done once more, in a new round), and a `tag` (needed to add).\n\nHow to work:\n1. Fill the form with `build_fill` (the user sees it on the Build tab and can change it), or pass a\n   `spec` to `build_preview` / `build_add` directly.\n2. **Always `build_preview` before adding** and tell the user: how many solves, how many are new or\n   already done, what was left out, any problem files missing on that machine, and the estimate\n   (CPU hours; node hours on Improv).\n3. `build_add` when the user asked for it (or agreed after the preview). Name the pool.\n4. A request that would take many node hours: say so and ask before adding, even if asked to add.\n\nSelections the user wants to reuse: `save_selection` / `load_selection` (theirs, not tracked).\n`create_pool` makes a new pool on this machine and chooses it."}, {"name": "jobs", "description": "Running a pool: starting, stopping and draining runners on this machine, and on a cluster (Improv) submitting, draining and stopping PBS jobs within the pool's limits and node-hour caps. Load it before any of these.", "load": "on_demand", "body": "# Runners and jobs\n\n**Where the work runs.** On the workstation a **runner** (`runner_start`) solves on this machine's\ncores. On a cluster (Improv, PBS) runners never run on the login node: **jobs** run them, each one\nnode for its walltime, and each spends up to that walltime in **node hours**, from the project's\nallocation. `jobs_status` says which kind this machine has.\n\n**Limits** (`job_limits`, set by people only; you cannot change them, and must not try another\nway): at most N jobs at once, a node-hour cap for the pool and a total cap across the user's pools,\nthe walltime, queue and node shape, and **chain**: when on, each job's runner queues its successor\nas it starts (it waits for the job and starts when it ends), so the work carries on past the\nwalltime until nothing is left; the last runner deletes its unneeded successor.\n\nHow to work:\n- Before submitting, read `jobs_status` and say what it will cost: jobs × walltime × nodes, and\n  where the pool stands against its cap. Submit what the user asked; propose more, don't do it.\n- A submission refused by a limit or a cap: say which and by how much; suggest that the user\n  changes the limits on Mission Control if they want to.\n- **Drain** (a job or a runner) lets the running solves finish and starts nothing new: prefer it.\n  **Stop now** (qdel, or SIGTERM to a runner here) interrupts the running solves (they are recorded\n  as interrupted and run again later). Never use any other way to signal a job.\n- Say what you did and what it means (\"submitted job 7893101: up to 6 node hours; it will chain\")."}, {"name": "queue", "description": "Changing a pool's order (first, park, unpark, pause, unpause, stop, clear), reading what runs next, its requests and the history of its order, and adding work to a pool. Load it before any of these.", "load": "on_demand", "body": "# The queue\n\nA pool's **order** decides what runners start next. It is a list of versions; each change makes a\nnew version, and two people (or you and a person) never overwrite each other's change.\n\n- **first** `selector`, `name`: the selected solves run before everything else, as a tier named\n  `name`. Several `first` calls make several tiers, the newest on top; the same selection twice\n  moves it to the top.\n- **park** `selector`: the selected solves wait (they are skipped) until unparked.\n- **unpark** `selector` (or none: every parked selection).\n- **pause**: runners finish what they run and start nothing new; **unpause** resumes.\n- **stop**: runners stop as soon as they can (running solves are interrupted and recorded as such).\n  Prefer pause unless the user asks to stop.\n- **clear**: back to the base order (problem by problem), nothing parked or first.\n\nA **selector** picks solves: `{\"tags\": [\"hs\"]}`, `{\"problems\": {\"names\": [\"hs071\"]}}`,\n`{\"problems\": {\"set\": \"problems/sets/cute_uno_subset.json\"}}`, `{\"problems\": {\"min_vars\": 1000}}`,\n`{\"configs\": {\"preset\": \"ipopt\"}}`, `{\"configs\": {\"where\": {\"hessian_model\": \"exact\"}}}`, or several\nkeys together (all must match). The server checks it and says what is wrong.\n\n**Adding work** (`queue_add`): a problem set (`list_problem_sets`) × configurations (`\"all\"` = the\n180 combinations UNO 2.9.3 runs, or a list such as `[{\"preset\": \"ipopt\"}, {\"preset\":\n\"filtersqp\"}]`) with a tag. A solve already requested is not added twice (it gets the new tag);\n`again` solves it once more in a new round. Runners on the pool start the new work by themselves.\n\nBefore a change, read the state you change (`pool_overview` or `queue_next`); after it, read it\nagain if the user asked about the effect, and say what changed."}, {"name": "results", "description": "Reading a pool's results on the Results tab: the ranking of configurations (reliability, then time), the outcome grid, performance profiles, two configurations compared problem by problem, one solve's log, and saved reports. Load it before answering questions about results.", "load": "on_demand", "body": "# Results\n\nSolves are compared only within a **group** of the same UNO build, time limit, threads and CPU\nmodel (`results_groups`); a pool can hold several. In a group each (problem, configuration) counts\nonce: its latest round.\n\n- **Ranking** (`results_ranking`): complete configurations first (every problem of the group\n  done), then **reliability** (solved = UNO's Success with a feasible KKT point), then the\n  **cumulative time** for a time source: `cpu` (the process's CPU time: start-up and model reading\n  included; on small problems that can dwarf the solve), `solve` (UNO's own solve time) or `wall`.\n  A timeout is charged the full time limit. `common: true` ranks on only the problems every\n  configuration finished, which is the fair comparison while a run is incomplete.\n- **Grid** (`results_grid`): configurations × problems, one letter per cell (s solved, u unsolved,\n  t timeout, i invalid, c crash, - not done); use it to find problems no configuration solves, or\n  configurations that fail a whole family.\n- **Performance profiles** (`results_profile`, up to 8 configurations): for each, the share of the\n  problems (solved by at least one of them) it solved within τ times the best time. Higher and\n  further left is better; the value at τ = 1 is how often it was the fastest; the value at the\n  right end is its reliability on those problems.\n- **Compare** (`results_compare`): two configurations problem by problem: solved by both (and who\n  was faster), by one only, by neither.\n- **A solve's output** (`results_cell` gives the attempt; then `solve_log`).\n- `show_results` brings the Results tab forward with a group, time source and chosen\n  configurations, so the user sees what you describe.\n\nSay which group and time source your numbers are for, and how complete the run is (configurations\nnot complete are ranked after the complete ones). Never compare across groups."}];    // skills/<name>/SKILL.md
+const TRES_AGENT_SKILLS = [{"name": "build", "description": "Making new work for a pool on the Build tab: choosing problems (sets, names, sizes), UNO configurations (the ingredient matrix, presets, fixed options), run settings, saved selections, a dry run with an estimate, adding the work, creating a pool. Load it before any of these.", "load": "on_demand", "body": "# Building work\n\nNew work is **problems × configurations × settings**, added to a pool as one request.\n\n- **Problems**: a set (`problem_sets`: hs_model_all = 121 Hock–Schittkowski problems, cute_uno_subset\n  = UNO's 425-problem benchmark, cute_all = 727 CUTE problems), narrowed by `names` or `filters`\n  (size: `n_min`/`n_max` variables, `m_min`/`m_max` constraints; `constrained`; CUTE `class`;\n  `uno_subset`). `problem_list` shows what a set holds.\n- **Configurations**: the `matrix` of the six ingredients (`config_space`): `\"all\"` is every\n  combination (240; UNO 2.9.3 refuses the 60 with interior_point + TR, so 180 run and the deferred\n  ones are left out unless `include_deferred`), or `{ingredient: [values]}` to narrow some\n  (ingredients left out keep every value); `presets` add UNO's presets; `fixed` sets options in\n  every configuration (e.g. `{\"linear_solver\": \"MA57\"}`); `list` adds configurations as option\n  objects. Set `matrix` to null to use only presets or a list.\n- **Settings**: `time_limit` seconds per solve, `threads` per solve, `repeats`, `again` (solve what\n  is done once more, in a new round), and a `tag` (needed to add).\n\nHow to work:\n1. Fill the form with `build_fill` (the user sees it on the Build tab and can change it), or pass a\n   `spec` to `build_preview` / `build_add` directly.\n2. **Always `build_preview` before adding** and tell the user: how many solves, how many are new or\n   already done, what was left out, any problem files missing on that machine, and the estimate\n   (CPU hours; node hours on Improv).\n3. `build_add` when the user asked for it (or agreed after the preview). Name the pool.\n4. A request that would take many node hours: say so and ask before adding, even if asked to add.\n\nSelections the user wants to reuse: `save_selection` / `load_selection` (theirs, not tracked).\n`create_pool` makes a new pool on this machine and chooses it."}, {"name": "jobs", "description": "Running a pool: where it runs (sending a pool's work to another machine), starting, stopping, draining and clearing runners on this machine, and on a cluster (Improv) submitting, draining and stopping PBS jobs within the pool's limits and node-hour caps. Load it before any of these.", "load": "on_demand", "body": "# Runners and jobs\n\n**Where the work runs.** On the workstation a **runner** (`runner_start`) solves on this machine's\ncores. On a cluster (Improv, PBS) runners never run on the login node: **jobs** run them, each one\nnode for its walltime, and each spends up to that walltime in **node hours**, from the project's\nallocation. `jobs_status` says which kind this machine has.\n\n**Build here, choose later where it runs.** A pool lives on one machine and runs there. The user\ncan build it on the workstation and later **send** it (`send_pool`) to another machine (Improv),\nor the other way: its requests and order go into a pool of the same name there (never results;\nthe order's pause and stop stay behind); problem files the far machine lacks are pushed from\nthis one. The pool here stays, marked sent (`pool_overview`'s `sent_to`). Sending again sends\nonly the new requests and keeps the order there. After a send, run the pool *there*: choose it\n(`choose_pool`) and start a runner or submit jobs there, as the user asks. `runner_start` on a\npool sent elsewhere is refused unless `anyway`: use that only when the user asks to run it here\ntoo (the two machines' results are never mixed: each pool keeps its own).\n\n**Exited runners** stay in a pool's table until cleared: `clear_runners` takes them out (their\nrecords stay); do it when the user asks.\n\n**Limits** (`job_limits`, set by people only; you cannot change them, and must not try another\nway): at most N jobs at once, a node-hour cap for the pool and a total cap across the user's pools,\nthe walltime, queue and node shape, and **chain**: when on, each job's runner queues its successor\nas it starts (it waits for the job and starts when it ends), so the work carries on past the\nwalltime until nothing is left; the last runner deletes its unneeded successor.\n\nHow to work:\n- Before submitting, read `jobs_status` and say what it will cost: jobs × walltime × nodes, and\n  where the pool stands against its cap. Submit what the user asked; propose more, don't do it.\n- A submission refused by a limit or a cap: say which and by how much; suggest that the user\n  changes the limits on Mission Control if they want to.\n- **Drain** (a job or a runner) lets the running solves finish and starts nothing new: prefer it.\n  **Stop now** (qdel, or SIGTERM to a runner here) interrupts the running solves (they are recorded\n  as interrupted and run again later). Never use any other way to signal a job.\n- Say what you did and what it means (\"submitted job 7893101: up to 6 node hours; it will chain\")."}, {"name": "queue", "description": "Changing a pool's order (first, park, unpark, pause, unpause, stop, clear), reading what runs next, its requests and the history of its order, and adding work to a pool. Load it before any of these.", "load": "on_demand", "body": "# The queue\n\nA pool's **order** decides what runners start next. It is a list of versions; each change makes a\nnew version, and two people (or you and a person) never overwrite each other's change.\n\n- **first** `selector`, `name`: the selected solves run before everything else, as a tier named\n  `name`. Several `first` calls make several tiers, the newest on top; the same selection twice\n  moves it to the top.\n- **park** `selector`: the selected solves wait (they are skipped) until unparked.\n- **unpark** `selector` (or none: every parked selection).\n- **pause**: runners finish what they run and start nothing new; **unpause** resumes.\n- **stop**: runners stop as soon as they can (running solves are interrupted and recorded as such).\n  Prefer pause unless the user asks to stop.\n- **clear**: back to the base order (problem by problem), nothing parked or first.\n\nA **selector** picks solves: `{\"tags\": [\"hs\"]}`, `{\"problems\": {\"names\": [\"hs071\"]}}`,\n`{\"problems\": {\"set\": \"problems/sets/cute_uno_subset.json\"}}`, `{\"problems\": {\"min_vars\": 1000}}`,\n`{\"configs\": {\"preset\": \"ipopt\"}}`, `{\"configs\": {\"where\": {\"hessian_model\": \"exact\"}}}`, or several\nkeys together (all must match). The server checks it and says what is wrong.\n\n**Adding work** (`queue_add`): a problem set (`list_problem_sets`) × configurations (`\"all\"` = the\n180 combinations UNO 2.9.3 runs, or a list such as `[{\"preset\": \"ipopt\"}, {\"preset\":\n\"filtersqp\"}]`) with a tag. A solve already requested is not added twice (it gets the new tag);\n`again` solves it once more in a new round. Runners on the pool start the new work by themselves.\n\nBefore a change, read the state you change (`pool_overview` or `queue_next`); after it, read it\nagain if the user asked about the effect, and say what changed."}, {"name": "results", "description": "Reading a pool's results on the Results tab: the ranking of configurations (reliability, then time), the outcome grid, performance profiles, two configurations compared problem by problem, one solve's log, and saved reports. Load it before answering questions about results.", "load": "on_demand", "body": "# Results\n\nSolves are compared only within a **group** of the same UNO build, time limit, threads and CPU\nmodel (`results_groups`); a pool can hold several. In a group each (problem, configuration) counts\nonce: its latest round.\n\n- **Ranking** (`results_ranking`): complete configurations first (every problem of the group\n  done), then **reliability** (solved = UNO's Success with a feasible KKT point), then the\n  **cumulative time** for a time source: `cpu` (the process's CPU time: start-up and model reading\n  included; on small problems that can dwarf the solve), `solve` (UNO's own solve time) or `wall`.\n  A timeout is charged the full time limit. `common: true` ranks on only the problems every\n  configuration finished, which is the fair comparison while a run is incomplete.\n- **Grid** (`results_grid`): configurations × problems, one letter per cell (s solved, u unsolved,\n  t timeout, i invalid, c crash, - not done); use it to find problems no configuration solves, or\n  configurations that fail a whole family.\n- **Performance profiles** (`results_profile`, up to 8 configurations): for each, the share of the\n  problems (solved by at least one of them) it solved within τ times the best time. Higher and\n  further left is better; the value at τ = 1 is how often it was the fastest; the value at the\n  right end is its reliability on those problems.\n- **Compare** (`results_compare`): two configurations problem by problem: solved by both (and who\n  was faster), by one only, by neither.\n- **A solve's output** (`results_cell` gives the attempt; then `solve_log`).\n- `show_results` brings the Results tab forward with a group, time source and chosen\n  configurations, so the user sees what you describe.\n\nSay which group and time source your numbers are for, and how complete the run is (configurations\nnot complete are ranked after the complete ones). Never compare across groups."}];    // skills/<name>/SKILL.md
 
 const tresAgentDef = (() => {
   const G = window.graphAgentParts;
@@ -4003,6 +4039,10 @@ const tresAgentDef = (() => {
       next: (o.next || []).slice(0, 10).map(x => ({ problem: x.problem, config: x.config, tier: x.tier, parked: x.parked })),
       recent_events: (o.events || []).slice(-10).map(e => `${e.time} ${e.node}.${e.job} ${e.event}${e.reason ? ": " + e.reason : ""}`),
       reports: (o.reports || []).slice(-5),
+      sent_to: (s.sent || []).slice(-5).map(x => ({ machine: (x.to || {}).machine, name: (x.to || {}).name, key: (x.to || {}).key,
+        time: x.time, requests: x.requests })),
+      came_from: (s.received || []).slice(-5).map(x => ({ machine: (x.from || {}).machine, name: (x.from || {}).name, time: x.time })),
+      runners_cleared: s.cleared || 0,
     };
   }
 
@@ -4156,9 +4196,17 @@ const tresAgentDef = (() => {
       obj({ pool: POOL, job: str("The job id (jobs_status)."), how: str("drain or now.", { enum: ["drain", "now"] }) }, ["job", "how"]),
       async a => tres.jobs.stop({ pool: poolOf(a), job: a.job, how: a.how }, AGENT), "jobs"),
     tool("runner_start", "runners.start", "pool",
-      "Start a runner on this machine (the workstation; never on a cluster, where jobs run the pool).",
-      obj({ pool: POOL, cores: int("Solves at once (default: the machine's cores less one).", { minimum: 1 }) }),
-      async a => tres.runners.start({ pool: poolOf(a), cores: a.cores }, AGENT), "jobs"),
+      "Start a runner on this machine (the workstation; never on a cluster, where jobs run the pool). A pool whose work was sent to another machine (pool_overview's sent_to) is refused unless anyway: only when the user asked to run it here too.",
+      obj({ pool: POOL, cores: int("Solves at once (default: the machine's cores less one).", { minimum: 1 }),
+        anyway: { type: "boolean", description: "Run here although the work was sent elsewhere (only when the user said so)." } }),
+      async a => tres.runners.start({ pool: poolOf(a), cores: a.cores, anyway: !!a.anyway }, AGENT), "jobs"),
+    tool("clear_runners", "runners.clear", "pool", "Clear the exited runners from the pool's runner table (their records stay in the pool).",
+      obj({ pool: POOL }), async a => tres.runners.clear({ pool: poolOf(a) }, AGENT), "jobs"),
+    tool("send_pool", "pools.send", "pool",
+      "Send a pool's work (requests and order; never results) to another machine to run there: a new pool of the same name there, or the one it was sent to before (then only the new requests go, and the order there is kept). Problem files the far machine lacks are pushed from this one. The pool stays here, marked sent.",
+      obj({ pool: POOL, to: str("The machine to send it to (list_pools names them; local is the machine serving this page)."),
+        name: str("The pool's name there (default: its name here).") }, ["to"]),
+      async a => tres.pools.send({ pool: poolOf(a), to: a.to, name: a.name }, AGENT), "jobs"),
     tool("runner_stop", "runners.stop", "pool", "Stop a runner on this machine (its running solves are recorded as interrupted).",
       obj({ pool: POOL, runner: str("The runner (pool_overview lists them), e.g. host.pid1234.") }, ["runner"]),
       async a => tres.runners.stop({ pool: poolOf(a), runner: a.runner }, AGENT), "jobs"),
@@ -4940,7 +4988,8 @@ window.addEventListener("load", () => setTimeout(() => tresPools.start(), 50));
 
 const tresMission = (() => {
   const $ = id => document.getElementById(id);
-  const M = { enabled: false, status: null, overview: null, events: [], alerts: [], live: null, liveMs: 1000 };
+  const M = { enabled: false, status: null, overview: null, events: [], alerts: [], live: null, liveMs: 1000,
+    showExited: false, sendFor: null };
 
   const el = (tag, text, cls) => {
     const e = document.createElement(tag);
@@ -5032,11 +5081,15 @@ const tresMission = (() => {
       span.append(el("span", `${k} `, "k"), el("strong", fmt(n)));
       oc.append(span);
     }
+    const gone = (s.runners || []).filter(r => r.state === "exited");      // folded: live runners first
+    const shown = (s.runners || []).filter(r => r.state !== "exited").concat(M.showExited ? gone : []);
     table("mc-runners", ["Runner", "State", "Running", "Done", "Pending", "Parked", "Rate/min", "Time left", "Seen", ""],
-      (s.runners || []).map(r => ({ cells: [`${r.runner}${tres.others(r.user) ? ` (${tres.others(r.user)})` : ""}`, r.silent ? `not updating (was ${r.state}); probably gone` : r.state,
+      shown.map(r => ({ cells: [`${r.runner}${tres.others(r.user) ? ` (${tres.others(r.user)})` : ""}`, r.silent ? `not updating (was ${r.state}); probably gone` : r.state,
         r.silent ? "" : `${(r.running || []).length}/${r.cores}`,
         (r.counts || {}).done, (r.counts || {}).pending, (r.counts || {}).parked, r.rate_per_min,
         r.eta_s ? minutes(r.eta_s) : "", r.age_s != null ? `${Math.round(r.age_s)} s ago` : "", runnerActions(r)] })));
+    renderExited(gone, s.cleared || 0);
+    renderPlace(s);
     table("mc-requests", ["Request", "Tags", "Size", "Progress", "By"],
       (o.requests || []).slice().reverse().map(x => {
         const box = el("span");
@@ -5099,6 +5152,90 @@ const tresMission = (() => {
       ? `The TRES helper refuses this page's session token (${msg}): it was restarted with a new one; open the link it printed.`
       : `The TRES helper is not answering (${msg}). Start it with python -m tres.ui.serve and open the link it prints; `
         + `this page tries again every ${Math.round(tresPools.P.pollMs / 1000)} s. The runners do not need it.`;
+  }
+
+  // ---- exited runners: folded under one line, cleared on request (their records stay) ----
+  function renderExited(gone, cleared) {
+    const box = $("mc-exited");
+    box.replaceChildren();
+    box.hidden = !gone.length && !cleared;
+    if (gone.length) {
+      const t = button(`${gone.length} exited runner(s) ${M.showExited ? "▾" : "▸"}`, () => {
+        M.showExited = !M.showExited;
+        if (M.overview) renderOverview(M.overview);
+      }, M.showExited ? "hide them" : "show them");
+      t.className = "linkish";
+      t.id = "mc-exited-toggle";
+      const clear = button("Clear", () => act(() => tres.runners.clear({}, { via: "page" }),
+        d => `cleared ${d.cleared.length} exited runner(s) from the table (their records stay in the pool)`),
+        "take the exited runners out of this table; their records stay in the pool");
+      clear.id = "mc-exited-clear";
+      box.append(t, " ", clear);
+    }
+    if (cleared) box.append(el("span", `${gone.length ? " · " : ""}${cleared} cleared earlier`));
+  }
+
+  // ---- where the pool runs, and sending its work to another machine (tres/ui/send.py) ----
+  /** A machine named in a send record, as the page names it: a hub machine, or "local" when it
+   *  is this helper's own host; null when this page cannot reach it. */
+  function machineOf(name) {
+    const ms = tres.state.machines || [];
+    if (name !== "local" && ms.some(m => m.name === name)) return name;
+    return ms.some(m => m.name === "local" && m.host && m.host === name) ? "local" : null;
+  }
+
+  function openButton(machine, key) {
+    const m = machineOf(machine);
+    if (!m || !tres.poolInfo({ machine: m, key })) return null;
+    const b = button("Open", () => tres.pools.choose({ pool: { machine: m, key } }, { via: "page" }).catch(e => note(String(e.message || e), true)),
+      "show that pool");
+    b.className = "linkish";
+    return b;
+  }
+
+  function renderPlace(s) {
+    const r = tres.pools.current() || { machine: "local" };
+    const ms = tres.state.machines || [];
+    const here = ms.find(m => m.name === r.machine) || {};
+    $("mc-place-here").textContent = `This pool is on ${r.machine === "local" ? `this machine${here.host ? ` (${here.host})` : ""}` : r.machine}`
+      + (M.jobs ? (M.jobs.pbs ? ": it runs there in PBS jobs (below)." : ": it runs there with runners (below).") : ".");
+    const others = ms.filter(m => m.name !== r.machine && m.reachable !== false);
+    $("mc-send").hidden = !others.length;
+    const sel = $("mc-send-to"), key = tres.refText(r);
+    if (document.activeElement !== sel) {
+      const was = sel.value;
+      sel.replaceChildren(...others.map(m => { const o = el("option", m.name === "local" ? `this machine${m.host ? ` (${m.host})` : ""}` : m.name); o.value = m.name; return o; }));
+      if (others.some(m => m.name === was)) sel.value = was;
+    }
+    const nm = $("mc-send-name");
+    if (M.sendFor !== key && document.activeElement !== nm) { nm.value = s.name || ""; M.sendFor = key; }
+    const ul = $("mc-sends");
+    ul.replaceChildren();
+    const when = t => (t || "").replace("T", " ").slice(0, 16);
+    (s.sent || []).slice().reverse().forEach(x => {
+      const to = x.to || {};
+      const li = el("li", `${when(x.time)} sent to ${to.machine}:${to.name} by ${tres.who(x.user)}${x.via ? ` via ${x.via}` : ""}: `
+        + `${x.requests} new request(s)${x.already ? `, ${x.already} already there` : ""}, ${fmt(x.solves)} solves `);
+      const b = openButton(to.machine, to.key);
+      if (b) li.append(b);
+      ul.append(li);
+    });
+    (s.received || []).slice().reverse().forEach(x => {
+      const f = x.from || {};
+      const li = el("li", `${when(x.time)} work came from ${f.machine}:${f.name} (${x.requests} request(s), order ${x.order}) `);
+      const b = openButton(f.machine, f.key);
+      if (b) li.append(b);
+      ul.append(li);
+    });
+  }
+
+  function send() {
+    const to = $("mc-send-to").value, name = $("mc-send-name").value.trim();
+    note(`sending to ${to}…`);
+    return act(() => tres.pools.send({ to, name: name || undefined }, { via: "page" }),
+      d => `sent to ${d.machine}:${d.name}: ${d.requests} new request(s), ${fmt(d.solves)} solves`
+        + `${d.created ? " (a new pool there)" : `${d.already ? `, ${d.already} already there` : ""} (the order there kept)`}`
+        + `${d.problems_pushed ? `; ${d.problems_pushed} problem file(s) pushed` : ""}. Open it from the list above, then run it there.`);
   }
 
   // ---- runners here and PBS jobs ----
@@ -5218,21 +5355,32 @@ const tresMission = (() => {
       if (window.Notification) note(`desktop alerts: ${await Notification.requestPermission()}`);
     });
     $("mc-liveclose").addEventListener("click", closeLive);
-    $("mc-start").addEventListener("click", () => act(() => tres.runners.start({ cores: Number($("mc-cores").value) || 1 }, { via: "page" }),
-      d => `started ${d.runner} (${d.cores} cores)`));
+    const startHere = anyway => act(() => tres.runners.start({ cores: Number($("mc-cores").value) || 1, anyway }, { via: "page" }),
+      d => `started ${d.runner} (${d.cores} cores)`);
+    $("mc-start").addEventListener("click", () => {
+      const sent = (M.status && M.status.sent) || [];
+      if (!sent.length) return startHere(false);
+      const last = sent[sent.length - 1], to = last.to || {};
+      $("mc-anyway-text").textContent = `This pool's work was sent to ${to.machine}:${to.name} (${(last.time || "").replace("T", " ").slice(0, 16)}) `
+        + "to run there. Start a runner here too? ";
+      $("mc-anyway").hidden = false;
+    });
+    $("mc-anyway-go").addEventListener("click", () => { $("mc-anyway").hidden = true; startHere(true); });
+    $("mc-anyway-no").addEventListener("click", () => { $("mc-anyway").hidden = true; });
+    $("mc-send-go").addEventListener("click", send);
     $("mc-submit").addEventListener("click", () => act(() => tres.jobs.submit({ count: Number($("mc-submit-n").value) || 1 }, { via: "page" }),
       d => `submitted ${d.submitted.map(x => x.job).join(", ")} (up to ${d.submitted.reduce((t, x) => t + x.node_hours, 0).toFixed(2)} node hours)`
         + ((d.refused || []).length ? `; then refused: ${d.refused[0]}` : "")));
     $("mc-l-save").addEventListener("click", saveLimits);
     tres.on("overview", o => { if (o && tresShell.active() === "home") loadJobs(); });
-    tres.on("pool", () => { M.jobs = null; });
+    tres.on("pool", () => { M.jobs = null; M.showExited = false; $("mc-anyway").hidden = true; });
     tres.on("overview", onOverview);
     tres.on("helper", onHelper);
     tres.on("alerts", list => showAlerts(list, true));
     tres.on("error", e => note(String((e && e.message) || e), true));
   }
 
-  Object.assign(M, { start, openLive, openReport, flip, loadJobs, tick: f => tresPools.tick(f) });
+  Object.assign(M, { start, openLive, openReport, flip, loadJobs, send, machineOf, tick: f => tresPools.tick(f) });
   return M;
 })();
 window.tresMission = tresMission;

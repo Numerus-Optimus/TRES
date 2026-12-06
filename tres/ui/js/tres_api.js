@@ -137,6 +137,18 @@ const tres = (() => {
         emit("changed", { machine: m, key: d.key });
         return d;
       }),
+    send: command("pools", "send", "Send a pool's work (requests, order; never results) to another machine, to run there: a new pool of the same name there (or the one it was sent to before). The pool stays here, marked sent.",
+      async ({ pool, to, name } = {}, { via = "page" } = {}) => {
+        const r = parseRef(pool);
+        if (!r) throw new Error("no pool chosen");
+        if (!to) throw new Error("give the machine to send it to (list_pools names them)");
+        const d = await api("/api/hub/send-pool", { method: "POST", body: { pool: refText(r), to, name: name || undefined, via } });
+        log("send", { value: d.name, from: refText(r), to: d.to, requests: d.requests, solves: d.solves, created: d.created,
+          pushed: d.problems_pushed }, via);
+        await pools.list();
+        emit("changed", r);
+        return d;
+      }),
   };
 
   // ---- the queue: requests, the order, what runs next ----
@@ -264,10 +276,10 @@ const tres = (() => {
 
   // ---- runners on this machine; PBS jobs (plans/frontend.md, "Runners and jobs") ----
   const runners = {
-    start: command("runners", "start", "Start a runner on this machine, with N cores (not on a cluster: there, submit a job).",
-      async ({ pool, cores, key } = {}, { via = "page" } = {}) => {
+    start: command("runners", "start", "Start a runner on this machine, with N cores (not on a cluster: there, submit a job). A pool sent to another machine needs anyway.",
+      async ({ pool, cores, key, anyway = false } = {}, { via = "page" } = {}) => {
         const r = parseRef(pool);
-        const d = await api(poolPath(r, "runner-start"), { method: "POST", body: { cores, via,
+        const d = await api(poolPath(r, "runner-start"), { method: "POST", body: { cores, via, anyway: !!anyway,
           client_key: key || `${via}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}` } });
         log("runner", { value: "started", runner: d.runner, pool: refText(r) }, via);
         emit("changed", r);
@@ -286,6 +298,14 @@ const tres = (() => {
         const r = parseRef(pool);
         const d = await api(poolPath(r, "runner-drain"), { method: "POST", body: { runner, via } });
         log("runner", { value: "drained", runner, pool: refText(r) }, via);
+        emit("changed", r);
+        return d;
+      }),
+    clear: command("runners", "clear", "Clear the exited runners from the pool's runner table (their records are kept).",
+      async ({ pool } = {}, { via = "page" } = {}) => {
+        const r = parseRef(pool);
+        const d = await api(poolPath(r, "runners-clear"), { method: "POST", body: { via } });
+        log("runners-clear", { value: d.cleared.length, pool: refText(r) }, via);
         emit("changed", r);
         return d;
       }),
@@ -369,6 +389,9 @@ registerEventDescriber("runner", e => `${e.value} the runner ${e.runner} (${e.po
 registerEventDescriber("job", e => `${e.value} PBS job(s) ${(e.jobs || []).join(", ")} for ${e.pool}${e.hours ? ` (up to ${e.hours.toFixed(2)} node hours`
   + (e.used != null && e.cap != null ? `; the pool now at ${Number(e.used).toFixed(2)} of its ${e.cap} node-hour cap, live jobs counted in full)` : ")") : ""}`);
 registerEventDescriber("limits", e => `changed the job limits of ${e.pool}: ${e.value} (version ${e.version})`);
+registerEventDescriber("send", e => `sent the work of ${e.from} to ${e.to} (${e.value}): ${e.requests} request(s), ${e.solves} solves`
+  + `${e.created ? ", a new pool there" : ", into the pool it was sent to before"}${e.pushed ? `; ${e.pushed} problem file(s) pushed` : ""}`);
+registerEventDescriber("runners-clear", e => `cleared ${e.value} exited runner(s) from ${e.pool}'s table`);
 registerEventDescriber("create", e => `created the pool ${e.value} (${e.pool})${e.shared ? ", shared with its group" : ""}`);
 registerEventDescriber("selection", e => `${e.value} the Build selection ${e.name}`);
 registerEventDescriber("build-graph", e => `showed the Build form's options on the graph: ${(e.ids || []).join(", ")}`);

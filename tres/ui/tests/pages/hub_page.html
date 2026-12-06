@@ -37,6 +37,30 @@ T.main(async () => {
   await fetch("/_tests/hook/far-up");
   T.check("…and back", await until(async () => { await w.tresPools.tick(false); return !/unreachable/.test($("pool-state").textContent); }),
     $("pool-state").textContent);
+
+  // build here, run there: this machine's pool sent to the far machine from Mission Control
+  const local = [...$("pool-select").options].find(o => /^fixture \[local\]/.test(o.textContent));
+  $("pool-select").value = local.value;
+  $("pool-select").dispatchEvent(new w.Event("change"));
+  T.check("a pool here: where it runs, and the far machine offered to send it to", await until(() => !$("mc-send").hidden
+    && [...$("mc-send-to").options].some(o => o.value === "far") && $("mc-send-name").value === "fixture"
+    && /^This pool is on this machine/.test($("mc-place-here").textContent)), [$("mc-place-here").textContent, $("mc-send").hidden]);
+  $("mc-send-to").value = "far";
+  $("mc-send-go").click();
+  T.check("Send: its work goes to a new pool there; the note says so", await until(() => /^sent to far:fixture: 1 new request/.test($("mc-note").textContent),
+    30000), $("mc-note").textContent);
+  T.check("…and this pool lists where it was sent, with Open", await until(() => /sent to far:fixture/.test($("mc-sends").textContent)
+    && $("mc-sends").querySelector("button")), $("mc-sends").textContent);
+  T.check("…logged as the user's", w.tresPage.eventLog.items.some(e => e.type === "send" && e.actor === "user" && /^far:/.test(e.to)));
+  $("mc-start").click();
+  T.check("starting a runner here now asks first", !$("mc-anyway").hidden && /sent to far:fixture/.test($("mc-anyway-text").textContent),
+    $("mc-anyway-text").textContent);
+  $("mc-anyway-no").click();
+  T.check("…Cancel: nothing started", $("mc-anyway").hidden && !/started/.test($("mc-note").textContent), $("mc-note").textContent);
+  $("mc-sends").querySelector("button").click();
+  T.check("Open: the far pool, with where its work came from", await until(() => /^far · /.test($("mc-where").textContent)
+    && /work came from .*:fixture/.test($("mc-sends").textContent) && /^fixture: 0 of 9 solves done/.test($("mc-summary").textContent)),
+    [$("mc-where").textContent, $("mc-sends").textContent, $("mc-summary").textContent]);
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
 });
 </script></body></html>
