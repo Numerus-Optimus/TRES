@@ -23,7 +23,7 @@ from tres.core.priority import (Priority, Ranking, op_clear, op_first, op_park, 
                                 op_unpark, op_unpause, validate_selector)
 from tres.core.utils import REPO_ROOT
 
-FEATURES_UI = ("board", "stage", "rerun-solves", "send")   # what this helper's API offers (a hub tells the page)
+FEATURES_UI = ("board", "stage", "rerun-solves", "send", "config-options")   # what this helper's API offers (a hub tells the page)
 LIVE_RE = re.compile(r"^[A-Za-z0-9_.\[\]-]+/slot-\d{3}$")
 READ_MAX = 256 * 1024
 KEEP_POOLS = 3            # pools held in memory at once (each ~200 MB at 130,000 attempts)
@@ -1020,6 +1020,10 @@ class PoolApi:
             raise ApiFail(400, "time_limit is a number of seconds; threads and repeats are integers")
         if st["time_limit"] <= 0 or st["threads"] < 1 or st["repeats"] < 1:
             raise ApiFail(400, "time_limit > 0, threads >= 1, repeats >= 1")
+        n = len(files) * len(ex["configs"]) * st["repeats"]
+        if n > library.MAX_SOLVES:
+            raise ApiFail(400, f"{n:,} solves: at most {library.MAX_SOLVES:,} in one request (fewer problems or "
+                               "configurations, or add the work in parts)")
         set_rel = pspec.get("set") if isinstance(pspec, dict) else str(pspec)
         return {"files": files, "ex": ex, "settings": st, "set": set_rel}
 
@@ -1030,6 +1034,9 @@ class PoolApi:
                                        work=self.work(), **st)
         pv["deferred"] = a["ex"]["counts"]["deferred"]
         pv["errors"] = pv["errors"] + a["ex"]["errors"]
+        pv["inactive"] = a["ex"].get("inactive") or []          # options UNO would ignore (plans/build_options.md)
+        pv["config_warnings"] = a["ex"].get("warnings") or []
+        pv["config_counts"] = a["ex"]["counts"]
         pv["estimate"] = self._estimate(pv["new"], a["set"], st["time_limit"])
         return pv
 

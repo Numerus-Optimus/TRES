@@ -138,7 +138,7 @@ def run(ctx) -> Checks:
             import getpass
             c("/api/pools names the machine, and who its helper runs as (the page's \"you\")", st == 200 and d["pools"][0]["machine"] == "local"
               and d["machines"] == [{"name": "local", "reachable": True, "user": getpass.getuser(), "host": node_name(),
-                                    "features": ["board", "stage", "rerun-solves", "send"]}], d)
+                                    "features": ["board", "stage", "rerun-solves", "send", "config-options"]}], d)
             st, d = api("GET", "/api/pool/overview?limit=3")
             c("overview: outcome counts and requests with their progress", st == 200
               and sum(d["outcomes"].values()) == 5 and d["requests"] and d["requests"][0]["solves"] == 9

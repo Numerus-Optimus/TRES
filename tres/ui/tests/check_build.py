@@ -108,6 +108,18 @@ def run(ctx) -> Checks:
                                                        "configs": {"matrix": None, "presets": ["ipopt"]}, "again": True})
                 c("…and again: a new round", st == 200 and d3["new"] == 1, d3)
                 c("…the estimate says how long on this machine (runners here)", d3["estimate"].get("minutes_here") is not None, d3["estimate"])
+                worked = {"options": {**{k: "all" for k in library.ingredients()}, "hessian_model": ["exact", "LBFGS", "LSR1", "identity"],
+                                      "TR_radius": {"range": [1, 100], "n": 3, "scale": "log"}}, "presets": ["ipopt"]}
+                st, d4 = api("POST", "/api/pool/add", {"dry_run": True, "problems": {"set": "problems/sets/hs_model_all.json", "names": ["hs071"]},
+                                                       "configs": worked})
+                tr = next((x for x in d4.get("inactive", []) if x["option"] == "TR_radius"), {})
+                c("a dry run says which options UNO would ignore (TR_radius: 291, 194 duplicates) and counts", st == 200
+                  and tr.get("configs") == 291 and tr.get("duplicates") == 194 and d4["config_counts"]["configs"] == 435
+                  and d4["configs"] == 435, (st, tr, d4.get("config_counts")))
+                st, d5 = api("POST", "/api/pool/add", {"dry_run": True, "problems": {"set": "problems/sets/cute_all.json"},
+                                                       "configs": {"options": {**{k: "all" for k in library.ingredients()},
+                                                                               "TR_radius": {"range": [1, 100], "n": 5}}}})
+                c("a request over 500,000 solves is refused", st == 400 and "500,000" in d5.get("error", ""), (st, d5))
                 st, _ = api("POST", "/api/pool/priority", {"op": "park", "selector": {"tags": ["b1"]}, "via": "page"})
                 st2, ov = api("GET", "/api/pool/overview")
                 st3, ps = api("GET", "/api/pools")
