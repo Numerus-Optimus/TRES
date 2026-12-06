@@ -6,9 +6,11 @@
 const eventLog = { items: [], seq: 0, listeners: [], max: 500 };
 let currentActor = "user";
 
-/** Record an event by the current actor; user events also notify onUserAction listeners. */
-function logEvent(type, data = {}) {
-  const e = Object.assign({ seq: ++eventLog.seq, t: Date.now(), actor: currentActor, type }, data);
+/** Record an event; user events also notify onUserAction listeners. The actor is the current one
+ *  (asAgent), or opts.actor: commands that await the server (window.tres) say who asked, since
+ *  asAgent only covers synchronous code. */
+function logEvent(type, data = {}, opts = {}) {
+  const e = Object.assign({ seq: ++eventLog.seq, t: Date.now(), actor: opts.actor || currentActor, type }, data);
   eventLog.items.push(e);
   if (eventLog.items.length > eventLog.max) eventLog.items.shift();
   if (e.actor === "user") for (const f of eventLog.listeners) f(e);
@@ -40,8 +42,15 @@ function eventsSince(seq, { actor = "user", limit = 20 } = {}) {
   return out.slice(-limit);
 }
 
+/** Describers for event types defined elsewhere (window.tres's commands, the tabs): type -> f(e). */
+const eventDescribers = new Map();
+function registerEventDescriber(type, f) { eventDescribers.set(type, f); }
+
 /** One line of plain text per event, for the agent's context block. */
 function describeEvent(e) {
+  if (eventDescribers.has(e.type)) {
+    try { return eventDescribers.get(e.type)(e); } catch (err) { /* fall through to the default */ }
+  }
   const name = id => (id && typeof byId !== "undefined" && byId.get(id) ? byId.get(id).label : id);
   switch (e.type) {
     case "focus": return `${{ click: "clicked", panel: "followed a panel link to", search: "searched for",

@@ -36,7 +36,11 @@ T.main(async () => {
   const sk = sys.indexOf("## Skill: visual_style (always on)"), ni = sys.indexOf("# Node index");
   T.check("skills: visual_style is in the instructions, before the node index", sk > 0 && sk < ni
     && sys.includes("Keep the structure; change only the arrangement") && !sys.includes("{{SKILLS}}"), [sk, ni]);
-  T.check("skills: no use_skill tool when every skill is always on", !A().toolDefs().some(t => t.function.name === "use_skill"));
+  const offered = () => A().toolDefs().map(t => t.function.name);
+  const us = A().toolDefs().find(t => t.function.name === "use_skill");
+  T.check("skills: use_skill offers the on-demand ones (queue), and their tools wait for them",
+    us && us.function.parameters.properties.name.enum.includes("queue") && !us.function.parameters.properties.name.enum.includes("visual_style")
+    && !offered().includes("queue_order") && offered().includes("list_pools") && offered().includes("highlight"), offered());
   // a second agent, with skills to load on demand, from the same core
   const other = w.createAgent({ name: "test_agent", tools: [], systemPrompt: () => "You test.",
     skills: [{ name: "tidy", description: "Rules for tidy moves; load before moving.", load: "on_demand", body: "Move tidily." },
@@ -246,7 +250,7 @@ T.main(async () => {
   T.check("history survives a reload", count("#chat-log .msg.user") === users && count("#chat-log details.tool") === chipsN,
     [count("#chat-log .msg.user"), users, count("#chat-log details.tool"), chipsN]);
   T.w.document.getElementById("chat-new").click();
-  T.check("new chat clears it", count("#chat-log .msg") === 0 && A().history.length === 0 && !T.w.sessionStorage.getItem("tres-chat-graph_agent-v1"));
+  T.check("new chat clears it", count("#chat-log .msg") === 0 && A().history.length === 0 && !T.w.sessionStorage.getItem("tres-chat-tres_agent-v1"));
   T.check("no script errors", T.errors.length === 0, T.errors);
 });
 </script></body></html>

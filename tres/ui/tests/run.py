@@ -49,7 +49,7 @@ PAGE_FILE = serve.PAGE
 # same with no model API yet, set up from the page
 GROUPS = [("privacy", "py"), ("probe", "py"), ("skills", "py"), ("serve", "py"), ("pool", "py"), ("claims", "py"), ("push", "py"), ("light", "py"), ("static", "file"), ("shell", "page"), ("layout", "page"), ("panel", "page"),
           ("commands", "page"), ("select", "page"), ("hide", "page"), ("setup", "setup"),
-          ("chat_fake", "page"), ("chat_live", "live"), ("mission", "py"), ("mission_control", "mission"),
+          ("chat_fake", "page"), ("chat_live", "live"), ("mission", "py"), ("mission_control", "mission"), ("queue", "mission"), ("agent_pools", "mission"),
           ("finish", "page")]
 CHECK_MODULES = {"probe": "agents.core.tests.check_probe", "skills": "agents.core.tests.check_skills",
                  "serve": "tres.ui.tests.check_serve", "pool": "tres.core.tests.check_pool",
@@ -319,8 +319,9 @@ def run_mission(chrome: str, name: str) -> Checks:
         finally:
             os.environ["TRES_POOL_REGISTRY"] = saved
         hist = Priority(pool).history()
-        c("the page's order changes reached the pool, as Mission Control's",
-          len(hist) >= 3 and all(h["via"] == "mission-control" for h in hist), hist)
+        want = "agent" if name.startswith("agent") else "page"
+        c(f"the page's order changes reached the pool, as the {want}'s",
+          len(hist) >= 1 and all(h["via"] == want for h in hist), hist)
     return c
 
 

@@ -13,7 +13,8 @@
 //                              run(args, ctx)          a tool that answers, or
 //                              prep(args, ctx)         an action: checks its arguments and returns
 //                                                      a step; consecutive actions run via batch()
-//                              available?(ctx) }]      offered to the model only when true
+//                              available?(ctx), skill? }]  offered only when true; a tool with
+//                                                    a `skill` only once that skill is loaded
 //   systemPrompt(ctx)       its instructions (built once per chat); ctx.skills is the skills
 //                           section, to place where {{SKILLS}} is (else it is added at the end)
 //   skills?                 [{ name, description, load: "always" | "on_demand", body }]
@@ -67,8 +68,22 @@ function createAgent(def) {
 
   const TOOLS = [...def.tools, ...(ON_DEMAND.length ? [useSkill] : [])];
   const BY_NAME = new Map(TOOLS.map(t => [t.name, t]));
-  const ctx = () => ({ uno: agent.uno, health: agent.health, api, apiJson,
+  const ctx = () => ({ uno: agent.uno, health: agent.health, api, apiJson, loaded: loadedSkills(),
     signal: agent.controller ? agent.controller.signal : undefined });
+
+  /** The skills in play in this chat: the "always" ones and those loaded with use_skill. A tool
+   *  with a `skill` is offered only once its skill is in play, so the tools sent with every
+   *  request grow with what the chat is about. */
+  function loadedSkills() {
+    const out = new Set(SKILLS.filter(x => x.load === "always").map(x => x.name));
+    for (const m of (agent && agent.history) || []) {
+      for (const tc of (m.role === "assistant" && m.tool_calls) || []) {
+        if (!tc.function || tc.function.name !== "use_skill") continue;
+        try { out.add(JSON.parse(tc.function.arguments || "{}").name); } catch (e) { /* malformed: not loaded */ }
+      }
+    }
+    return out;
+  }
 
   // ------------------------------------------------------------------------------------------ //
   // tools
@@ -77,7 +92,7 @@ function createAgent(def) {
    *  page checks for unknown arguments itself). */
   function toolDefs() {
     const c = ctx();
-    return TOOLS.filter(t => !t.available || t.available(c))
+    return TOOLS.filter(t => (!t.available || t.available(c)) && (!t.skill || c.loaded.has(t.skill)))
       .map(t => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }));
   }
 
@@ -88,8 +103,9 @@ function createAgent(def) {
       case "object": {
         if (v === null || typeof v !== "object" || Array.isArray(v)) return `${where} must be an object`;
         for (const k of schema.required || []) if (!(k in v)) return `${where}.${k} is required`;
+        if (!schema.properties) return null;           // no properties listed: any keys (e.g. option -> value)
         for (const [k, x] of Object.entries(v)) {
-          if (!schema.properties || !(k in schema.properties))
+          if (!(k in schema.properties))
             return `${where} has an unknown key "${k}"; known: ${Object.keys(schema.properties || {}).join(", ") || "none"}`;
           const e = validate(schema.properties[k], x, `${where}.${k}`);
           if (e) return e;
@@ -147,6 +163,8 @@ function createAgent(def) {
   async function runTool(name, argsText) {
     const tool = BY_NAME.get(name);
     if (!tool) return { ok: false, error: { error: `unknown tool "${name}"`, tools: TOOLS.map(t => t.name) } };
+    if (tool.skill && !loadedSkills().has(tool.skill))
+      return { ok: false, error: { error: `load the skill "${tool.skill}" first (use_skill), then call ${name}` } };
     const p = parseArgs(tool, argsText);
     if (p.error) return { ok: false, error: p.error };
     try {
@@ -209,6 +227,9 @@ function createAgent(def) {
   function buildMessages() {
     const userIdx = agent.history.map((m, i) => (m.role === "user" ? i : -1)).filter(i => i >= 0);
     const cut = userIdx.length > KEEP_FULL_TURNS ? userIdx[userIdx.length - KEEP_FULL_TURNS] : 0;
+    const skillCalls = new Set();                      // a loaded skill's instructions are never shortened
+    for (const m of agent.history) for (const tc of (m.role === "assistant" && m.tool_calls) || [])
+      if (tc.function && tc.function.name === "use_skill") skillCalls.add(tc.id);
     const msgs = [{ role: "system", content: agent.system }];
     agent.history.forEach((m, i) => {
       if (m.role === "user") msgs.push({ role: "user", content: m.content });
@@ -217,7 +238,7 @@ function createAgent(def) {
         if (m.tool_calls) out.tool_calls = m.tool_calls;
         msgs.push(out);
       } else if (m.role === "tool") {
-        const c = i < cut && m.content.length > SHORTENED
+        const c = i < cut && m.content.length > SHORTENED && !skillCalls.has(m.tool_call_id)
           ? m.content.slice(0, SHORTENED) + "… (shortened: call the tool again for the full result)" : m.content;
         msgs.push({ role: "tool", tool_call_id: m.tool_call_id, content: c });
       }

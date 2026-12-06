@@ -6,7 +6,8 @@
 //   - its instructions: prompt.md (inlined by tres/ui/build_frontend.py) plus the node index;
 //   - the context block telling it what the user did on the graph since their last message;
 //   - one-line summaries of its tool calls, for the chat panel.
-// It runs in the option graph page, which loads it after the loop and before the chat panel.
+// It runs in the TRES front end, which loads it after the loop; agents/tres_agent/tools.js then
+// makes the page's one agent from these parts and the pool tools (window.graphAgentParts).
 
 const GRAPH_AGENT_PROMPT = /*__PROMPT:agents/graph_agent/prompt.md__*/null;
 const GRAPH_AGENT_SKILLS = /*__SKILLS:agents/graph_agent/skills__*/null;    // skills/<name>/SKILL.md
@@ -176,7 +177,7 @@ const graphAgent = (() => {
     const lines = ["[Graph context, written by the page, not typed by the user]"];
     lines.push(acts.length ? "User actions since their last message:" : "User actions since their last message: none.");
     for (const e of acts) lines.push(`- ${describeEvent(e)}`);
-    const tab = typeof tresShell !== "undefined" && tresShell.active() ? tresShell.label(tresShell.active()) : "UNO option dependencies";
+    const tab = typeof tresShell !== "undefined" && tresShell.active() ? tresShell.label(tresShell.active()) : "UNO options";
     lines.push(`Now: tab ${tab}; focus ${v.focus || "none"}; highlight ${v.highlight ? `${v.highlight.ids.join(", ")} (${v.highlight.mode})` : "none"}; `
       + `layout ${v.layout}; filters on: ${on.join(", ") || "none"}; relations ${f.relations ? f.relations.join(", ") : "hidden"}`
       + (v.moved.length ? `; nodes you moved: ${v.moved.join(", ")}` : ""));
@@ -247,5 +248,4 @@ const graphAgent = (() => {
   };
 })();
 
-const tresAgent = createAgent(graphAgent);
-window.tresAgent = tresAgent;
+window.graphAgentParts = graphAgent;       // the page's agent (agents/tres_agent) is made from these

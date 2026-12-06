@@ -1,0 +1,56 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Queue checks</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// The Queue tab against a fixture pool (tres/core/tests/fixtures.py): the order and its buttons
+// (first with a name, park, unpark, pause, unpause), what runs next, the requests with their
+// progress, the history of the order (who, via the page), the problem sets for the selector;
+// every change logged as the user's. Run by tres.ui.tests.run (group queue).
+
+async function until(pred, ms = 8000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { try { if (pred()) return true; } catch (e) { /* not yet */ } await T.sleep(100); }
+  return false;
+}
+
+T.main(async () => {
+  await T.load("#tab=queue");
+  const { w, d } = T;
+  const $ = id => d.getElementById(id);
+  const Q = w.tresQueue.Q;
+  T.check("opens on the Queue tab, with the pool", await until(() => !$("q-pool").hidden && Q.data), [$("q-pool").hidden, Q.data]);
+  T.check("the order starts empty", /base order/.test($("q-order").textContent), $("q-order").textContent);
+  T.check("the summary", /^fixture: order version 0, 4 to go/.test($("q-summary").textContent), $("q-summary").textContent);
+  const rows = id => [...$(id).querySelectorAll("tr")].slice(1).map(r => r.textContent);
+  T.check("next up: the 4 pending solves, base order", rows("q-next").length === 4 && rows("q-next").every(t => /base order/.test(t)), rows("q-next"));
+  T.check("requests with their progress and who added them", rows("q-requests").length === 1 && /fx/.test(rows("q-requests")[0])
+    && /5 \/ 9/.test(rows("q-requests")[0]) && /via cli/.test(rows("q-requests")[0]), rows("q-requests"));
+  T.check("the selector offers the problem sets", await until(() => [...$("q-sel-set").options].some(o => /hs_model_all/.test(o.value))));
+
+  $("q-tags").value = "fx";
+  $("q-name").value = "fx first";
+  d.querySelector('[data-q-op="first"]').click();
+  T.check("First: a new version of the order", await until(() => /order version 1/.test($("q-note").textContent)), $("q-note").textContent);
+  T.check("…shown as a named tier", await until(() => /tier 1 \(fx first\): \{"tags":\["fx"\]\}/.test($("q-order").textContent)), $("q-order").textContent);
+  T.check("…in the history, by the user via the page", await until(() => /v1 .* via page: first/.test($("q-history").textContent)), $("q-history").textContent);
+  T.check("…and next up follows", await until(() => rows("q-next").every(t => /fx first/.test(t))), rows("q-next"));
+  $("q-tags").value = "";
+  $("q-name").value = "";
+  $("q-names").value = "m2";
+  d.querySelector('[data-q-op="park"]').click();
+  T.check("Park: m2 waits", await until(() => /parked: \{"problems":\{"names":\["m2"\]\}\}/.test($("q-order").textContent)
+    && rows("q-next").some(t => /m2.*\(parked\)/.test(t))), [$("q-order").textContent, rows("q-next")]);
+  $("q-names").value = "";
+  d.querySelector('[data-q-op="unpark"]').click();
+  T.check("Unpark (no selector): everything parked comes back", await until(() => !/parked:/.test($("q-order").textContent)), $("q-order").textContent);
+  d.querySelector('[data-q-op="pause"]').click();
+  T.check("Pause", await until(() => /PAUSED/.test($("q-order").textContent)), $("q-order").textContent);
+  d.querySelector('[data-q-op="unpause"]').click();
+  T.check("Unpause", await until(() => !/PAUSED/.test($("q-order").textContent)), $("q-order").textContent);
+  const ev = w.tresPage.eventLog.items.filter(e => e.type === "order");
+  T.check("every change is in the event log, as the user's", ev.length === 5 && ev.every(e => e.actor === "user"), ev.map(e => [e.value, e.actor]));
+  T.check("…and the agent will hear of them", w.tresAgent.contextBlock().includes("changed the order of local:"), w.tresAgent.contextBlock());
+  T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
+});
+</script></body></html>

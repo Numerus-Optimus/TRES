@@ -72,6 +72,12 @@ header.app-bar {
 .brand h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: 0.06em; }
 .brand .tagline { color: var(--ink-2); font-size: 12px; }
 .app-tabs { display: flex; gap: 4px; }
+/* the pool switcher (js/pools.js) */
+.pool-switch { display: flex; align-items: center; gap: 6px; padding-bottom: 8px; font-size: 12px; min-width: 0; }
+.pool-switch select { max-width: 30em; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px;
+  background: var(--page); color: var(--ink-1); font: inherit; }
+.pool-switch.running label::before { content: "● "; color: #2e8540; }
+.pool-path { display: none; }
 .app-tabs button {
   font: inherit; color: var(--ink-2); background: none; border: 0; border-bottom: 2px solid transparent;
   padding: 6px 12px 8px; cursor: pointer;
@@ -82,7 +88,7 @@ header.app-bar {
 .tab-views { min-height: 0; display: grid; }
 .tab-view { min-height: 0; min-width: 0; }
 .tab-view[hidden] { display: none; }
-/* Mission Control (placeholder) */
+/* Mission Control, Build, Queue, Results: scrolling pages */
 .tab-view.home { overflow: auto; background: var(--page); }
 .home-inner { max-width: 880px; padding: 28px 24px; }
 .home-inner h2 { margin: 0 0 4px; font-size: 20px; }
@@ -96,6 +102,16 @@ header.app-bar {
 /* Mission Control (js/mission_control.js) */
 .home-inner.wide { max-width: 1280px; }
 .mc h3 { margin: 18px 0 6px; font-size: 14px; }
+.mc-overview { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin: 8px 0; background: var(--surface-1); }
+.mc-title { font-size: 15px; margin-bottom: 6px; }
+.mc-progress { height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; margin: 4px 0 6px; }
+.mc-progress-fill { height: 100%; width: 0; background: var(--ink-1); border-radius: 4px; }
+.mc-outcomes { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 6px 0; font-size: 12px; }
+.mc-outcomes .k { color: var(--ink-2); }
+.mc-events { font-size: 12px; margin: 4px 0 4px 18px; padding: 0; max-height: 220px; overflow: auto; }
+.q-bar { display: inline-block; width: 120px; height: 7px; border-radius: 4px; background: var(--border);
+  overflow: hidden; vertical-align: middle; }
+.q-fill { display: block; height: 100%; background: var(--ink-1); }
 .mc table { border-collapse: collapse; width: 100%; font-size: 12px; }
 .mc th, .mc td { text-align: left; padding: 3px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .mc th { color: var(--ink-2); font-weight: 600; }
@@ -390,9 +406,18 @@ aside.side {
 <div class="viz-root">
   <header class="app-bar">
     <div class="brand"><h1>TRES</h1><span class="tagline">Thorough Ranking of Every Strategy</span></div>
+    <div class="pool-switch" id="pool-switch">
+      <label for="pool-select">Pool</label>
+      <select id="pool-select" disabled></select>
+      <span id="pool-state" class="muted"></span>
+      <span id="pool-path" class="pool-path"></span>
+    </div>
     <nav class="app-tabs" id="app-tabs" role="tablist" aria-label="TRES views">
       <button type="button" role="tab" data-tab="home" aria-selected="true">Mission Control</button>
-      <button type="button" role="tab" data-tab="graph" aria-selected="false">UNO option dependencies</button>
+      <button type="button" role="tab" data-tab="build" aria-selected="false">Build</button>
+      <button type="button" role="tab" data-tab="queue" aria-selected="false">Queue</button>
+      <button type="button" role="tab" data-tab="results" aria-selected="false">Results</button>
+      <button type="button" role="tab" data-tab="graph" aria-selected="false">UNO options</button>
     </nav>
   </header>
   <div class="tab-views">
@@ -401,9 +426,6 @@ aside.side {
         <h2>Mission Control</h2>
         <div id="mc" class="mc">
           <p id="mc-helper" class="mc-banner" hidden></p>
-          <div id="mc-pools" class="mc-head" hidden>
-            <label>Pool <select id="mc-poolsel"></select></label>
-            <span id="mc-poolinfo" class="muted"></span> <code id="mc-poolpath" class="muted"></code></div>
           <p id="mc-nopool" class="muted" hidden>No pool found yet. Mission Control shows the pools in
             this checkout's <code>pools/</code>, those given with <code>--pool</code> or <code>--pools-dir</code>,
             and every pool a runner has started on (they announce themselves in <code>~/.tres/pools</code>).
@@ -411,46 +433,90 @@ aside.side {
             <code>python -m tres.core.pool run DIR</code>) and it appears here.</p>
           <div id="mc-banner" class="mc-banner" hidden></div>
           <div id="mc-pool" hidden>
-            <div class="mc-head"><span id="mc-summary"></span>
-              <button type="button" id="mc-refresh">Refresh</button>
-              <button type="button" id="mc-alerts">Desktop alerts</button>
-              <span id="mc-note" class="muted"></span></div>
+            <div class="mc-overview">
+              <div class="mc-title"><strong id="mc-name"></strong> <span id="mc-where" class="muted"></span></div>
+              <div class="mc-progress" id="mc-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+                <div class="mc-progress-fill" id="mc-progress-fill"></div></div>
+              <div id="mc-summary"></div>
+              <div id="mc-outcomes" class="mc-outcomes"></div>
+              <div class="mc-head">
+                <button type="button" data-mc-switch="pause">Pause</button>
+                <button type="button" data-mc-switch="unpause">Resume</button>
+                <button type="button" data-mc-switch="stop">Stop</button>
+                <button type="button" id="mc-refresh">Refresh</button>
+                <button type="button" id="mc-alerts">Desktop alerts</button>
+                <span id="mc-note" class="muted"></span></div>
+            </div>
             <h3>Runners</h3><table id="mc-runners"></table>
+            <h3>Requests</h3><table id="mc-requests"></table>
             <h3>Running solves <span class="muted">(click one to watch its output)</span></h3>
             <table id="mc-running"></table>
             <div id="mc-livebox" hidden>
               <div class="mc-livehead"><strong id="mc-livetitle"></strong>
                 <button type="button" id="mc-liveclose">Close</button></div>
               <pre id="mc-live"></pre></div>
-            <h3>Order</h3><div id="mc-order"></div>
-            <div class="mc-form">
-              <input id="mc-tags" placeholder="tags" size="14"><input id="mc-names" placeholder="problems" size="14">
-              <select id="mc-sel-set"></select>
-              <input id="mc-labels" placeholder="config labels" size="16"><input id="mc-where" placeholder="option=value" size="18">
-              <button type="button" data-mc-op="first">First</button><button type="button" data-mc-op="park">Park</button>
-              <button type="button" data-mc-op="unpark">Unpark</button><button type="button" data-mc-op="pause">Pause</button>
-              <button type="button" data-mc-op="unpause">Unpause</button><button type="button" data-mc-op="stop">Stop</button>
-              <button type="button" data-mc-op="clear">Clear order</button></div>
-            <h3>Next up</h3><table id="mc-next"></table>
-            <h3>Add work</h3>
-            <div class="mc-form">
-              <select id="mc-add-set"></select><input id="mc-add-tag" placeholder="tag" size="12">
-              <label>time limit <input id="mc-add-tl" type="number" value="20" min="1" style="width:60px"></label>
-              <label>threads <input id="mc-add-threads" type="number" value="1" min="1" style="width:46px"></label>
-              <label>repeats <input id="mc-add-repeats" type="number" value="1" min="1" style="width:46px"></label>
-              <label><input id="mc-add-again" type="checkbox"> again</label>
-              <textarea id="mc-add-configs" placeholder='all, or a JSON list of configs, e.g. [{"preset":"ipopt"},{"preset":"filtersqp"}]'></textarea>
-              <button type="button" id="mc-add">Add</button></div>
+            <h3>Next up <span class="muted">(the whole order is on the Queue tab)</span></h3><table id="mc-next"></table>
+            <h3>Events</h3><ol id="mc-events" class="mc-events"></ol>
             <h3>Reports</h3><ul id="mc-reports"></ul><pre id="mc-report" hidden></pre>
-            <h3>History of the order</h3><ol id="mc-history"></ol>
           </div>
         </div>
         <div class="cards">
+          <button type="button" class="card" data-goto="queue">
+            <strong>Queue</strong>
+            <span>The chosen pool's order, what runs next, its requests and the history of its order; change the order and add work.</span>
+          </button>
           <button type="button" class="card" data-goto="graph">
-            <strong>UNO option dependencies</strong>
+            <strong>UNO options</strong>
             <span>Which of UNO's run-time options it reads when, what depends on what, and why, as a graph you can explore with the agent.</span>
           </button>
         </div>
+      </div>
+    </section>
+    <section class="tab-view home build" data-tab-view="build" aria-label="Build" hidden>
+      <div class="home-inner wide">
+        <h2>Build</h2>
+        <p class="muted" id="build-soon">Choosing problems, UNO configurations and run settings, and adding them to a pool, comes
+          here. Until then, add work from the Queue tab.</p>
+      </div>
+    </section>
+    <section class="tab-view home queue" data-tab-view="queue" aria-label="Queue" hidden>
+      <div class="home-inner wide">
+        <h2>Queue</h2>
+        <div class="mc">
+          <p id="q-nopool" class="muted">Choose a pool in the TRES bar.</p>
+          <div id="q-pool" hidden>
+            <div class="mc-head"><span id="q-summary"></span> <span id="q-note" class="muted"></span></div>
+            <h3>Order</h3><div id="q-order"></div>
+            <div class="mc-form">
+              <input id="q-tags" placeholder="tags" size="14"><input id="q-names" placeholder="problems" size="14">
+              <select id="q-sel-set"></select>
+              <input id="q-labels" placeholder="config labels" size="16"><input id="q-where" placeholder="option=value" size="18">
+              <input id="q-name" placeholder="name (for First)" size="14">
+              <button type="button" data-q-op="first">First</button><button type="button" data-q-op="park">Park</button>
+              <button type="button" data-q-op="unpark">Unpark</button><button type="button" data-q-op="pause">Pause</button>
+              <button type="button" data-q-op="unpause">Unpause</button><button type="button" data-q-op="stop">Stop</button>
+              <button type="button" data-q-op="clear">Clear order</button></div>
+            <h3>Next up</h3><table id="q-next"></table>
+            <h3>Requests</h3><table id="q-requests"></table>
+            <h3>Add work <span class="muted">(the Build tab will do this)</span></h3>
+            <div class="mc-form">
+              <select id="q-add-set"></select><input id="q-add-tag" placeholder="tag" size="12">
+              <label>time limit <input id="q-add-tl" type="number" value="20" min="1" style="width:60px"></label>
+              <label>threads <input id="q-add-threads" type="number" value="1" min="1" style="width:46px"></label>
+              <label>repeats <input id="q-add-repeats" type="number" value="1" min="1" style="width:46px"></label>
+              <label><input id="q-add-again" type="checkbox"> again</label>
+              <textarea id="q-add-configs" placeholder='all, or a JSON list of configs, e.g. [{"preset":"ipopt"},{"preset":"filtersqp"}]'></textarea>
+              <button type="button" id="q-add">Add</button></div>
+            <h3>History of the order</h3><ol id="q-history"></ol>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="tab-view home results" data-tab-view="results" aria-label="Results" hidden>
+      <div class="home-inner wide">
+        <h2>Results</h2>
+        <p class="muted" id="results-soon">Rankings, the configuration × problem grid, performance profiles and every solve's log
+          come here. Until then, Mission Control lists the pool's saved reports.</p>
       </div>
     </section>
     <section class="tab-view graph-tab" data-tab-view="graph" aria-label="UNO option dependencies" hidden>
@@ -563,14 +629,18 @@ aside.side {
 <script src="js/animate.js"></script>
 <script src="js/option_graph.js"></script>
 <script src="js/graph_api.js"></script>
+<script src="js/tres_api.js"></script>
 <!-- the agent: the shared core (agents/core), then this page's agent (agents/graph_agent) -->
 <script src="../../agents/core/js/adapters/fake.js"></script>
 <script src="../../agents/core/js/adapters/openai_compat.js"></script>
 <script src="../../agents/core/js/loop.js"></script>
 <script src="../../agents/graph_agent/tools.js"></script>
+<script src="../../agents/tres_agent/tools.js"></script>
 <script src="js/chat_ui.js"></script>
 <script src="js/shell.js"></script>
+<script src="js/pools.js"></script>
 <script src="js/mission_control.js"></script>
+<script src="js/queue.js"></script>
 <script>
 "use strict";
 // Start: build the graph tab (drawn even while hidden), open the tab the URL names, turn the chat on.

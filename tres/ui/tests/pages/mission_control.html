@@ -3,11 +3,11 @@
 <script src="harness.js"></script>
 <script>
 "use strict";
-// Mission Control against a fixture pool (tres/core/tests/fixtures.py): the summary and runners,
-// alerts since the last visit, a running solve's live output, changing the order, the history of
-// the order, what runs next, and a report; then the pool list: a pool that starts while the page
-// is open appears and is announced, and choosing it shows it. Run by tres.ui.tests.run (group
-// mission_control).
+// Mission Control, the dashboard, against a fixture pool (tres/core/tests/fixtures.py): the pool
+// switcher in the TRES bar, progress and outcome counts, runners, requests with their progress,
+// alerts since the last visit, a running solve's live output, the big switches (pause/resume),
+// a report; a pool that starts while the page is open (announced, then chosen); a helper outage.
+// Run by tres.ui.tests.run (group mission_control); the Queue tab has its own page (queue.html).
 
 async function until(pred, ms = 8000) {
   const t0 = Date.now();
@@ -16,73 +16,76 @@ async function until(pred, ms = 8000) {
 }
 
 T.main(async () => {
-  Object.keys(localStorage).filter(k => k.startsWith("tres-mc-")).forEach(k => localStorage.removeItem(k));  // a first visit
+  Object.keys(localStorage).filter(k => k.startsWith("tres-")).forEach(k => localStorage.removeItem(k));   // a first visit
   await T.load("");
   const { w, d } = T;
   const M = w.tresMission;
   const $ = id => d.getElementById(id);
-  T.check("Mission Control finds the pool", await until(() => M.enabled && M.status), M && M.pool);
-  T.check("the summary counts the solves", /fixture: 5 of 9 solves done/.test($("mc-summary").textContent), $("mc-summary").textContent);
+  T.check("Mission Control finds the pool", await until(() => M.enabled && M.status), M && M.status);
+  T.check("the summary counts the solves", /^fixture: 5 of 9 solves done \(56%\), 4 to go, 1 runner\(s\) alive/.test($("mc-summary").textContent), $("mc-summary").textContent);
+  T.check("…with a progress bar", $("mc-progress").getAttribute("aria-valuenow") === "56" && $("mc-progress-fill").style.width === "56%");
+  const oc = $("mc-outcomes").textContent;
+  T.check("outcome counts (solved, unsolved, timeout, invalid, crash) add up to the done solves",
+    /solved \d/.test(oc) && /crash \d/.test(oc) && [...$("mc-outcomes").querySelectorAll("strong")].reduce((t, x) => t + Number(x.textContent), 0) === 5, oc);
   const runners = [...$("mc-runners").querySelectorAll("tr")].slice(1).map(r => r.textContent);
   T.check("the runners table lists every runner", runners.some(t => t.includes("fixnode.777")) && runners.length >= 2, runners);
+  const reqs = [...$("mc-requests").querySelectorAll("tr")].slice(1).map(r => r.textContent);
+  T.check("requests with their progress", reqs.length === 1 && /fx/.test(reqs[0]) && /3 × 3/.test(reqs[0]) && /5 \/ 9/.test(reqs[0]), reqs);
   T.check("alerts since the last visit (an idle runner, an exited one)", !$("mc-banner").hidden
     && /fixnode\.777 is idle/.test($("mc-banner").textContent) && /exited/.test($("mc-banner").textContent), $("mc-banner").textContent);
+  T.check("the events list", /idle: test idle/.test($("mc-events").textContent), $("mc-events").textContent);
+
+  // the pool switcher in the TRES bar
+  const opts = () => [...$("pool-select").options].map(o => o.textContent);
+  T.check("the pool switcher: the fixture pool, running", opts().length === 1
+    && /^fixture \(running, 1 runner, 5 done, 4 to go\)$/.test(opts()[0]) && /\/fx\/pool$/.test($("pool-path").textContent), [opts(), $("pool-path").textContent]);
+  T.check("…and its state", /1 pool, 1 running/.test($("pool-state").textContent), $("pool-state").textContent);
 
   const rows = [...$("mc-running").querySelectorAll("tr.clickable")];
   T.check("the running solve is listed", rows.length === 1 && rows[0].textContent.includes("fixnode.777/slot-000"));
   rows[0].click();
   T.check("clicking it shows its live output", await until(() => !$("mc-livebox").hidden && /OPT/.test($("mc-live").textContent)),
     $("mc-live").textContent.slice(0, 200));
+  T.check("next up: a few, in order", [...$("mc-next").querySelectorAll("tr")].length >= 4);
 
-  T.check("the order starts empty", /base order/.test($("mc-order").textContent));
-  $("mc-tags").value = "fx";
-  d.querySelector('[data-mc-op="first"]').click();
-  T.check("First: a new version of the order", await until(() => /order version 1/.test($("mc-note").textContent)), $("mc-note").textContent);
-  T.check("... shown as a tier", await until(() => /tier 1: \{"tags":\["fx"\]\}/.test($("mc-order").textContent)), $("mc-order").textContent);
-  T.check("... and in the history, by Mission Control", await until(() => /v1 .* mission-control: first/.test($("mc-history").textContent)),
-    $("mc-history").textContent);
-  d.querySelector('[data-mc-op="pause"]').click();
+  // the big switches go through window.tres, logged as the user's
+  d.querySelector('[data-mc-switch="pause"]').click();
   T.check("Pause: the summary says so", await until(() => /PAUSED/.test($("mc-summary").textContent)), $("mc-summary").textContent);
-  d.querySelector('[data-mc-op="unpause"]').click();
-  await until(() => !/PAUSED/.test($("mc-summary").textContent));
-
-  const next = [...$("mc-next").querySelectorAll("tr")].slice(1);
-  T.check("next up: the pending solves in order", next.length === 4 && next[0].textContent.includes("tier"), next.map(r => r.textContent));
+  T.check("…logged for the agent as the user's", w.tresPage.eventLog.items.some(e => e.type === "order" && e.value === "pause" && e.actor === "user"));
+  d.querySelector('[data-mc-switch="unpause"]').click();
+  T.check("Resume", await until(() => !/PAUSED/.test($("mc-summary").textContent)), $("mc-summary").textContent);
 
   const rep = $("mc-reports").querySelector("button");
   T.check("the report is listed", rep && /^fx /.test(rep.textContent));
   rep.click();
   T.check("clicking it shows the ranking", await until(() => /^# Report: fx/.test($("mc-report").textContent)));
-  // the pools: a pool that starts while the page is open is found, announced, and can be shown
-  const opts = () => [...$("mc-poolsel").options].map(o => o.textContent);
-  T.check("the pool list: the fixture pool, running", opts().length === 1
-    && /^fixture \(running, 1 runner, 5 done, 4 to go\)$/.test(opts()[0]), opts());
-  T.check("... with its folder", /\/fx\/pool$/.test($("mc-poolpath").textContent), $("mc-poolpath").textContent);
+
+  // a pool that starts while the page is open is found, announced, and can be shown
   const hook = await fetch("/_tests/hook/new-pool");
   T.check("(a second pool starts, with a runner)", hook.status === 204, hook.status);
-  await M.tick(false);
-  T.check("it appears in the list, running, listed first (the newest)", await until(() => /^second \(running/.test(opts()[0] || "")), opts());
-  T.check("... and is announced", /pool second is running \(1 runner\)/.test($("mc-banner").textContent), $("mc-banner").textContent);
-  T.check("the pool shown stays the same", M.status && M.status.name === "fixture" && $("mc-poolsel").selectedOptions[0].textContent.startsWith("fixture"),
-    [M.status && M.status.name, opts()]);
-  const pick = re => { const s = $("mc-poolsel"); s.value = [...s.options].find(o => re.test(o.textContent)).value; s.dispatchEvent(new w.Event("change")); };
+  await w.tresPools.tick(false);
+  T.check("it appears in the switcher, running, listed first (the newest)", await until(() => /^second \(running/.test(opts()[0] || "")), opts());
+  T.check("…and is announced", /pool second is running \(1 runner\)/.test($("mc-banner").textContent), $("mc-banner").textContent);
+  T.check("the pool shown stays the same", M.status && M.status.name === "fixture" && $("pool-select").selectedOptions[0].textContent.startsWith("fixture"));
+  const pick = re => { const s = $("pool-select"); s.value = [...s.options].find(o => re.test(o.textContent)).value; s.dispatchEvent(new w.Event("change")); };
   pick(/^second/);
   T.check("choosing it shows it", await until(() => /^second: 0 of 2 solves done/.test($("mc-summary").textContent)), $("mc-summary").textContent);
-  T.check("... its runner, and nothing of the other pool", await until(() => /othernode\.888/.test($("mc-runners").textContent)
+  T.check("…its runner, and nothing of the other pool", await until(() => /othernode\.888/.test($("mc-runners").textContent)
     && !/fixnode/.test($("mc-runners").textContent) && $("mc-livebox").hidden), $("mc-runners").textContent);
+  T.check("…logged as the user's choice", w.tresPage.eventLog.items.some(e => e.type === "pool" && e.actor === "user" && /second/.test(e.label)));
   pick(/^fixture/);
   T.check("and back", await until(() => /^fixture: /.test($("mc-summary").textContent)), $("mc-summary").textContent);
-  // the helper goes away and comes back (as with a stop and an --ensure): the page says so, keeps
-  // trying, and carries on where it was
+
+  // the helper goes away and comes back: the page says so, keeps trying, carries on
   const realFetch = w.fetch;
   w.fetch = (u, o) => String(u).startsWith("/api/") ? Promise.reject(new TypeError("Failed to fetch")) : realFetch(u, o);
-  await M.tick(false);
+  await w.tresPools.tick(false);
   T.check("helper down: the page says so, and that the runners do not need it", !$("mc-helper").hidden
     && /not answering .*tries again every 5 s.*runners do not need it/.test($("mc-helper").textContent), $("mc-helper").textContent);
-  T.check("... and keeps what it showed", /^fixture: /.test($("mc-summary").textContent) && !$("mc-pool").hidden);
+  T.check("…and keeps what it showed", /^fixture: /.test($("mc-summary").textContent) && !$("mc-pool").hidden);
   w.fetch = realFetch;
-  await M.tick(false);
-  T.check("helper back: the notice goes, the same pool is shown", $("mc-helper").hidden && M.pool && M.status.name === "fixture"
+  await w.tresPools.tick(false);
+  T.check("helper back: the notice goes, the same pool is shown", $("mc-helper").hidden && M.status.name === "fixture"
     && /answers again/.test($("mc-note").textContent), [$("mc-helper").hidden, $("mc-note").textContent]);
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
 });

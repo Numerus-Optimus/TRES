@@ -3,9 +3,10 @@
 <script src="harness.js"></script>
 <script>
 "use strict";
-// The TRES front end: the TRES bar and its tabs (Mission Control, UNO option dependencies), the
-// chat across the whole bottom on every tab, the URL per tab, a graph drawn while hidden and
-// fitted when shown, the agent bringing the graph tab forward, and tab switches in its context.
+// The TRES front end: the TRES bar (its pool switcher and five tabs: Mission Control, Build, Queue,
+// Results, UNO options), the chat across the whole bottom on every tab, the URL per tab, a graph
+// drawn while hidden and fitted when shown, the agent bringing the graph tab forward, and tab
+// switches in its context.
 
 T.main(async () => {
   await T.load("");                                         // as a user opens it: no hash
@@ -17,6 +18,9 @@ T.main(async () => {
 
   // ---- opening: Mission Control, the chat at the bottom -----------------------------------------------
   T.check("the TRES bar", d.querySelector(".app-bar .brand h1").textContent === "TRES" && d.title === "TRES");
+  T.check("five tabs, in order", [...d.querySelectorAll("#app-tabs button")].map(b => b.dataset.tab).join() === "home,build,queue,results,graph"
+    && [...d.querySelectorAll("[data-tab-view]")].length === 5, [...d.querySelectorAll("#app-tabs button")].map(b => b.textContent));
+  T.check("the pool switcher sits in the TRES bar", !!d.querySelector(".app-bar #pool-switch select#pool-select"));
   T.check("opens on Mission Control", !view("home").hidden && view("graph").hidden && tab("home").getAttribute("aria-selected") === "true"
     && d.querySelector("[data-tab-view=home] h2").textContent === "Mission Control");
   T.check("the URL is empty on the home tab", w.location.hash === "", w.location.hash);
@@ -38,12 +42,18 @@ T.main(async () => {
   const c1 = box(chat);
   T.check("the chat stays where it was", Math.abs(c1.top - c0.top) < 1 && Math.abs(c1.height - c0.height) < 1 && d.getElementById("chat") === chat);
   T.check("user tab switches are logged for the agent", w.tresPage.eventLog.items.filter(e => e.type === "tab").at(-1).actor === "user"
-    && w.tresAgent.contextBlock().includes("switched to the UNO option dependencies tab")
-    && w.tresAgent.contextBlock().includes("Now: tab UNO option dependencies"), w.tresAgent.contextBlock());
+    && w.tresAgent.contextBlock().includes("switched to the UNO options tab")
+    && w.tresAgent.contextBlock().includes("Now: tab UNO options"), w.tresAgent.contextBlock());
 
   // ---- back home with the keyboard; the agent brings the graph forward -----------------------------------------
   tab("graph").dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
-  T.check("← / → move between tabs", !view("home").hidden && w.location.hash === "");
+  T.check("← / → move between tabs; Queue, Build and Results have their #tab=", !view("results").hidden && w.location.hash === "#tab=results",
+    w.location.hash);
+  tab("results").dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+  T.check("…Queue", !view("queue").hidden && w.location.hash === "#tab=queue", w.location.hash);
+  tab("graph").click();
+  tab("graph").dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  T.check("…and round to Mission Control, whose URL is empty", !view("home").hidden && w.location.hash === "", w.location.hash);
   T.check("the context block says the user is on Mission Control", w.tresAgent.contextBlock().includes("Now: tab Mission Control"));
   w.tresPage.MOTION.ms = 0;
   await w.tresGraph.highlight(["state:FUNNEL", "state:FR"]);
@@ -73,6 +83,9 @@ T.main(async () => {
     && w.tresPage.state.focus === "hessian_model" && T.h2() === "hessian_model");
   await T.load("#tab=home");
   T.check("#tab=home opens Mission Control", !T.d.querySelector('[data-tab-view="home"]').hidden);
+  await T.load("#tab=queue");
+  T.check("#tab=queue opens the Queue (a reload stays there)", !T.d.querySelector('[data-tab-view="queue"]').hidden
+    && T.d.querySelector('[data-tab-view="home"]').hidden);
   T.check("no script errors", T.errors.length === 0, T.errors);
 });
 </script></body></html>

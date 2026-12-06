@@ -1,13 +1,16 @@
 "use strict";
-// The TRES front end's tabs: Mission Control (home) and UNO option dependencies (the graph).
+// The TRES front end's tabs: Mission Control (home), Build, Queue, Results and UNO options (the
+// graph); the pool they act on is chosen in the TRES bar (js/pools.js).
 // show() brings a tab to the front; a switch after start-up is logged (by the user, or by the
 // agent when its graph actions bring the graph tab forward), so the agent sees it and a user
 // switch stops the agent's animations. start() opens the tab the URL names: #tab=…, else the
-// graph when the URL holds graph parameters (#focus=, #sel=, …), else Mission Control. The chat
+// graph when the URL holds graph parameters (#focus=, #sel=, …), else Mission Control; Build,
+// Queue and Results write #tab=<id> so a link or a reload opens them again. The chat
 // (chat_ui.js) sits below every tab and stays put.
 
 const tresShell = (() => {
-  const TABS = [{ id: "home", label: "Mission Control" }, { id: "graph", label: "UNO option dependencies" }];
+  const TABS = [{ id: "home", label: "Mission Control" }, { id: "build", label: "Build" }, { id: "queue", label: "Queue" },
+    { id: "results", label: "Results" }, { id: "graph", label: "UNO options" }];
   const GRAPH_PARAMS = ["focus", "sel", "mode", "hide", "layout"];
   const shown = new Map();                          // tab id -> [listeners, called when it is shown]
   let current = null;
@@ -31,7 +34,8 @@ const tresShell = (() => {
     for (const v of document.querySelectorAll("[data-tab-view]")) v.hidden = v.dataset.tabView !== id;
     if (!first) logEvent("tab", { value: id, label: label(id), via });
     if (id !== "graph") {                           // the graph writes its own URL; home is the default
-      try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { /* file:// */ }
+      try { history.replaceState(null, "", location.pathname + location.search + (id === "home" ? "" : `#tab=${id}`)); }
+      catch (e) { /* file:// */ }
     }
     for (const f of shown.get(id) || []) f({ first });
   }

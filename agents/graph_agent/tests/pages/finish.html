@@ -93,7 +93,7 @@ T.main(async () => {
   // ---- export ----------------------------------------------------------------------------------------
   const tr = A().transcript();
   const text = JSON.stringify(tr);
-  T.check("transcript: messages and tool calls", tr.format.startsWith("tres-agent-transcript") && tr.agent === "graph_agent" && tr.uno_version && tr.messages.length >= 6
+  T.check("transcript: messages and tool calls", tr.format.startsWith("tres-agent-transcript") && tr.agent === "tres_agent" && tr.uno_version && tr.messages.length >= 6
     && text.includes("\"arrange\""), tr.messages.length);
   T.check("transcript: no session token", A().token && !text.includes(A().token));
   T.check("export button present", !!d.getElementById("chat-export"));
