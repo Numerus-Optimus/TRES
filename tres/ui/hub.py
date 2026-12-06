@@ -11,7 +11,9 @@ list. For each machine of the local settings (`machines`, else the `cluster_*` k
      socket, token (kept in this process's memory only), node and commit; a helper running older
      code than this hub is restarted (--restart);
   3. `ssh -O forward -L LOCAL.sock:REMOTE.sock HOST`: a Unix socket in a folder only this user can
-     open (/tmp/tres-<uid>/hub-<machine>.sock), never a TCP port;
+     open (/tmp/tres-<uid>/hub-<pid>-<n>-<machine>.sock), never a TCP port. Each hub process has
+     its own, so two helpers on one machine never take or remove each other's forward; the socket of
+     a hub that died without closing is cancelled and removed by the next hub to link that machine;
   4. HTTP over it, with the Host the remote helper answers to and no Origin.
 
 Only some routes are passed on (pool, pools, library, health); a machine that cannot be reached
@@ -22,6 +24,7 @@ stand-in, as tres.core.push uses). Stdlib only.
 from __future__ import annotations
 
 import http.client
+import itertools
 import json
 import os
 import re
@@ -35,6 +38,20 @@ from pathlib import Path
 CHECK_S, ENSURE_S, FORWARD_S, CONNECT_S, READ_S = 5, 90, 10, 5, 60
 BACKOFF = 30.0
 PASSED_ON = re.compile(r"^/(pool|pools|library|health)(/|$|\?)")
+
+
+SOCK_RE = re.compile(r"^hub-(?P<pid>\d+)-(?P<n>\d+)-(?P<machine>.+)\.sock$")
+_serial = itertools.count()                # several hubs in one process (the checks) keep apart too
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 class Unreachable(Exception):
@@ -72,7 +89,8 @@ class Link:
         self.name, self.cfg = name, cfg
         self.host = cfg.get("ssh_host") or name
         self.public_port = int(cfg.get("public_port") or 8800)
-        self.local_sock = Path(cfg.get("local_socket") or Path(f"/tmp/tres-{os.getuid()}") / f"hub-{name}.sock")
+        self.sock_dir = Path(cfg.get("local_socket_dir") or f"/tmp/tres-{os.getuid()}")
+        self.local_sock = self.sock_dir / f"hub-{os.getpid()}-{next(_serial)}-{name}.sock"     # this process's own
         self.backoff = float(cfg.get("backoff", BACKOFF))
         self.remote_sock = None
         self.token = None                  # in memory only
@@ -116,6 +134,7 @@ class Link:
         self.info, self.token, self.remote_sock = info, info["token"], info["socket"]
         self.local_sock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.local_sock.parent, 0o700)
+        self._sweep()
         if self.local_sock.exists() or self.local_sock.is_symlink():
             self._control("cancel", "-L", f"{self.local_sock}:{self.remote_sock}")
             self.local_sock.unlink(missing_ok=True)
@@ -123,6 +142,19 @@ class Link:
         if r.returncode != 0:
             raise Unreachable(f"ssh -O forward to {self.host} failed: {(r.stderr or r.stdout).strip()[:200]}")
         self.error = None
+
+    def _sweep(self) -> None:
+        """Cancel and remove this machine's forwards left by hubs that died without closing (their
+        process is gone). Another live hub's socket is never touched."""
+        for p in self.sock_dir.glob("hub-*.sock"):
+            m = SOCK_RE.match(p.name)
+            if not m or m["machine"] != self.name or p == self.local_sock or _pid_alive(int(m["pid"])):
+                continue
+            try:
+                self._control("cancel", "-L", f"{p}:{self.remote_sock}")
+            except Unreachable:
+                pass
+            p.unlink(missing_ok=True)
 
     def _ensure_cmd(self, restart: bool) -> str:
         c = self.cfg

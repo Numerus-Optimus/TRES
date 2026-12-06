@@ -343,14 +343,14 @@ def run_mission(chrome: str, name: str) -> Checks:
             os.environ["TRES_POOL_REGISTRY"] = str(Path(tmp, "registry"))
             hub = Hub({"far": {"ssh_host": "far.example", "checkout": str(REPO_ROOT), "python": sys.executable,
                                "login_shell": False, "socket": str(Path(tmp, "far-sock", "mc.sock")), "public_port": 8813,
-                               "pools_dirs": [str(Path(tmp, "far"))], "local_socket": str(Path(tmp, "hubsock", "hub-far.sock")),
+                               "pools_dirs": [str(Path(tmp, "far"))], "local_socket_dir": str(Path(tmp, "hubsock")),
                                "backoff": 0}})
             far_home = state / "home"
 
             def far_down():
                 (state / "up").unlink(missing_ok=True)
                 hub.links["far"].token = None
-                Path(tmp, "hubsock", "hub-far.sock").unlink(missing_ok=True)
+                hub.links["far"].local_sock.unlink(missing_ok=True)
 
             def far_up():
                 (state / "up").write_text("")

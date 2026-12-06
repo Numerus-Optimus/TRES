@@ -71,7 +71,7 @@ def run(ctx) -> Checks:
         local = make_fixture_pool(tmp / "local")
         machines = {"far": {"ssh_host": "far.example", "checkout": str(REPO), "python": sys.executable, "login_shell": False,
                             "socket": str(tmp / "far-sock" / "mc.sock"), "public_port": 8812,
-                            "pools_dirs": [str(tmp / "remote")], "local_socket": str(tmp / "hubsock" / "hub-far.sock"),
+                            "pools_dirs": [str(tmp / "remote")], "local_socket_dir": str(tmp / "hubsock"),
                             "backoff": 0}}
         hub = Hub(machines, allow_remote=True)
         port = free_port()
@@ -116,10 +116,11 @@ def run(ctx) -> Checks:
             c("the far token is never in what the hub serves", secret and secret not in json.dumps(raw) and secret not in json.dumps(raw2))
             c("the forward is a socket path in a private folder", (tmp / "hubsock").stat().st_mode & 0o077 == 0)
             send_checks(c, api, tmp, local, remote, state)
+            two_hubs_checks(c, api, tmp, machines, hub)
 
             (state / "up").unlink()                                  # the ssh connection closes
             hub.links["far"].token = None
-            (tmp / "hubsock" / "hub-far.sock").unlink(missing_ok=True)
+            hub.links["far"].local_sock.unlink(missing_ok=True)
             st, d = api("GET", "/api/pools")
             m = next(x for x in d["machines"] if x["name"] == "far")
             far = [x for x in d["pools"] if x.get("machine") == "far"]
@@ -147,6 +148,39 @@ def run(ctx) -> Checks:
         c("the far helper stopped at the end", not list((state / "home" / ".tres").glob("mc.*.pid")))
         collaborator(c, tmp, ssh, state, remote)
     return c
+
+
+def two_hubs_checks(c: Checks, api, tmp: Path, machines: dict, hub: Hub) -> None:
+    """Two helpers on one machine (two Mission Control servers) link the same far machine: each has
+    its own forward, one closing leaves the other's, and a hub that died without closing has its
+    forward cancelled and removed by the next one (another machine's, a live hub's and the older
+    hub-<machine>.sock name are left alone)."""
+    mine = hub.links["far"].local_sock
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    sock = tmp / "hubsock"
+    left = {"dead": sock / f"hub-{dead.pid}-0-far.sock", "other": sock / f"hub-{dead.pid}-0-elsewhere.sock",
+            "live": sock / f"hub-{os.getpid()}-999-far.sock", "older": sock / "hub-far.sock"}
+    for p in left.values():
+        p.symlink_to(tmp / "far-sock" / "mc.sock")
+    hub2 = Hub(machines, allow_remote=True)
+    try:
+        st, data = hub2.links["far"].request("GET", "/api/pools")
+        theirs = hub2.links["far"].local_sock
+        c("two hubs on one machine: each its own forward to the far machine", st == 200 and theirs != mine
+          and theirs.exists() and mine.exists() and mine.parent == theirs.parent, (st, mine.name, theirs.name))
+        c("…a dead hub's forward is cancelled and removed; another machine's, a live hub's and the older name stay",
+          not left["dead"].is_symlink() and all(left[k].is_symlink() for k in ("other", "live", "older")),
+          {k: p.is_symlink() for k, p in left.items()})
+    finally:
+        hub2.close()
+    token = hub.links["far"].token
+    c("…one closing leaves the other's forward", mine.exists() and not theirs.exists(), (mine.exists(), theirs.exists()))
+    st, d = api("GET", "/api/pools")
+    c("…which still answers, with no new link", st == 200 and hub.links["far"].token == token
+      and next(m for m in d["machines"] if m["name"] == "far")["reachable"], d.get("machines"))
+    for p in left.values():
+        p.unlink(missing_ok=True)
 
 
 def send_checks(c: Checks, api, tmp: Path, local, remote, state: Path) -> None:
