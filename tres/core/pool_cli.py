@@ -14,9 +14,12 @@
   first POOL [selectors] [--name N] | park POOL [selectors] | unpark POOL [selectors|--all]
   edit POOL [--first JSON] [--park JSON] [--unpark JSON] [--pause] [--unpause] [--clear]
   pause POOL | unpause POOL | stop POOL | clear POOL | drain POOL --job JOBID
+  stage POOL [selectors] | unstage POOL [selectors] | --all [--top]      (the Queue board's Stage)
+  move POOL [selectors] --top|--bottom|--before SOLVE|--after SOLVE        (the Queue's manual order)
+  rerun POOL [selectors] [--stage] [--top|--before SOLVE|--after SOLVE]   (finished solves, exactly)
   clear-runners POOL   (status files of runners that left before TRES took them out itself)
   priority show|history|edit POOL
-  order export POOL [--out FILE] | order import POOL FILE
+  order export POOL [--out FILE] | order import POOL FILE | order prune POOL [--keep 20]
   report POOL --name NAME [selectors] [--split] [--cutoff S] [--repeats min|median|first]
       [--round latest|first|all|STAMP] [--as-of STAMP] [--time-source solve|cpu|wall] [--publish]
   export-work POOL OUT.tar.gz | import-work POOL BUNDLE [--order all|plan|keep] [--check]
@@ -217,6 +220,63 @@ def cmd_clear_runners(a):
           + " (moved to status.d/cleared/)")
 
 
+def _summary(res: dict) -> str:
+    sk = {k: len(v) for k, v in (res.get("skipped") or res.get("refused") or {}).items() if v}
+    return (f"; skipped {', '.join(f'{n} {k}' for k, n in sk.items())}" if sk else "") + (
+        f"; order version {res['version']}" if res.get("version") else "")
+
+
+def _board_solves(a, pool, work, column):
+    from .board import select
+    sel = selector(a)
+    if not sel:
+        raise PoolError("say which solves (--solves, --tags, --names, ...)")
+    return select(pool, work, sel, column)
+
+
+def cmd_stage(a):
+    from .board import move
+    pool = Pool(a.pool).require()
+    work = pool.work()
+    res = move(pool, work, _board_solves(a, pool, work, "queue"), to="stage", via="cli")
+    print(f"{res['moved']} solve(s) held in Stage{_summary(res)}")
+
+
+def cmd_unstage(a):
+    from .board import move, ranking, solve_lists
+    pool = Pool(a.pool).require()
+    work = pool.work()
+    sids = solve_lists(work, ranking(pool, work))[1] if a.all else _board_solves(a, pool, work, "stage")
+    res = move(pool, work, sids, to="queue", position="top" if a.top else "natural", via="cli")
+    print(f"{res['moved']} solve(s) back in the Queue{' at the top' if a.top else ''}{_summary(res)}")
+
+
+def _where(a) -> dict:
+    if getattr(a, "before", None):
+        return {"before": [a.before]}
+    if getattr(a, "after", None):
+        return {"after": [a.after]}
+    return {"position": "bottom" if getattr(a, "bottom", False) else "top"}
+
+
+def cmd_move(a):
+    from .board import move
+    pool = Pool(a.pool).require()
+    work = pool.work()
+    res = move(pool, work, _board_solves(a, pool, work, None), to="queue", via="cli", **_where(a))
+    print(f"{res['moved']} solve(s) moved: {res['change']}{_summary(res)}")
+
+
+def cmd_rerun(a):
+    from .board import rerun
+    pool = Pool(a.pool).require()
+    work = pool.work()
+    res = rerun(pool, work, _board_solves(a, pool, work, "completed"), to="stage" if a.stage else "queue",
+                via="cli", **_where(a))
+    print(f"{res['solves']} solve(s) to run again, in {len(res['requests'])} request(s)"
+          f"{' (held in Stage)' if a.stage else ''}{_summary(res)}")
+
+
 def cmd_events(a):
     for e in read_events(Pool(a.pool).require(), a.since):
         extra = {k: v for k, v in e.items() if k not in ("time", "node", "job", "event")}
@@ -303,8 +363,10 @@ def cmd_list(a):
         if sel and not rk.matcher.matches(sel, sid):
             continue
         s = work.solves[sid]
+        why = rk.parked_by(sid)
+        mark = "" if why is None else "  (in Stage)" if why == "held" else f"  (parked: {why[6:]})"
         print(f"{att}\t{work.problems[s['problem']]['name']}\t{work.configs[s['config']]['label']}\t"
-              f"{rk.tier_name(att)}{'  (parked)' if rk.parked(sid) else ''}")
+              f"{rk.tier_name(att)}{mark}")
         n += 1
         if a.limit and n >= a.limit:
             break
@@ -410,6 +472,11 @@ def cmd_priority(a):
 def cmd_order(a):
     pool = Pool(a.pool).require()
     prio = Priority(pool)
+    if a.action == "prune":
+        out = prio.prune_files(keep_versions=a.keep)
+        print(f"pruned {len(out)} list file(s) no recent version names (versions older than the newest "
+              f"{a.keep} can no longer be restored)")
+        return
     if a.action == "export":
         work = pool.work()
         cur = prio.current()
@@ -581,16 +648,35 @@ def build_parser():
     p("clear", cmd_simple(op_clear, "clear"))
     sp = p("drain", cmd_drain)
     sp.add_argument("--job", required=True)
+    sp = p("stage", cmd_stage, "hold solves in Stage (the Queue board): they are not run until moved back")
+    add_selector_args(sp)
+    sp = p("unstage", cmd_unstage, "back from Stage into the Queue (their place in the order, or --top)")
+    add_selector_args(sp)
+    sp.add_argument("--all", action="store_true")
+    sp.add_argument("--top", action="store_true")
+    for name, fn, help_ in (("move", cmd_move, "place solves in the Queue's manual order"),
+                            ("rerun", cmd_rerun, "run finished solves again, exactly (a new round)")):
+        sp = p(name, fn, help_)
+        add_selector_args(sp)
+        g = sp.add_mutually_exclusive_group()
+        g.add_argument("--top", action="store_true")
+        if name == "move":
+            g.add_argument("--bottom", action="store_true")
+        g.add_argument("--before", metavar="SOLVE")
+        g.add_argument("--after", metavar="SOLVE")
+        if name == "rerun":
+            sp.add_argument("--stage", action="store_true", help="hold them in Stage")
     p("clear-runners", cmd_clear_runners, "tidy status.d/: files of runners that left (older TRES) or were killed here")
     sp = sub.add_parser("priority", allow_abbrev=False)
     sp.add_argument("action", choices=["show", "history", "edit"])
     sp.add_argument("pool")
     sp.set_defaults(fn=cmd_priority)
     sp = sub.add_parser("order", allow_abbrev=False)
-    sp.add_argument("action", choices=["export", "import"])
+    sp.add_argument("action", choices=["export", "import", "prune"])
     sp.add_argument("pool")
     sp.add_argument("file", nargs="?")
     sp.add_argument("--out")
+    sp.add_argument("--keep", type=int, default=20, help="prune: the newest versions whose lists stay")
     sp.set_defaults(fn=cmd_order)
     sp = p("report", cmd_report)
     sp.add_argument("--name", required=True)

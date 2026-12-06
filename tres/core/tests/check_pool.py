@@ -434,7 +434,93 @@ def run(ctx) -> Checks:
         shared_pools(c, tmp)
         stage_checks(c, tmp, binp)
         rerun_checks(c, tmp, binp)
+        board_checks(c, tmp)
     return c
+
+
+def board_checks(c: Checks, tmp: Path) -> None:
+    """The Queue board's logic (tres/core/board.py): placing solves, Stage, running again."""
+    from tres.core import board
+    q, f = list("abcde"), []
+    c("place: no manual order yet, d before b", board.place(q[:4], f, ["d"], before=["b"]) == ["a", "d"])
+    c("place: inside the manual zone, e before b keeps the rest of the zone after it",
+      board.place(q, ["a", "b", "c"], ["e"], before=["b"]) == ["a", "e", "b", "c"])
+    c("place: past the manual zone, e before d takes everything before d", board.place(q, ["a", "b", "c"], ["e"],
+                                                                                       before=["d"]) == ["a", "b", "c", "e"])
+    c("place: top and bottom", board.place(q, [], ["c"], position="top") == ["c"]
+      and board.place(q, [], ["c"], position="bottom") == ["a", "b", "d", "e", "c"])
+    c("place: an anchor that is itself moved is passed over", board.place(q, [], ["b", "c"], before=["b", "d"]) == ["a", "b", "c"])
+    c("place: a gone before-anchor falls back to the after-anchor", board.place(q, [], ["e"], before=["zz"], after=["a"]) == ["a", "e"])
+    try:
+        board.place(q, [], ["e"], before=["zz"], after=["yy"])
+        c("place: every anchor gone is refused", False)
+    except board.AnchorGone:
+        c("place: every anchor gone is refused", True)
+
+    binb = fake_bin(tmp / "bin-board")
+    pool = Pool.init(tmp / "pboard", uno_bin=binb, seed=41)
+    probs = make_problems(tmp / "probs-board", ["b1", "b2", "b3"])
+    pool.add_request(probs, CFGS, tags=["bd"])
+    w = pool.work()
+    qlist = lambda: board.solve_lists(w, board.ranking(pool, w))
+    q0, st0 = qlist()
+    last, mid = q0[-1], q0[4]
+    r = board.move(pool, w, [last], to="queue", position="top", via="check")
+    q1, _ = qlist()
+    c("move to the top: it runs first", r["moved"] == 1 and q1[0] == last and len(q1) == 9, r)
+    board.move(pool, w, [q1[-1]], to="queue", before=[mid], via="check")
+    q2, _ = qlist()
+    c("move before a solve: right before it", q2.index(q1[-1]) == q2.index(mid) - 1 and q2[0] == last, q2)
+    board.move(pool, w, [mid], to="stage", via="check")
+    q3, st3 = qlist()
+    first = Priority(pool).read_first(Priority(pool).current().get("first"))
+    c("to Stage: out of the Queue and of the manual order", mid in st3 and mid not in q3 and mid not in first)
+    board.move(pool, w, [mid], to="queue", before=[q3[1]], via="check")
+    q4, st4 = qlist()
+    c("from Stage to a place in the Queue", not st4 and q4[1] == mid, q4[:3])
+    board.move(pool, w, [q4[2]], to="stage", via="check")
+    board.move(pool, w, [q4[2]], to="queue", position="natural", via="check")
+    q5, st5 = qlist()
+    c("back from Stage in its natural place: the manual order unchanged", not st5 and q5[:2] == q4[:2], (q5[:3], q4[:3]))
+    import threading
+    xs = [q5[-1], q5[-2]]
+    res = []
+    ts = [threading.Thread(target=lambda x=x: res.append(board.move(pool, pool.work(read_results=False), [x], to="queue",
+                                                                    position="top", via="check"))) for x in xs]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    q6, _ = qlist()
+    c("two moves at the same moment: both kept", set(q6[:2]) == set(xs) and len(res) == 2, (q6[:3], xs))
+    r = board.move(pool, w, ["ffffffffffffffff"], to="queue", position="top", via="check")
+    c("an unknown solve is skipped and counted", r["moved"] == 0 and r["skipped"]["unknown"] == ["ffffffffffffffff"])
+
+    pool.add_request(probs[:1], CFGS[:1], tags=["bd"], again=True, work=w)
+    qa, _ = qlist()
+    c("a solve with two rounds to run is one card", len(qa) == 9 and len(w.pending()) == 10, (len(qa), len(w.pending())))
+    cli("run", pool.root, "--cores", 2, "--poll", 0.2, "--quiet")
+    w = pool.work()
+    done = [sid for _, sid in board.completed(w)]
+    c("(all done: Completed holds the 9 solves, newest last)", len(done) == 9 and not qlist()[0], len(done))
+    out = board.rerun(pool, w, [done[0]], to="queue", position="top", via="check")
+    q7, _ = qlist()
+    c("run again: that solve, at the top of the Queue, in a new round", out["solves"] == 1 and q7 == [done[0]]
+      and done[0] not in [sid for _, sid in board.completed(w)], (out, q7))
+    out = board.rerun(pool, w, [done[1]], to="stage", via="check")
+    q8, st8 = qlist()
+    c("run again into Stage: held", out["solves"] == 1 and st8 == [done[1]] and q8 == [done[0]], (q8, st8))
+    probs2 = make_problems(tmp / "probs-board2", ["b4"])
+    pool.add_request(probs2, CFGS[:2], tags=["new"], work=w,
+                     before_write=lambda req, new: board.hold(pool, new, via="check", change="add to Stage"))
+    q9, st9 = qlist()
+    c("added to Stage: the new solves are held from the start", len(st9) == 3 and q9 == [done[0]], (len(st9), q9))
+    r1 = cli("unstage", pool.root, "--all")
+    r2 = cli("stage", pool.root, "--tags", "new")
+    r3 = cli("list", pool.root)
+    c("command line: unstage --all, stage --tags, list marks (in Stage)", r1.returncode == 0 and r2.returncode == 0
+      and r3.stdout.count("(in Stage)") == 2 and "2 solve(s) held in Stage" in r2.stdout,
+      (r1.stdout, r1.stderr[-300:], r2.stdout, r2.stderr[-300:], r3.stdout[-400:]))
+    r4 = cli("rerun", pool.root, "--names", "b2", "--stage")
+    c("command line: rerun by problem name, held in Stage", r4.returncode == 0 and "to run again" in r4.stdout, (r4.stdout, r4.stderr[-300:]))
 
 
 def rerun_checks(c: Checks, tmp: Path, binp: Path) -> None:
