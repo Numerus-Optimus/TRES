@@ -1,12 +1,21 @@
 """Small shared pieces for the checks: a result collector and a free-port helper."""
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
 import socket
 import sys
+import tempfile
 
 # local test servers are reached directly, never through a proxy the user may have configured
 os.environ["no_proxy"] = os.environ["NO_PROXY"] = "127.0.0.1,localhost"
+
+# the pools the checks make announce themselves in a throwaway registry, never ~/.tres/pools
+# (tres.core.pool.registry_dir; the runners the checks start inherit it)
+_REGISTRY = tempfile.mkdtemp(prefix="tres-registry-")
+os.environ["TRES_POOL_REGISTRY"] = _REGISTRY
+atexit.register(shutil.rmtree, _REGISTRY, True)
 
 
 class Checks:

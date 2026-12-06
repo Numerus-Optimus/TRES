@@ -1,16 +1,26 @@
 // Mission Control: the pool view of the TRES front end (plans: the solve pool, Phase 3).
-// Reads /api/pool/* from the helper (tres.ui.serve --pool DIR), shows the runners, the running
-// solves with their live output, the order and its history, what runs next and the reports, and
-// lets the user change the order and add work. Every value from the server is written with
-// textContent, never as HTML. window.tresMission exposes the state to the checks.
+// Asks the helper (tres.ui.serve) which pools there are (/api/pools: its --pool, the checkout's
+// pools/, and every pool a runner announced in ~/.tres/pools), again at every refresh, so a pool
+// that starts later shows up and is announced. For the chosen pool it reads /api/pool/*?pool=KEY:
+// the runners, the running solves with their live output, the order and its history, what runs
+// next and the reports, and lets the user change the order and add work. The runners never need
+// the page or the helper; while the helper does not answer, the page says so and keeps trying.
+// Every value from the server is written with textContent, never as HTML. window.tresMission
+// exposes the state to the checks.
 "use strict";
 (function () {
   const $ = id => document.getElementById(id);
-  const LAST_KEY = "tres-mc-last-event";
+  const LAST_KEY = "tres-mc-last-event";              // + ":" + pool key
+  const POOL_KEY = "tres-mc-pool";                     // the pool chosen last
   const M = window.tresMission = {
-    enabled: false, pool: null, status: null, events: [], alerts: [], live: null,
+    enabled: false, pool: null, pools: [], helper: null, status: null, events: [], alerts: [], live: null,
     pollMs: 5000, liveMs: 1000, timer: null,
   };
+
+  // /api/pool/<sub> of the chosen pool
+  function pp(sub) {
+    return `/api/pool/${sub}${sub.includes("?") ? "&" : "?"}pool=${encodeURIComponent(M.pool || "")}`;
+  }
 
   function token() {
     return (window.tresAgent && window.tresAgent.token) || sessionStorage.getItem("tres-token") || "";
@@ -82,12 +92,67 @@
   }
 
   async function pollEvents(first) {
-    const since = localStorage.getItem(LAST_KEY) || "";
-    const data = await api("/api/pool/events" + (since ? `?since=${encodeURIComponent(since)}` : ""));
+    const key = `${LAST_KEY}:${M.pool}`;
+    const since = localStorage.getItem(key) || "";
+    const data = await api(pp("events" + (since ? `?since=${encodeURIComponent(since)}` : "")));
     const evs = data.events || [];
     M.events.push(...evs);
-    if (evs.length) localStorage.setItem(LAST_KEY, evs[evs.length - 1].time);
+    if (evs.length) localStorage.setItem(key, evs[evs.length - 1].time);
     showAlerts(evs.map(alertFor).filter(Boolean), !first);
+  }
+
+  // ---- the pools: which there are, which one is shown ----
+  function poolLine(x) {
+    const st = x.state === "running" ? `running, ${x.alive} runner${x.alive === 1 ? "" : "s"}` : x.state;
+    const n = x.done != null ? `, ${x.done} done, ${x.pending} to go` : "";
+    return `${x.name} (${st}${n})`;
+  }
+
+  function renderPools(d, first) {
+    const before = new Map(M.pools.map(x => [x.key, x]));
+    M.pools = d.pools || [];
+    if (!first) {             // pools that started or stopped running since the last look
+      const news = [];
+      M.pools.forEach(x => {
+        const was = before.get(x.key);
+        if (x.state === "running" && (!was || was.state !== "running")) news.push(`pool ${x.name} is running (${x.alive} runner${x.alive === 1 ? "" : "s"}): ${x.path}`);
+        if (was && was.state === "running" && x.state !== "running") news.push(`pool ${x.name}: no runner alive any more`);
+      });
+      showAlerts(news, true);
+    }
+    const sel = $("mc-poolsel");
+    const keep = M.pool;
+    sel.replaceChildren();
+    M.pools.forEach(x => { const o = el("option", poolLine(x)); o.value = x.key; o.title = x.path; sel.append(o); });
+    const running = M.pools.filter(x => x.state === "running").length;
+    $("mc-poolinfo").textContent = `${M.pools.length} pool${M.pools.length === 1 ? "" : "s"} found, ${running} running`;
+    const has = k => k && M.pools.some(x => x.key === k);
+    const want = has(keep) ? keep : has(localStorage.getItem(POOL_KEY)) ? localStorage.getItem(POOL_KEY) : d.default;
+    if (want) sel.value = want;
+    const cur = M.pools.find(x => x.key === want);
+    $("mc-poolpath").textContent = cur ? cur.path : "";
+    return want || null;
+  }
+
+  function choose(key) {
+    M.pool = key;
+    M.status = null;
+    M.events = [];
+    M.live = null;
+    $("mc-livebox").hidden = true;
+    $("mc-report").hidden = true;
+    $("mc-banner").hidden = true;
+    M.alerts = [];
+    note("");
+  }
+
+  function helperDown(e) {
+    const msg = String(e.message || e);
+    $("mc-helper").hidden = false;
+    $("mc-helper").textContent = /token/i.test(msg)
+      ? `The TRES helper refuses this page's session token (${msg}): it was restarted with a new one; open the link it printed.`
+      : `The TRES helper is not answering (${msg}). Start it with python -m tres.ui.serve and open the link it prints; `
+        + `this page tries again every ${Math.round(M.pollMs / 1000)} s. The runners do not need it.`;
   }
 
   // ---- the views ----
@@ -114,21 +179,21 @@
   }
 
   async function refresh() {
-    if (!M.enabled) return;
+    if (!M.enabled || !M.pool) return;
     try {
-      renderStatus(await api("/api/pool/status"));
-      const run = await api("/api/pool/running");
+      renderStatus(await api(pp("status")));
+      const run = await api(pp("running"));
       table("mc-running", ["Runner / slot", "Problem", "Configuration", "Tier", "Started"],
         (run.running || []).map(r => ({ cells: [r.file, r.problem, r.config, r.tier, r.started], file: r.file, title: `${r.problem} × ${r.config}` })),
         r => openLive(r.file, r.title));
-      const nxt = await api("/api/pool/list?limit=15");
+      const nxt = await api(pp("list?limit=15"));
       table("mc-next", ["Problem", "Configuration", "Tier", "Attempt"],
         (nxt.pending || []).map(r => ({ cells: [r.problem, r.config, r.tier + (r.parked ? " (parked)" : ""), r.attempt] })));
-      const hist = await api("/api/pool/history");
+      const hist = await api(pp("history"));
       const h = $("mc-history");
       h.replaceChildren();
       (hist.history || []).slice(-15).reverse().forEach(x => h.append(el("li", `v${x.version} ${x.time || ""} ${x.via || ""}: ${x.change || ""}`)));
-      const reps = await api("/api/pool/reports");
+      const reps = await api(pp("reports"));
       const ul = $("mc-reports");
       ul.replaceChildren();
       (reps.reports || []).slice(-15).reverse().forEach(r => {
@@ -157,7 +222,7 @@
     const L = M.live;
     if (!L) return;
     try {
-      const d = await api(`/api/pool/tail?file=${encodeURIComponent(L.file)}&offset=${L.offset}`);
+      const d = await api(pp(`tail?file=${encodeURIComponent(L.file)}&offset=${L.offset}`));
       if (d.offset < L.offset) $("mc-live").textContent = "";
       $("mc-live").textContent += d.text;
       L.offset = d.offset;
@@ -169,7 +234,7 @@
   }
 
   async function openReport(name, stamp) {
-    const d = await api(`/api/pool/report?name=${encodeURIComponent(name)}&stamp=${encodeURIComponent(stamp)}`);
+    const d = await api(pp(`report?name=${encodeURIComponent(name)}&stamp=${encodeURIComponent(stamp)}`));
     $("mc-report").textContent = d.markdown;
     $("mc-report").hidden = false;
   }
@@ -196,7 +261,7 @@
     const body = { op: name };
     if (["first", "park", "unpark"].includes(name)) body.selector = selector();
     try {
-      const d = await api("/api/pool/priority", { method: "POST", body });
+      const d = await api(pp("priority"), { method: "POST", body });
       note(`order version ${d.version}: ${d.change}`);
       refresh();
     } catch (e) { note(String(e.message || e), true); }
@@ -206,7 +271,7 @@
     let configs = ($("mc-add-configs").value || "").trim();
     try {
       configs = configs === "" || configs === "all" ? "all" : JSON.parse(configs);
-      const d = await api("/api/pool/add", { method: "POST", body: {
+      const d = await api(pp("add"), { method: "POST", body: {
         problem_set: $("mc-add-set").value, configs, tag: $("mc-add-tag").value.trim(),
         time_limit: Number($("mc-add-tl").value || 20), threads: Number($("mc-add-threads").value || 1),
         repeats: Number($("mc-add-repeats").value || 1), again: $("mc-add-again").checked } });
@@ -216,7 +281,7 @@
   }
 
   async function fillSets() {
-    const d = await api("/api/pool/sets");
+    const d = await api(pp("sets"));
     for (const id of ["mc-add-set", "mc-sel-set"]) {
       const s = $(id);
       if (id === "mc-sel-set") s.append(el("option", "(any problem set)"));
@@ -225,14 +290,42 @@
     }
   }
 
+  // one look: the helper, the pools, then the chosen pool (every pollMs)
+  let busy = false, again = false, setsFilled = false;
+  async function tick(first) {
+    if (busy) { again = true; return; }     // e.g. a pool chosen during a look: look once more after it
+    busy = true;
+    try {
+      let d;
+      try { d = await api("/api/pools"); } catch (e) { M.helper = false; helperDown(e); return; }
+      if (M.helper === false) note("the helper answers again");
+      M.helper = true;
+      M.enabled = true;
+      $("mc-helper").hidden = true;
+      const want = renderPools(d, first);
+      $("mc-pools").hidden = !M.pools.length;
+      $("mc-nopool").hidden = !!M.pools.length;
+      $("mc-pool").hidden = !want;
+      if (!want) { M.pool = null; return; }
+      if (want !== M.pool) {
+        choose(want);
+        if (!setsFilled) { try { await fillSets(); setsFilled = true; } catch (e) { /* the add form stays empty */ } }
+        try { await pollEvents(true); } catch (e) { /* no events yet */ }
+      }
+      await refresh();
+    } finally {
+      busy = false;
+      if (again) { again = false; setTimeout(() => tick(false), 0); }
+    }
+  }
+
   async function start() {
     if (!$("mc-pool")) return;
-    let health;
-    try { health = await api("/api/health"); } catch (e) { $("mc-nopool").hidden = false; $("mc-nopool").textContent = "Mission Control needs the TRES helper (python -m tres.ui.serve --pool DIR)."; return; }
-    if (!health.pool) { $("mc-nopool").hidden = false; return; }
-    M.enabled = true;
-    M.pool = health.pool;
-    $("mc-pool").hidden = false;
+    $("mc-poolsel").addEventListener("change", () => {
+      localStorage.setItem(POOL_KEY, $("mc-poolsel").value);
+      M.pool = null;                  // tick() switches to the selection
+      tick(false);
+    });
     $("mc-refresh").addEventListener("click", refresh);
     $("mc-alerts").addEventListener("click", async () => {
       if (window.Notification) note(`desktop alerts: ${await Notification.requestPermission()}`);
@@ -240,13 +333,12 @@
     $("mc-liveclose").addEventListener("click", () => { M.live = null; $("mc-livebox").hidden = true; });
     document.querySelectorAll("[data-mc-op]").forEach(b => b.addEventListener("click", () => op(b.dataset.mcOp)));
     $("mc-add").addEventListener("click", addWork);
-    try { await fillSets(); } catch (e) { /* the add form stays empty */ }
-    try { await pollEvents(true); } catch (e) { /* no events yet */ }
-    await refresh();
-    M.timer = setInterval(refresh, M.pollMs);
+    await tick(true);
+    M.timer = setInterval(() => tick(false), M.pollMs);
   }
 
   M.refresh = refresh;
+  M.tick = tick;
   M.op = op;
   M.openLive = openLive;
   M.start = start;

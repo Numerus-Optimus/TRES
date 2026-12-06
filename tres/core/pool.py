@@ -236,6 +236,7 @@ class Pool:
         write_atomic(pool.path("pool.json"), json.dumps(meta, indent=1) + "\n")
         if uno_bin:
             pool.add_uno(uno_bin, label)
+        register_pool(pool)
         return pool
 
     # ---- UNO bindings ----
@@ -812,6 +813,56 @@ def read_statuses(pool: Pool) -> list[dict]:
         st["age_s"] = age
         st["silent"] = st.get("state") != "exited" and (age is None or age > SILENT_AFTER)
         out.append(st)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# The registry: pools announce themselves, so Mission Control finds them wherever they are
+# --------------------------------------------------------------------------- #
+def registry_dir() -> Path:
+    """$TRES_POOL_REGISTRY, else ~/.tres/pools. On an LCRC cluster the home is shared by the login
+    and compute nodes, so a helper on a login node finds the pools that jobs run."""
+    v = os.environ.get("TRES_POOL_REGISTRY")
+    return Path(v).expanduser() if v else Path.home() / ".tres" / "pools"
+
+
+def pool_key(root) -> str:
+    """A pool's short id: a hash of its resolved path (the registry's file name, Mission Control's
+    pool parameter)."""
+    return hashlib.sha1(str(Path(root).expanduser().resolve()).encode()).hexdigest()[:12]
+
+
+def register_pool(pool: Pool) -> bool:
+    """Write `pool` into the registry: one small file per pool, named by pool_key, holding its path.
+    Done by `pool init` and by every runner as it starts (so pools made before the registry, or
+    copied in, are found too); written once, then left alone. Never fails the caller: False if
+    the registry cannot be written."""
+    d = registry_dir()
+    f = d / f"{pool_key(pool.root)}.json"
+    try:
+        try:
+            if json.loads(f.read_text()).get("path") == str(pool.root):
+                return True
+        except (OSError, ValueError):
+            pass
+        d.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        d.mkdir(exist_ok=True, mode=0o700)
+        write_atomic(f, json.dumps({"path": str(pool.root), "registered": iso()}) + "\n")
+        return True
+    except OSError:
+        return False
+
+
+def registered_pools() -> list[str]:
+    """The paths in the registry (unreadable entries left out; the pool may be gone since)."""
+    out = []
+    for f in sorted(registry_dir().glob("*.json")):
+        try:
+            p = json.loads(f.read_text()).get("path")
+        except (OSError, ValueError):
+            continue
+        if isinstance(p, str) and p:
+            out.append(p)
     return out
 
 

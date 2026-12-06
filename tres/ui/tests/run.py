@@ -77,6 +77,15 @@ def test_handler(base):
                 self.send_response(204)
                 self.end_headers()
                 return True
+            if self.command == "GET" and u.path.startswith("/_tests/hook/"):   # a check's own server-side step
+                fn = getattr(self.server, "hooks", {}).get(u.path[len("/_tests/hook/"):])
+                if fn is None:
+                    self.send_error(404)
+                    return True
+                fn()
+                self.send_response(204)
+                self.end_headers()
+                return True
             name = u.path[len("/_tests/"):]
             f = next((d / name for d in PAGE_DIRS if (d / name).is_file()), None)
             if self.command != "GET" or f is None or not any(d.resolve() in f.resolve().parents for d in PAGE_DIRS):
@@ -125,7 +134,7 @@ class TestServer:
         self.cfg = serve.Config(token=self.token, port=self.port, quiet=True,
                                 uno=serve.UnoRepo(src, uno_commit(load_catalog())) if src else serve.UnoRepo(None, None),
                                 llm=serve.ModelApi(llm_base, llm_key), key_from_env=bool(llm_key),
-                                pool=pool)
+                                pool=pool, pool_roots=[])     # never the checkout's own pools/
         self.httpd = serve.make_server(self.cfg, test_handler(serve.Handler))
         self.httpd.reports = {}
         self.httpd.reported = threading.Event()
@@ -280,16 +289,33 @@ def run_setup(chrome: str, name: str) -> Checks:
 
 
 def run_mission(chrome: str, name: str) -> Checks:
-    """Mission Control against a fixture pool made with the fake UNO; then what it wrote."""
+    """Mission Control against a fixture pool made with the fake UNO; then what it wrote. The page
+    asks (/_tests/hook/new-pool) for a second pool, with a runner "running", to appear meanwhile."""
+    from tres.core.pool import Pool, iso, write_atomic
     from tres.core.priority import Priority
+    from tres.core.tests.check_pool import CFGS, fake_bin, make_problems
     from tres.core.tests.fixtures import make_fixture_pool
+    saved = os.environ["TRES_POOL_REGISTRY"]
     with tempfile.TemporaryDirectory(prefix="tres-mc-page-") as tmp:
-        pool = make_fixture_pool(tmp)
-        server = TestServer(pool=str(pool.root))
+        os.environ["TRES_POOL_REGISTRY"] = str(Path(tmp, "registry"))   # only this check's pools
+
+        def new_pool():
+            second = Pool.init(Path(tmp, "second"), uno_bin=fake_bin(Path(tmp, "bin2")), seed=2, name="second")
+            second.add_request(make_problems(Path(tmp, "probs2"), ["s1"]), CFGS[:2], tags=["s"])
+            write_atomic(second.path("status.d", "othernode.888.json"), json.dumps({
+                "runner": "othernode.888", "node": "othernode", "job": "888", "pid": 1, "started": iso(),
+                "time": iso(), "state": "running", "cores": 1, "running": [],
+                "counts": {"done": 0, "pending": 2, "parked": 0}, "claims": []}))
         try:
-            c = run_page(chrome, server, name)
+            pool = make_fixture_pool(Path(tmp, "fx"))
+            server = TestServer(pool=str(pool.root))
+            server.httpd.hooks = {"new-pool": new_pool}
+            try:
+                c = run_page(chrome, server, name)
+            finally:
+                server.stop()
         finally:
-            server.stop()
+            os.environ["TRES_POOL_REGISTRY"] = saved
         hist = Priority(pool).history()
         c("the page's order changes reached the pool, as Mission Control's",
           len(hist) >= 3 and all(h["via"] == "mission-control" for h in hist), hist)

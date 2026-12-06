@@ -283,17 +283,16 @@ class Config:
     tres: UnoRepo | None = None                    # TRES's own code (default: this checkout at HEAD)
     hosts: set = field(default_factory=set)
     public_port: int | None = None                 # the port the browser uses (an ssh forward)
-    pool: str | None = None                        # the pool Mission Control shows
+    pool: str | None = None                        # the pool Mission Control shows first
+    pool_roots: list | None = None                 # folders of pools (default: this checkout's pools/)
 
     def __post_init__(self):
         port = self.public_port or self.port
         self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
         if self.tres is None:
             self.tres = TresRepo()
-        self.pool_api = None
-        if self.pool:
-            from tres.ui.pool_api import PoolApi
-            self.pool_api = PoolApi(self.pool)
+        from tres.ui.pool_api import PoolIndex
+        self.pools = PoolIndex(self.pool, self.pool_roots)  # found again on every request
 
     @property
     def origins(self) -> set:
@@ -376,7 +375,7 @@ class Handler(BaseHTTPRequestHandler):
         uno, llm = self.cfg.uno, self.cfg.llm
         if method == "GET" and path == "/api/health":
             out = {"ok": True, "uno": uno.info(), "tres": self.cfg.tres.info(), "page_stale": page_is_stale(),
-                   "pool": self.cfg.pool_api.root if self.cfg.pool_api else None,
+                   "pool": self.cfg.pools.default_root,
                    "llm": {"configured": llm.configured, "has_base": bool(llm.base), "has_key": bool(llm.key),
                            "disabled": self.cfg.llm_disabled}}
             if llm.configured and q.get("check_llm"):
@@ -400,11 +399,11 @@ class Handler(BaseHTTPRequestHandler):
             elif method != "GET":
                 raise ApiError(405, "GET or POST")
             return self._json(200, self._llm_config())
+        if method == "GET" and path == "/api/pools":
+            return self._json(200, self.cfg.pools.list())
         if path.startswith("/api/pool/"):
-            if self.cfg.pool_api is None:
-                raise ApiError(404, "this server shows no pool (start it with --pool DIR)")
             body = self._body_json(256 * 1024) if method == "POST" else None
-            status, out = self.cfg.pool_api.handle(method, path[len("/api/pool/"):], q, body)
+            status, out = self.cfg.pools.handle(method, path[len("/api/pool/"):], q, body)
             return self._json(status, out)
         if path.startswith("/api/llm/"):
             if self.cfg.llm_disabled:
@@ -679,7 +678,10 @@ def main(argv=None) -> int:
                     help="listen on a Unix socket (default /tmp/tres-<uid>/mc.sock) instead of a port")
     ap.add_argument("--public-port", type=int, default=8800,
                     help="with --socket: the port your browser uses through the ssh forward")
-    ap.add_argument("--pool", help="the pool Mission Control shows (default: TRES_POOL or pool_dir)")
+    ap.add_argument("--pool", help="the pool Mission Control shows first (default: TRES_POOL or pool_dir); "
+                                   "it also finds every pool in pools/ and those runners announced in ~/.tres/pools")
+    ap.add_argument("--pools-dir", action="append", default=[], metavar="DIR",
+                    help="also look for pools in DIR (each folder in it with a pool.json); repeatable")
     ap.add_argument("--ensure", action="store_true",
                     help="with --socket: start in the background unless already running")
     ap.add_argument("--restart", action="store_true", help="stop the background helper, then --ensure")
@@ -707,7 +709,8 @@ def main(argv=None) -> int:
     pool = args.pool or settings.pool_dir()
     cfg = Config(token=secrets.token_urlsafe(24), port=args.port, uno=uno, llm=llm, quiet=args.quiet,
                  llm_disabled=args.no_llm, key_from_env=bool(llm.key),
-                 public_port=args.public_port if args.socket else None, pool=pool)
+                 public_port=args.public_port if args.socket else None, pool=pool,
+                 pool_roots=[REPO_ROOT / "pools", *args.pools_dir])
     try:
         httpd = make_server(cfg, socket_path=args.socket)
     except OSError as e:
@@ -729,7 +732,9 @@ def main(argv=None) -> int:
     port = args.public_port if args.socket else args.port
     url = f"http://127.0.0.1:{port}/?token={cfg.token}"
     print(f"TRES front end: {url}" + (f"  (listening on {args.socket})" if args.socket else ""))
-    print(f"  pool: {pool or 'none (Mission Control shows no pool; --pool DIR)'}")
+    found = cfg.pools.list()["pools"]
+    print(f"  pools: {len(found)} found now ({sum(x['state'] == 'running' for x in found)} running)"
+          + (f", {pool} first" if pool else "") + "; new ones are found while it runs")
     print(f"  UNO source: {f'{uno.path} at {uno.sha[:8]}' if uno.ok else 'not available: ' + str(uno.error)}")
     print(f"  TRES code for the agent: {f'committed files at {cfg.tres.sha[:8]}' if cfg.tres.ok else cfg.tres.error}")
     print("  model API: " + ("off (--no-llm)" if args.no_llm else

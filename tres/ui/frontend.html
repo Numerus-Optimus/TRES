@@ -108,11 +108,13 @@ header.app-bar {
   padding: 8px 12px; margin: 8px 0; background: var(--surface-1); }
 .mc-banner ul { margin: 4px 0 6px 18px; padding: 0; }
 .mc-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
-.mc-form input, .mc-form select, .mc-form textarea { border: 1px solid var(--border); border-radius: 6px;
+.mc-head select, .mc-form input, .mc-form select, .mc-form textarea { border: 1px solid var(--border); border-radius: 6px;
   padding: 3px 6px; background: var(--page); color: var(--ink-1); font: inherit; font-size: 12px; }
 .mc-form textarea { width: 100%; min-height: 40px; }
 .mc pre { max-height: 360px; overflow: auto; background: var(--surface-1); border: 1px solid var(--border);
   border-radius: 6px; padding: 8px; font-size: 11px; white-space: pre-wrap; }
+#mc-poolsel { max-width: 46em; }
+#mc-poolpath { font-size: 11px; }
 .mc-livehead { display: flex; justify-content: space-between; align-items: center; }
 .mc .bad { color: #c0392b; }
 .mc .linkish { background: none; border: 0; padding: 0; color: var(--ink-1); text-decoration: underline; cursor: pointer; }
@@ -398,8 +400,15 @@ aside.side {
       <div class="home-inner wide">
         <h2>Mission Control</h2>
         <div id="mc" class="mc">
-          <p id="mc-nopool" class="muted" hidden>No pool here: start the helper with
-            <code>python -m tres.ui.serve --pool DIR</code> to watch and steer a pool of solves.</p>
+          <p id="mc-helper" class="mc-banner" hidden></p>
+          <div id="mc-pools" class="mc-head" hidden>
+            <label>Pool <select id="mc-poolsel"></select></label>
+            <span id="mc-poolinfo" class="muted"></span> <code id="mc-poolpath" class="muted"></code></div>
+          <p id="mc-nopool" class="muted" hidden>No pool found yet. Mission Control shows the pools in
+            this checkout's <code>pools/</code>, those given with <code>--pool</code> or <code>--pools-dir</code>,
+            and every pool a runner has started on (they announce themselves in <code>~/.tres/pools</code>).
+            It looks again every few seconds: start a run (<code>python -m tres.core.run</code> or
+            <code>python -m tres.core.pool run DIR</code>) and it appears here.</p>
           <div id="mc-banner" class="mc-banner" hidden></div>
           <div id="mc-pool" hidden>
             <div class="mc-head"><span id="mc-summary"></span>

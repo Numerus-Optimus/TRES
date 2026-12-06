@@ -28,7 +28,7 @@ from pathlib import Path
 
 from . import claims as claims_mod
 from .pool import (LiveSlot, LogArchive, Pool, PoolError, ResultWriter, append_event, cpu_model,
-                   git_state, iso, job_name, node_name, runner_key, write_atomic)
+                   git_state, iso, job_name, node_name, register_pool, runner_key, write_atomic)
 from .priority import Priority, Ranking
 from .problem_sets import problem_hash
 from .solving import result_fields, split_preset
@@ -426,6 +426,7 @@ class Runner:
         self.executor = ThreadPoolExecutor(max_workers=self.cores)
         self.event("started", cores=self.cores, pid=os.getpid(), cpu=self.cpu[0],
                    tres_commit=self.commit[0][:12])
+        register_pool(self.pool)                  # so Mission Control finds it, wherever it is
         cleaned = self.claims.clean_leftovers()
         if cleaned:
             self.event("cleaned-claims", leftovers=cleaned)

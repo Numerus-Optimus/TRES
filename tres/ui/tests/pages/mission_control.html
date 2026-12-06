@@ -5,7 +5,9 @@
 "use strict";
 // Mission Control against a fixture pool (tres/core/tests/fixtures.py): the summary and runners,
 // alerts since the last visit, a running solve's live output, changing the order, the history of
-// the order, what runs next, and a report. Run by tres.ui.tests.run (group mission_control).
+// the order, what runs next, and a report; then the pool list: a pool that starts while the page
+// is open appears and is announced, and choosing it shows it. Run by tres.ui.tests.run (group
+// mission_control).
 
 async function until(pred, ms = 8000) {
   const t0 = Date.now();
@@ -14,7 +16,7 @@ async function until(pred, ms = 8000) {
 }
 
 T.main(async () => {
-  localStorage.removeItem("tres-mc-last-event");          // a first visit: every event is "since then"
+  Object.keys(localStorage).filter(k => k.startsWith("tres-mc-")).forEach(k => localStorage.removeItem(k));  // a first visit
   await T.load("");
   const { w, d } = T;
   const M = w.tresMission;
@@ -51,6 +53,37 @@ T.main(async () => {
   T.check("the report is listed", rep && /^fx /.test(rep.textContent));
   rep.click();
   T.check("clicking it shows the ranking", await until(() => /^# Report: fx/.test($("mc-report").textContent)));
+  // the pools: a pool that starts while the page is open is found, announced, and can be shown
+  const opts = () => [...$("mc-poolsel").options].map(o => o.textContent);
+  T.check("the pool list: the fixture pool, running", opts().length === 1
+    && /^fixture \(running, 1 runner, 5 done, 4 to go\)$/.test(opts()[0]), opts());
+  T.check("... with its folder", /\/fx\/pool$/.test($("mc-poolpath").textContent), $("mc-poolpath").textContent);
+  const hook = await fetch("/_tests/hook/new-pool");
+  T.check("(a second pool starts, with a runner)", hook.status === 204, hook.status);
+  await M.tick(false);
+  T.check("it appears in the list, running, listed first (the newest)", await until(() => /^second \(running/.test(opts()[0] || "")), opts());
+  T.check("... and is announced", /pool second is running \(1 runner\)/.test($("mc-banner").textContent), $("mc-banner").textContent);
+  T.check("the pool shown stays the same", M.status && M.status.name === "fixture" && $("mc-poolsel").selectedOptions[0].textContent.startsWith("fixture"),
+    [M.status && M.status.name, opts()]);
+  const pick = re => { const s = $("mc-poolsel"); s.value = [...s.options].find(o => re.test(o.textContent)).value; s.dispatchEvent(new w.Event("change")); };
+  pick(/^second/);
+  T.check("choosing it shows it", await until(() => /^second: 0 of 2 solves done/.test($("mc-summary").textContent)), $("mc-summary").textContent);
+  T.check("... its runner, and nothing of the other pool", await until(() => /othernode\.888/.test($("mc-runners").textContent)
+    && !/fixnode/.test($("mc-runners").textContent) && $("mc-livebox").hidden), $("mc-runners").textContent);
+  pick(/^fixture/);
+  T.check("and back", await until(() => /^fixture: /.test($("mc-summary").textContent)), $("mc-summary").textContent);
+  // the helper goes away and comes back (as with a stop and an --ensure): the page says so, keeps
+  // trying, and carries on where it was
+  const realFetch = w.fetch;
+  w.fetch = (u, o) => String(u).startsWith("/api/") ? Promise.reject(new TypeError("Failed to fetch")) : realFetch(u, o);
+  await M.tick(false);
+  T.check("helper down: the page says so, and that the runners do not need it", !$("mc-helper").hidden
+    && /not answering .*tries again every 5 s.*runners do not need it/.test($("mc-helper").textContent), $("mc-helper").textContent);
+  T.check("... and keeps what it showed", /^fixture: /.test($("mc-summary").textContent) && !$("mc-pool").hidden);
+  w.fetch = realFetch;
+  await M.tick(false);
+  T.check("helper back: the notice goes, the same pool is shown", $("mc-helper").hidden && M.pool && M.status.name === "fixture"
+    && /answers again/.test($("mc-note").textContent), [$("mc-helper").hidden, $("mc-note").textContent]);
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
 });
 </script></body></html>

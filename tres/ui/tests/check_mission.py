@@ -2,13 +2,17 @@
 
 The /api/pool/* endpoints against a fixture pool, the helper on a Unix socket (Host check on the
 forwarded port, modes, one server per socket), and running in the background (--ensure,
---restart, --stop, with HOME in a temporary folder so ~/.tres is not touched).
+--restart, --stop, with HOME in a temporary folder so ~/.tres is not touched). Then the helper
+and the runners started and stopped independently, in either order: the helper finds pools it
+was not told about (the registry, a pools folder), notices runners that start or end after it,
+and the runners never need it (no UI code loaded, they go on while it is down).
 """
 from __future__ import annotations
 
 import http.client
 import json
 import os
+import shutil
 import socket
 import stat
 import subprocess
@@ -18,6 +22,8 @@ import threading
 import time
 from pathlib import Path
 
+from tres.core.pool import Pool, pool_key, registry_dir
+from tres.core.tests.check_pool import CFGS, cli, fake_bin, make_problems, start_runner, wait_for
 from tres.core.tests.fixtures import LIVE_FILE, make_fixture_pool
 from tres.ui import serve
 from tres.ui.tests.common import Checks, free_port, main_for
@@ -65,7 +71,7 @@ def run(ctx) -> Checks:
         port = free_port()
         cfg = serve.Config(token="tok-123", port=port, uno=serve.UnoRepo(None, None),
                            llm=serve.ModelApi(None, None), quiet=True, llm_disabled=True,
-                           pool=str(pool.root))
+                           pool=str(pool.root), pool_roots=[])
         httpd = serve.make_server(cfg)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         tcp = lambda: http.client.HTTPConnection("127.0.0.1", port, timeout=10)
@@ -126,6 +132,15 @@ def run(ctx) -> Checks:
             c("POST add: a tag is checked", st == 400)
             st, d = api("GET", "/api/pool/sets")
             c("problem sets for the add form", st == 200 and "problems/sets/hs_model_all.json" in d["sets"])
+            key = pool_key(pool.root)
+            st, d = api("GET", "/api/pools")
+            c("/api/pools: the helper's pool, running (the fixture's live runner), the default",
+              st == 200 and d["default"] == key and [x["key"] for x in d["pools"]] == [key]
+              and d["pools"][0]["state"] == "running" and d["pools"][0]["name"] == "fixture", d)
+            st, d = api("GET", f"/api/pool/status?pool={key}")
+            c("?pool=KEY reaches the same pool", st == 200 and d["done"] == 5)
+            st, d = api("GET", "/api/pool/status?pool=0123456789ab")
+            c("an unknown pool key is refused", st == 404, d)
         finally:
             httpd.shutdown()
             httpd.server_close()
@@ -205,7 +220,123 @@ def run(ctx) -> Checks:
           "not running" in r5.stdout and other.poll() is None, (r5.stdout, other.poll()))
         other.kill()
         other.wait()
+
+        independence(c, tmp)
     return c
+
+
+def helper(pool=None, roots=()):
+    """A helper in this process on a free port; returns (api, stop)."""
+    port = free_port()
+    cfg = serve.Config(token="tok-i", port=port, uno=serve.UnoRepo(None, None), llm=serve.ModelApi(None, None),
+                       quiet=True, llm_disabled=True, pool=pool, pool_roots=list(roots))
+    httpd = serve.make_server(cfg)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    conn = lambda: http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+
+    def stop():
+        httpd.shutdown()
+        httpd.server_close()
+    return (lambda m, p, b=None: call(conn, f"127.0.0.1:{port}", "tok-i", m, p, b)), stop
+
+
+def independence(c: Checks, tmp: Path) -> None:
+    """The helper and the runners need nothing from each other, in either order."""
+    code = ("import sys, tres.core.pool, tres.core.dispatch, tres.core.claims, tres.core.priority, "
+            "tres.core.report, tres.core.run, tres.core.pool_cli; "
+            "print(sorted(m for m in sys.modules if m.startswith(('tres.ui', 'agents'))))")
+    r = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True, timeout=60)
+    c("the runner side loads no UI or agent code", r.returncode == 0 and r.stdout.strip() == "[]",
+      r.stdout + r.stderr)
+
+    saved = os.environ["TRES_POOL_REGISTRY"]
+    os.environ["TRES_POOL_REGISTRY"] = str(tmp / "registry")       # a fresh, empty registry
+    procs = []
+    try:
+        here = tmp / "pools-here"                                     # a pools folder the helper scans
+        here.mkdir()
+        api, stop = helper(roots=[here])
+        st, d = api("GET", "/api/pools")
+        c("a helper started first, with no pool anywhere: no pools, no default",
+          st == 200 and d["pools"] == [] and d["default"] is None, d)
+        st, d = api("GET", "/api/pool/status")
+        c("... and /api/pool/* says no pool was found yet", st == 404 and "no pool" in d.get("error", ""), d)
+        st, d = api("GET", "/api/health")
+        c("... while the rest of the helper works", st == 200 and d["ok"], d)
+
+        # a pool far from anything the helper was told about, and a runner on it, started after the helper
+        binp = fake_bin(tmp / "ibin")
+        probs = make_problems(tmp / "iprobs", ["q1", "q2", "q3"])
+        far = tmp / "elsewhere" / "deep" / "far-away"
+        r = cli("init", far, "--uno-bin", binp, "--seed", 3)
+        c("pool init announces the pool in the registry", r.returncode == 0
+          and (registry_dir() / f"{pool_key(far)}.json").is_file(), r.stdout + r.stderr)
+        Pool(far).add_request(probs, CFGS, tags=["i"])
+        key = pool_key(far)
+        st, d = api("GET", "/api/pools")
+        c("the helper finds it at once (not run yet)", st == 200
+          and [(x["key"], x["state"], x["name"]) for x in d["pools"]] == [(key, "not run yet", "far-away")]
+          and d["default"] == key, d)
+        slow = {"FAKE_UNO_SLEEP": "0.15"}
+        procs.append(start_runner(far, "--cores", 2, "--poll", 0.2, env=slow))
+        ok = wait_for(lambda: api("GET", "/api/pools")[1]["pools"][0]["state"] == "running", 20)
+        st, d = api("GET", "/api/pools")
+        c("a runner started after the helper: the pool shows as running", ok and d["pools"][0]["alive"] == 1, d)
+        st, d = api("GET", f"/api/pool/status?pool={key}")
+        c("... and its status through the pool API", st == 200 and d["alive"] == 1 and d["name"] == "far-away", d)
+
+        stop()                                                        # the helper goes away; the runner goes on
+        done = lambda: len(Pool(far).work().done)
+        n0 = done()
+        alive = procs[0].poll() is None
+        c("with the helper stopped the runner goes on solving", alive and wait_for(lambda: done() > n0, 20),
+          (n0, done(), procs[0].poll()))
+        api, stop = helper(roots=[here])                              # a new helper, told nothing
+        st, d = api("GET", "/api/pools")
+        c("a helper started while a pool runs finds it running (from the registry)",
+          st == 200 and d["default"] == key and d["pools"][0]["state"] == "running", d)
+
+        # a pool in the scanned folder, never announced (made with another registry)
+        os.environ["TRES_POOL_REGISTRY"] = str(tmp / "registry-other")
+        r = cli("init", here / "local", "--uno-bin", binp, "--seed", 4)
+        os.environ["TRES_POOL_REGISTRY"] = str(tmp / "registry")
+        st, d = api("GET", "/api/pools")
+        keys = [x["key"] for x in d["pools"]]
+        c("a pool in a pools folder is found without the registry; running pools are listed first",
+          r.returncode == 0 and keys == [key, pool_key(here / "local")], (r.stderr, d))
+
+        # a registered pool that was deleted since, and a broken entry: left out
+        gone = tmp / "gone"
+        Pool.init(gone, uno_bin=binp, seed=5)
+        shutil.rmtree(gone)
+        (registry_dir() / "broken.json").write_text("{not json")
+        st, d = api("GET", "/api/pools")
+        c("a deleted pool and a broken registry entry are left out", st == 200 and len(d["pools"]) == 2, d)
+        st, d = api("GET", f"/api/pool/status?pool={pool_key(gone)}")
+        c("... and cannot be reached", st == 404, d)
+
+        ok = wait_for(lambda: procs[0].poll() is not None, 60)
+        st, d = api("GET", "/api/pools")
+        x = next((x for x in d["pools"] if x["key"] == key), {})
+        c("the runner ends by itself: the pool shows as stopped, all done",
+          ok and x.get("state") == "stopped" and x.get("alive") == 0 and x.get("pending") == 0
+          and x.get("done") == 3 * len(CFGS), x)
+
+        # a pool made before the registry (no entry): its next runner announces it
+        (registry_dir() / f"{key}.json").unlink()
+        st, d = api("GET", "/api/pools")
+        missing = key not in [x["key"] for x in d["pools"]]
+        r = cli("run", far, "--cores", 1, "--poll", 0.2, "--quiet")
+        st, d = api("GET", "/api/pools")
+        c("a pool without an entry is announced again by the next runner on it",
+          missing and r.returncode == 0 and key in [x["key"] for x in d["pools"]], (missing, r.stdout, d))
+        stop()
+    finally:
+        for pr in procs:
+            if pr.poll() is None:
+                pr.kill()
+                pr.wait()
+        os.environ["TRES_POOL_REGISTRY"] = saved
 
 
 if __name__ == "__main__":

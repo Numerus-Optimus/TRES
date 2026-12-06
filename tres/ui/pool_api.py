@@ -1,8 +1,10 @@
-"""Mission Control's view of a pool: the /api/pool/* endpoints of tres.ui.serve.
+"""Mission Control's view of the pools: the /api/pools and /api/pool/* endpoints of tres.ui.serve.
 
-Reads and writes the pool directory directly (plans: Mission Control, Phase 3). Changes to the
-order go through tres.core.priority as operations (via="mission-control"), so they never undo
-a change someone else made at the same moment. Stdlib only.
+Reads and writes the pool directories directly (plans: Mission Control, Phase 3); it never talks
+to a runner, and a runner never needs it. Which pools: PoolIndex, looked up again on every
+request, so pools that start after the helper are found. Changes to the order go through
+tres.core.priority as operations (via="mission-control"), so they never undo a change someone
+else made at the same moment. Stdlib only.
 """
 from __future__ import annotations
 
@@ -11,7 +13,8 @@ import re
 import threading
 from pathlib import Path
 
-from tres.core.pool import LogArchive, Pool, PoolError, read_events, read_statuses
+from tres.core.pool import (LogArchive, Pool, PoolError, pool_key, read_events, read_statuses,
+                            registered_pools)
 from tres.core.priority import (Priority, Ranking, op_clear, op_first, op_park, op_pause, op_stop,
                                 op_unpark, op_unpause, validate_selector)
 from tres.core.utils import REPO_ROOT
@@ -25,6 +28,91 @@ class ApiFail(Exception):
     def __init__(self, status, msg):
         super().__init__(msg)
         self.status = status
+
+
+class PoolIndex:
+    """Every pool the helper can show, found again on each call:
+    - the pool it was started with (--pool, TRES_POOL or pool_dir): the default;
+    - the pools in `roots` (default: this checkout's pools/, where `python -m tres.core.run` puts them);
+    - every pool in the registry (~/.tres/pools): a pool is written there when it is created and
+      whenever a runner starts on it, wherever it lives.
+    Only these pools can be reached through the API, by their key (pool_key)."""
+
+    def __init__(self, default=None, roots=None):
+        self.default_root = str(Path(default).expanduser().resolve()) if default else None
+        self.roots = [Path(r) for r in ([REPO_ROOT / "pools"] if roots is None else roots)]
+        self._apis: dict[str, PoolApi] = {}
+        self._lock = threading.Lock()
+
+    def paths(self) -> dict[str, str]:
+        """key -> pool directory, for the pools that exist now (a pool.json)."""
+        found = [self.default_root] if self.default_root else []
+        for r in self.roots:
+            if r.is_dir():
+                found += [str(f.parent) for f in sorted(r.glob("*/pool.json"))]
+        found += registered_pools()
+        out: dict[str, str] = {}
+        for p in found:
+            k = pool_key(p)
+            if k not in out and Path(p, "pool.json").is_file():
+                out[k] = str(Path(p).resolve())
+        return out
+
+    @staticmethod
+    def summary(key: str, root: str) -> dict:
+        """What the pool list shows, from the small files only (pool.json, status.d/): never the
+        requests or the results, so it stays cheap for many large pools."""
+        pool = Pool(root)
+        try:
+            meta = pool.meta()
+        except (OSError, ValueError):
+            meta = {}
+        sts = read_statuses(pool)
+        alive = [s for s in sts if s.get("state") != "exited" and not s.get("silent")]
+        latest = max(sts, key=lambda s: s.get("time") or "", default=None)
+        counts = (latest or {}).get("counts") or {}
+        state = "running" if alive else ("stopped" if sts else "not run yet")
+        return {"key": key, "name": meta.get("name") or Path(root).name, "path": root, "state": state,
+                "alive": len(alive), "runners": len(sts), "done": counts.get("done"),
+                "pending": counts.get("pending"), "last": (latest or {}).get("time") or meta.get("created"),
+                "age_s": None if latest is None else latest.get("age_s")}
+
+    def list(self) -> dict:
+        """The pools (running first, then the most recently active) and the one to show first: the
+        helper's own pool, else the most recently active running one, else the most recent."""
+        pools = [self.summary(k, p) for k, p in self.paths().items()]
+        pools.sort(key=lambda x: x["last"] or "", reverse=True)
+        pools.sort(key=lambda x: x["state"] != "running")
+        dflt = pool_key(self.default_root) if self.default_root else None
+        if dflt not in {x["key"] for x in pools}:
+            dflt = pools[0]["key"] if pools else None
+        return {"pools": pools, "default": dflt, "default_root": self.default_root}
+
+    def api(self, key: str | None) -> "PoolApi":
+        """The pool's API, by key; no key = the default pool. Unknown keys are refused."""
+        paths = self.paths()
+        if not key:
+            if self.default_root:
+                key = pool_key(self.default_root)
+                if key not in paths:
+                    raise ApiFail(404, f"{self.default_root} is not a pool (no pool.json)")
+            else:
+                key = self.list()["default"]
+                if key is None:
+                    raise ApiFail(404, "no pool found yet")
+        if key not in paths:
+            raise ApiFail(404, f"no pool {key!r} here (Mission Control lists the pools it can show at /api/pools)")
+        with self._lock:
+            if key not in self._apis:
+                self._apis[key] = PoolApi(paths[key])
+            return self._apis[key]
+
+    def handle(self, method: str, sub: str, q: dict, body) -> tuple[int, dict]:
+        try:
+            api = self.api(q.get("pool"))
+        except ApiFail as e:
+            return e.status, {"error": str(e)}
+        return api.handle(method, sub, q, body)
 
 
 class PoolApi:
