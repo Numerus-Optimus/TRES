@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import argparse
 import csv
-import io
+import itertools
 import json
 import os
 import subprocess
@@ -191,9 +191,9 @@ def cmd_status(a):
                           "priority_errors": errs, "cpu": pool.cpu(),
                           "uno": pool.uno_bindings()}, indent=1, default=str))
         return
-    work = pool.work()
-    print(f"pool {pool.root}: {len(work.attempts)} attempts, {len(work.done)} done, "
-          f"{len(work.attempts) - len(work.done)} not done; order version {cur.get('version')}"
+    work = pool.work(bits=True)
+    print(f"pool {pool.root}: {work.n_attempts} attempts, {work.n_done} done, "
+          f"{work.n_attempts - work.n_done} not done; order version {cur.get('version')}"
           + (" PAUSED" if cur.get("pause") else "") + (" STOP" if cur.get("stop") else ""))
     for e in errs:
         print(f"  order error: {e}")
@@ -251,16 +251,24 @@ def _board_solves(a, pool, work, column):
 def cmd_stage(a):
     from .board import move
     pool = Pool(a.pool).require()
-    work = pool.work()
+    work = pool.work(bits=True)
     res = move(pool, work, _board_solves(a, pool, work, "queue"), to="stage", via="cli")
     print(f"{res['moved']} solve(s) held in Stage{_summary(res)}")
 
 
 def cmd_unstage(a):
-    from .board import move, ranking, solve_lists
+    from .board import HAND_MAX, move, ranking, release_all
     pool = Pool(a.pool).require()
-    work = pool.work()
-    sids = solve_lists(work, ranking(pool, work))[1] if a.all else _board_solves(a, pool, work, "stage")
+    work = pool.work(bits=True)
+    if a.all:
+        rk = ranking(pool, work)
+        if rk.counts()["held"] > HAND_MAX and not a.top:     # very much: Stage is emptied as a whole
+            n, v = rk.counts()["held"], release_all(pool, via="cli")
+            print(f"{n} solve(s) back in the Queue; order version {v['version']}")
+            return
+        sids = list(rk.stage())
+    else:
+        sids = _board_solves(a, pool, work, "stage")
     res = move(pool, work, sids, to="queue", position="top" if a.top else "natural", via="cli")
     print(f"{res['moved']} solve(s) back in the Queue{' at the top' if a.top else ''}{_summary(res)}")
 
@@ -276,7 +284,7 @@ def _where(a) -> dict:
 def cmd_move(a):
     from .board import move
     pool = Pool(a.pool).require()
-    work = pool.work()
+    work = pool.work(bits=True)
     res = move(pool, work, _board_solves(a, pool, work, None), to="queue", via="cli", **_where(a))
     print(f"{res['moved']} solve(s) moved: {res['change']}{_summary(res)}")
 
@@ -284,7 +292,7 @@ def cmd_move(a):
 def cmd_rerun(a):
     from .board import rerun
     pool = Pool(a.pool).require()
-    work = pool.work()
+    work = pool.work(bits=True)
     res = rerun(pool, work, _board_solves(a, pool, work, "completed"), to="stage" if a.stage else "queue",
                 via="cli", **_where(a))
     print(f"{res['solves']} solve(s) to run again, in {len(res['requests'])} request(s)"
@@ -366,24 +374,24 @@ def cmd_log(a):
 
 def cmd_list(a):
     pool = Pool(a.pool).require()
-    work = pool.work()
+    work = pool.work(bits=True)
     prio = Priority(pool)
     cur = prio.current()
     rk = Ranking(work, cur, pool.seed, prio.read_first(cur.get("first")))
     sel = selector(a)
-    n = 0
-    for att in rk.order(work.pending()):
-        sid = work.attempts[att][0]
-        if sel and not rk.matcher.matches(sel, sid):
-            continue
-        s = work.solves[sid]
+
+    def pending():                           # the Queue, in order, then Stage
+        for parked in (False, True):
+            for tier, slot, n in rk._walk(parked):
+                if not sel or rk.matcher.mask(sel, slot) >> n & 1:
+                    for r in sorted(slot.rounds_of(n), key=lambda r: r.name):
+                        if not r.is_done(n):
+                            yield tier, slot, n, r
+    for tier, slot, n, r in itertools.islice(pending(), a.limit or None):
+        sid = work.sid(slot, n)
         why = rk.parked_by(sid)
         mark = "" if why is None else "  (in Stage)" if why == "held" else f"  (parked: {why[6:]})"
-        print(f"{att}\t{work.problems[s['problem']]['name']}\t{work.configs[s['config']]['label']}\t"
-              f"{rk.tier_name(att)}{mark}")
-        n += 1
-        if a.limit and n >= a.limit:
-            break
+        print(f"{sid}@{r.name}\t{work.problems[slot.sha]['name']}\t{work.configs.at(n)['label']}\t{rk._tier_name(tier)}{mark}")
 
 
 def _noted(change: str, a) -> str:
@@ -492,27 +500,20 @@ def cmd_order(a):
               f"{a.keep} can no longer be restored)")
         return
     if a.action == "export":
-        work = pool.work()
+        work = pool.work(bits=True)
         cur = prio.current()
         rk = Ranking(work, cur, pool.seed, prio.read_first(cur.get("first")))
-        buf = io.StringIO()
-        buf.write(f"# based_on={cur['version']}\n")
-        w = csv.writer(buf)
+        fh, n = open(a.out, "w", newline="") if a.out else sys.stdout, 0
+        fh.write(f"# based_on={cur['version']}\n")
+        w = csv.writer(fh)
         w.writerow(["solve", "attempt", "problem", "config", "tier"])
-        seen = set()
-        for att in rk.order(work.pending()):
-            sid = work.attempts[att][0]
-            if sid in seen or rk.parked(sid):
-                continue
-            seen.add(sid)
-            s = work.solves[sid]
-            w.writerow([sid, att, work.problems[s["problem"]]["name"],
-                        work.configs[s["config"]]["label"], rk.tier_name(att)])
+        for tier, slot, k in rk._walk(False):
+            sid, r = work.sid(slot, k), min((r for r in slot.rounds_of(k) if not r.is_done(k)), key=lambda r: r.name)
+            w.writerow([sid, f"{sid}@{r.name}", work.problems[slot.sha]["name"], work.configs.at(k)["label"], rk._tier_name(tier)])
+            n += 1
         if a.out:
-            Path(a.out).write_text(buf.getvalue())
-            print(f"order of {len(seen)} solves written to {a.out} (based on version {cur['version']})")
-        else:
-            sys.stdout.write(buf.getvalue())
+            fh.close()
+            print(f"order of {n} solves written to {a.out} (based on version {cur['version']})")
     else:
         text = Path(a.file).read_text()
         based_on = None
@@ -527,6 +528,9 @@ def cmd_order(a):
             raise PoolError("the file needs a header with a 'solve' column")
         col = rows[0].index("solve")
         ids = [r[col] for r in rows[1:] if r]
+        from .board import BY_RULE, HAND_MAX
+        if len(ids) > HAND_MAX:
+            raise PoolError(f"{len(ids):,} solves are too many to place by hand, at most {HAND_MAX:,} (the file may list just the first ones); {BY_RULE}")
         rel = prio.store_first(ids)
         cur = prio.current()
         new = {k: cur[k] for k in ("pause", "stop", "pause_since", "tiers", "park")}

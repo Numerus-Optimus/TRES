@@ -9,21 +9,32 @@ limit, thread count and CPU model (the comparability check); otherwise the repor
 lists the groups, or `--split` writes one ranking per group. Reports show both the `solve` and
 `cpu` totals; ties are broken by `--time-source` (default solve). Each report goes to a new
 dated folder reports/<name>/<stamp>/; `--publish` copies it into results/<name>_<stamp>/ (the
-only part of a pool that goes into git). Stdlib only.
+only part of a pool that goes into git).
+
+A pool with over 300,000 solves is ranked from its database of finished solves (tres.core.index) instead of
+from its rows in memory: each solve's latest round, of repeats the first, no cutoff. ranking.md lists the best
+1,000 configurations, summary.csv all of them. Stdlib only.
 """
 from __future__ import annotations
 
 import csv
+import itertools
 import json
 import shutil
+from array import array
 from pathlib import Path
 
+from . import bits
 from .classify import TIME_SOURCES
+from .index import CATS, Index
 from .pool import Pool, PoolError, iso, make_dir, open_pool_file, round_stamp, write_atomic
 from .priority import Matcher
 from .run_batch import _ABBR, summarize
-from .search_space import ingredients
+from .search_space import effective_ingredients, ingredients
 from .utils import REPO_ROOT
+from .work import BY_HAND
+
+SHOWN = 1_000                 # configurations in the ranking of a very large pool
 
 
 def _time(row: dict, source: str):
@@ -86,6 +97,77 @@ def select_rows(work, sel: dict | None, *, round_mode: str = "latest", as_of: st
     return out, counts
 
 
+class _Sums:
+    """A group's results summed per configuration, by its number: what `summarize` works out from rows."""
+
+    def __init__(self, work):
+        size = work.configs.size
+        self.work, self.problems = work, {}                      # problem -> how many configurations have a result
+        self.n, self.rewritten = array("I", bytes(4 * size)), array("I", bytes(4 * size))
+        self.cats = [array("I", bytes(4 * size)) for _ in CATS]
+        self.times = {s: array("d", bytes(8 * size)) for s in TIME_SOURCES}
+
+    def __len__(self) -> int:
+        return sum(self.problems.values())
+
+    def add(self, n: int, sha: str, cat: int, rewritten: int, *times) -> None:
+        self.n[n] += 1
+        self.cats[cat][n] += 1
+        self.rewritten[n] += rewritten
+        for s, t in zip(TIME_SOURCES, times):
+            self.times[s][n] += t
+        self.problems[sha] = self.problems.get(sha, 0) + 1
+
+    def ranked(self, source: str) -> list:
+        """The configurations' numbers, the best first."""
+        p, t = len(self.problems), self.times[source]
+        return sorted((n for n, k in enumerate(self.n) if k), key=lambda n: (self.n[n] != p, -self.cats[0][n] / self.n[n], t[n]))
+
+    def rows(self, order):
+        """Their rows, as `summarize` gives them."""
+        for rank, n in enumerate(order, 1):
+            c, k = self.work.configs.at(n), self.n[n]
+            eff, other = effective_ingredients(c["options"]), {x: v for x, v in c["options"].items() if x not in ingredients()}
+            yield {"config_id": self.work.configs.cid(n), "label": c["label"], "preset_match": c.get("preset_match", ""), **{x: eff.get(x, "") for x in ingredients()},
+                   "other_options": json.dumps(other, sort_keys=True) if other else "", "n_problems": len(self.problems), "n_done": k,
+                   "complete": k == len(self.problems), "n_solved": self.cats[0][n], "reliability": self.cats[0][n] / k,
+                   **{f"cum_{s}_time": self.times[s][n] for s in TIME_SOURCES}, **{f"n_{x}": self.cats[i][n] for i, x in enumerate(CATS) if i},
+                   "n_rewritten": self.rewritten[n], "deferred": "", "rank": rank}
+
+
+def _large(pool: Pool, work, sel: dict | None) -> tuple[dict, dict]:
+    """comparability group -> _Sums of the selection's finished solves, and the counts."""
+    index, matcher = Index(pool), Matcher(work)
+    index.sync()
+    groups: dict = {}
+    counts = {"solves_selected": sum(bits.count(s.all.value & (matcher.mask(sel, s) if sel else -1)) for s in work.slots.values()),
+              "rows_used": 0, "duplicates": sum(work.duplicates.values()), "not_done": 0}
+    met: dict = {}                                               # (group, problem) -> configurations met (of repeats the first counts)
+    solves = 0
+    for no, key, sha, skey, repeat in index.q("SELECT s.no, g.key, s.sha, s.skey, s.repeat FROM slot s JOIN grp g ON g.no=s.grp ORDER BY s.grp, s.sha, s.repeat"):
+        slot = work.slots.get((sha, skey, repeat))
+        want = bits.Mask(0 if slot is None else slot.all.value & (matcher.mask(sel, slot) if sel else -1))
+        if not want.count:
+            continue
+        build, tl, threads, cpu = key.split("|", 3)
+        sums = groups.setdefault((build, float(tl), threads, cpu), None) or _Sums(work)
+        groups[(build, float(tl), threads, cpu)] = sums
+        had, now = met.get((key, sha), bits.NONE), []
+        for cid, *cell in index.db.execute("SELECT cid, cat, rewritten, cpu, solve, wall FROM solve WHERE slot=?", (no,)):
+            n = work.configs.number(f"{cid:012x}")
+            if n is None or n not in want:
+                continue
+            solves += 1
+            if n not in had:
+                sums.add(n, sha, *cell)
+                now.append(n)
+        met[(key, sha)] = bits.Mask(had.value | bits.pack(now)) if len(index.siblings(index.q1("SELECT grp FROM slot WHERE no=?", (no,))[0], sha)) > 1 else bits.NONE
+    index.close()
+    groups = {k: g for k, g in groups.items() if len(g)}
+    counts["rows_used"], counts["not_done"] = sum(map(len, groups.values())), counts["solves_selected"] - solves
+    return groups, counts
+
+
 def _comparability_key(row: dict) -> tuple:
     return (row.get("uno_build"), float(row.get("time_limit") or 0), str(row.get("threads")),
             row.get("cpu_model"))
@@ -143,15 +225,17 @@ def _table(ranked: list[dict], source: str) -> list[str]:
     return out
 
 
-def _write_summary(path: Path, ranked: list[dict]) -> None:
-    if not ranked:
+def _write_summary(path: Path, ranked) -> None:
+    ranked = iter(ranked)
+    first = next(ranked, None)
+    if first is None:
         write_atomic(path, "")
         return
-    fields = list(ranked[0].keys())
+    fields = list(first)
     with open_pool_file(path, "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=fields)
         w.writeheader()
-        for r in ranked:
+        for r in itertools.chain([first], ranked):
             w.writerow({k: ("" if r[k] is None else (f"{r[k]:.6f}" if isinstance(r[k], float) else r[k]))
                         for k in fields})
 
@@ -173,14 +257,23 @@ def build_report(pool: Pool, name: str, sel: dict | None = None, *, split: bool 
         o = saved.get("options", {})
         split, cutoff, repeats = o.get("split", split), o.get("cutoff", cutoff), o.get("repeats", repeats)
         round_mode, as_of, time_source = o.get("round", round_mode), o.get("as_of", as_of), o.get("time_source", time_source)
-    work = pool.work()
-    rows, counts = select_rows(work, sel, round_mode=round_mode, as_of=as_of, repeats=repeats,
-                               source=time_source)
-    if not rows:
+    work = pool.work(bits=True, read_results=False)
+    large = work.n_solves > BY_HAND
+    if large:
+        if round_mode != "latest" or as_of or cutoff or (repeats != "first" and any(k[2] for k in work.slots)):
+            raise PoolError(f"a pool with over {BY_HAND:,} solves is ranked by each solve's latest round, without --round, --as-of "
+                            "or --cutoff, and of repeats by the first (--repeats first)")
+        work.read_results()
+        groups, counts = _large(pool, work, sel)
+    else:
+        work = pool.work()
+        rows, counts = select_rows(work, sel, round_mode=round_mode, as_of=as_of, repeats=repeats,
+                                   source=time_source)
+        groups = {}
+        for r in rows:
+            groups.setdefault(_comparability_key(r), []).append(r)
+    if not groups:
         raise PoolError("the selection has no finished solves yet")
-    groups: dict = {}
-    for r in rows:
-        groups.setdefault(_comparability_key(r), []).append(r)
     if len(groups) > 1 and not split:
         lines = [f"UNO build {k[0]}, time limit {k[1]:g} s, threads {k[2]}, CPU {k[3]}: "
                  f"{len(v)} solves" for k, v in groups.items()]
@@ -208,6 +301,18 @@ def build_report(pool: Pool, name: str, sel: dict | None = None, *, split: bool 
     result = {"report": str(out), "groups": []}
     for gi, (key, grows) in enumerate(sorted(groups.items(), key=lambda kv: str(kv[0])), 1):
         tl = key[1]
+        if large:
+            suffix = "" if len(groups) == 1 else f"_{gi}"
+            order = grows.ranked(time_source)
+            _write_summary(out / f"summary{suffix}.csv", grows.rows(order))
+            best = list(grows.rows(order[:SHOWN]))
+            md += ["", f"## UNO build `{key[0]}`, time limit {key[1]:g} s, threads {key[2]}, CPU {key[3]}",
+                   "", f"{len(grows.problems)} problems, {len(order)} configurations"
+                   + (f"; the best {SHOWN:,} (all of them: summary{suffix}.csv)." if len(order) > SHOWN else "."), ""]
+            md += _table(best, time_source)
+            result["groups"].append({"key": list(key), "configs": len(order), "common_problems": sum(n == len(order) for n in grows.problems.values()),
+                                     "top": [r["label"] for r in best[:3]]})
+            continue
         if cutoff:
             grows = _apply_cutoff(grows, float(cutoff), time_source)
             tl = float(cutoff)

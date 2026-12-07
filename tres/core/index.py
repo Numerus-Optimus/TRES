@@ -22,6 +22,7 @@ from __future__ import annotations
 import calendar
 import collections
 import csv
+import functools
 import itertools
 import json
 import os
@@ -31,11 +32,11 @@ import threading
 import time
 from pathlib import Path
 
-from .classify import TIME_SOURCES, charged_time
 from .pool import Pool, pool_key
 
 SCHEMA = 1
 CATS = ("solved", "unsolved", "timeout", "invalid", "crash")
+_CAT = {c: i for i, c in enumerate(CATS)}
 BATCH = 5_000                 # rows per transaction
 LOCAL_DISKS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "overlay", "apfs", "hfs"}
 
@@ -103,16 +104,22 @@ def group_key(row: dict) -> str:
     return f"{row.get('uno_build')}|{tl:g}|{row.get('threads')}|{row.get('cpu_model')}"
 
 
-def _num(v):
+def _num(v: str):
     try:
-        return float(v) if v not in ("", None) else None
-    except (TypeError, ValueError):
+        return float(v) if v else None
+    except ValueError:
         return None
 
 
+@functools.lru_cache(maxsize=64)
+def _day(text: str) -> int:
+    return calendar.timegm(time.strptime(text, "%Y-%m-%d"))
+
+
 def _when(text: str) -> int:
+    """2026-12-07T03:33:46Z as seconds (0 if it is something else)."""
     try:
-        return calendar.timegm(time.strptime((text or "")[:19], "%Y-%m-%dT%H:%M:%S"))
+        return _day(text[:10]) + 3600 * int(text[11:13]) + 60 * int(text[14:16]) + int(text[17:19])
     except ValueError:
         return 0
 
@@ -331,55 +338,98 @@ class Index:
         at = {k: i for i, k in enumerate(header)}
         if not {"problem_sha", "config_id"} <= set(at):
             return 0
-        cur, width, changed = self.db.cursor(), len(header), 0
-        tally: dict = collections.defaultdict(lambda: [0] * 7 + [0.0] * 3)       # (group, configuration) -> changes
+        cols = [at.get(k, len(header)) for k in ("problem_sha", "config_id", "repeat", "round", "uno_build", "time_limit", "threads", "cpu_model", "problem", "category",
+                                                 "rewritten", "finished", "timed_out", "optimization_status", "cpu_time", "proc_cpu_time", "solve_time", "wall_time")]
+        width, places, rounds, new = len(header), {}, {}, []
+        for v in rows:
+            if len(v) != width:
+                continue
+            v.append("")                                # (a column the file does not have)
+            sha, cid, rep, name, build, tl, threads, cpu, problem, cat, rew, fin, out, status, t_cpu, t_proc, t_solve, t_wall = [v[i] for i in cols]
+            try:
+                k = (build, tl, threads, cpu, sha, rep)
+                hit = places.get(k)
+                if hit is None:
+                    if not sha:
+                        continue
+                    limit, repeat = float(tl or 0), int(float(rep or 0))
+                    grp = self._no("grp", group_key({"time_limit": tl, "uno_build": build, "threads": threads, "cpu_model": cpu}), self._groups)
+                    hit = places[k] = (grp, self._slot(grp, sha, f"{build}|{limit:g}|{threads}", repeat, problem or sha[:8]), limit)
+                grp, slot, limit = hit
+                cid = int(cid, 16)
+            except ValueError:
+                continue
+            rnd = rounds.get(name)
+            if rnd is None:
+                rnd = rounds[name] = self._no("round", name, self._rounds)
+            # what classify.charged_time charges, for each of TIME_SOURCES
+            wall = _num(t_wall)
+            if out in ("1", "True") or "time limit" in status.lower():
+                cpu = solve = limit
+            else:
+                cpu, solve, other = _num(t_cpu), _num(t_solve), min(limit if wall is None else wall, limit)
+                cpu = _num(t_proc) if cpu is None else cpu
+                cpu, solve = other if cpu is None else cpu, other if solve is None else solve
+            new.append((slot, cid, rnd, _CAT.get(cat, 4), 1 if rew else 0, cpu, solve, limit if wall is None else wall, _when(fin), src, grp, sha))
+        if not new:
+            return 0
+        cur = self.db.cursor()
+        tally: dict = {}                                # (group, configuration) -> changes
         prob: dict = collections.defaultdict(lambda: [0, 0])                     # (group, problem) -> changes
         total = collections.Counter()
 
         def count(grp, sha, cid, cell, sign):
-            t = tally[(grp, cid)]
-            cat, rewritten, *times = cell
+            t = tally.get((grp, cid))
+            if t is None:
+                t = tally[(grp, cid)] = [0] * 7 + [0.0] * 3
+            cat, rewritten, cpu, solve, wall = cell
             t[0] += sign
             t[1 + cat] += sign
             t[6] += sign * rewritten
-            for i in range(3):
-                t[7 + i] += sign * times[i]
+            t[7] += sign * cpu
+            t[8] += sign * solve
+            t[9] += sign * wall
             p = prob[(grp, sha)]
             p[0] += sign
             p[1] += sign * (cat == 0)
-        for v in rows:
-            if len(v) != width:
-                continue
-            row = dict(zip(header, v))
-            sha = row["problem_sha"]
-            try:
-                cid, repeat, limit = int(row["config_id"], 16), int(float(row.get("repeat") or 0)), float(row.get("time_limit") or 0)
-            except ValueError:
-                continue
-            if not sha:
-                continue
-            grp = self._no("grp", group_key(row), self._groups)
-            slot = self._slot(grp, sha, f"{row.get('uno_build')}|{limit:g}|{row.get('threads')}", repeat, row.get("problem") or sha[:8])
-            name = row.get("round") or ""
-            rnd = self._no("round", name, self._rounds)
-            cpu = _num(row.get("cpu_time"))
-            times = [charged_time(source=s, time_limit=limit, timed_out=row.get("timed_out") in ("1", "True"),
-                                  optimization_status=row.get("optimization_status"), cpu_seconds=cpu if cpu is not None else _num(row.get("proc_cpu_time")),
-                                  solve_time=_num(row.get("solve_time")), wall_time=_num(row.get("wall_time"))) for s in TIME_SOURCES]
-            cat = CATS.index(row["category"]) if row.get("category") in CATS else 4
-            cell = (cat, int(bool(row.get("rewritten"))), *times)
+        insert = "INSERT OR IGNORE INTO solve VALUES(?,?,?,?,?,?,?,?,?,?)"
+        cur.execute("SAVEPOINT batch")
+        before = self.db.total_changes
+        plain = all(len(self._siblings[(x[10], x[11])]) == 1 for x in new)
+        if plain:
+            cur.executemany(insert, (x[:10] for x in new))
+        if plain and self.db.total_changes - before == len(new):                 # as nearly always: all of them finished for the first time
+            for x in new:
+                total[x[3]] += 1
+                count(x[10], x[11], x[1], x[3:8], 1)
+            changed = len(new)
+        else:
+            cur.execute("ROLLBACK TO batch")
+            changed = self._one_by_one(cur, insert, new, count, total)
+        cur.execute("RELEASE batch")
+        cols = "n, c0, c1, c2, c3, c4, rewritten, cpu, solve, wall"
+        cur.executemany(f"INSERT INTO tally(grp, cid, {cols}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET "
+                        + ", ".join(f"{c}={c}+excluded.{c}" for c in cols.split(", ")), [(g, k, *t) for (g, k), t in tally.items()])
+        cur.executemany("UPDATE prob SET n=n+?, solved=solved+? WHERE grp=? AND sha=?", [(a, b, g, s) for (g, s), (a, b) in prob.items()])
+        cur.executemany("INSERT INTO total VALUES(?,?) ON CONFLICT DO UPDATE SET n=n+excluded.n", list(total.items()))
+        return changed
+
+    def _one_by_one(self, cur, insert: str, new: list, count, total) -> int:
+        """Rows some of which are of solves that had finished before, or of problems with several repeats."""
+        changed = 0
+        for slot, cid, rnd, *cell, fin, src, grp, sha in new:
             many = len(self._siblings[(grp, sha)]) > 1
             before = self.cell(grp, sha, cid) if many else None
-            cur.execute("INSERT OR IGNORE INTO solve VALUES(?,?,?,?,?,?,?,?,?,?)", (slot, cid, rnd, *cell, _when(row.get("finished")), src))
+            cur.execute(insert, (slot, cid, rnd, *cell, fin, src))
             old = None
             if cur.rowcount != 1:                       # it has finished before: only a newer round replaces that
                 old = cur.execute("SELECT round, cat, rewritten, cpu, solve, wall FROM solve WHERE slot=? AND cid=?", (slot, cid)).fetchone()
-                if name <= self.round_name(old[0]):
+                if self.round_name(rnd) <= self.round_name(old[0]):
                     continue
                 cur.execute("UPDATE solve SET round=?, cat=?, rewritten=?, cpu=?, solve=?, wall=?, fin=?, src=? WHERE slot=? AND cid=?",
-                            (rnd, *cell, _when(row.get("finished")), src, slot, cid))
+                            (rnd, *cell, fin, src, slot, cid))
             changed += 1
-            total[cat] += 1
+            total[cell[0]] += 1
             if old is not None:
                 total[old[1]] -= 1
             if not many:
@@ -392,11 +442,6 @@ class Index:
                     if before is not None:
                         count(grp, sha, cid, before[2:], -1)
                     count(grp, sha, cid, after[2:], 1)
-        cols = "n, c0, c1, c2, c3, c4, rewritten, cpu, solve, wall"
-        cur.executemany(f"INSERT INTO tally(grp, cid, {cols}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET "
-                        + ", ".join(f"{c}={c}+excluded.{c}" for c in cols.split(", ")), [(g, k, *t) for (g, k), t in tally.items()])
-        cur.executemany("UPDATE prob SET n=n+?, solved=solved+? WHERE grp=? AND sha=?", [(a, b, g, s) for (g, s), (a, b) in prob.items()])
-        cur.executemany("INSERT INTO total VALUES(?,?) ON CONFLICT DO UPDATE SET n=n+excluded.n", list(total.items()))
         return changed
 
     # ---- what it knows ----

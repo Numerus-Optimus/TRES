@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import itertools
 import sys
 import tempfile
 from pathlib import Path
@@ -41,7 +42,7 @@ def run(problems, configs, *, name: str, pool=None, uno_bin=None, time_limit=DEF
         threads=1, repeats=1, again=False, cores=None, time_source="solve",
         fixed_options=None, include_deferred=False, verbose=True) -> list[dict]:
     """Add `configs` ([(label | None, options)]) over `problems` to a pool, run them here, and
-    return the report's ranked rows (as in its summary.csv)."""
+    return the report's ranked rows (as in its summary.csv; at most 10,000)."""
     from .dispatch import Runner
     from .report import build_report
     pool_dir = Path(pool) if pool else REPO_ROOT / "pools" / name
@@ -71,7 +72,7 @@ def run(problems, configs, *, name: str, pool=None, uno_bin=None, time_limit=DEF
     summary_csv = Path(res["report"]) / "summary.csv"
     if summary_csv.is_file():
         with open(summary_csv, newline="") as fh:
-            rows = list(csv.DictReader(fh))
+            rows = list(itertools.islice(csv.DictReader(fh), 10_000))
     return rows
 
 

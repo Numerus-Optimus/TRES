@@ -31,38 +31,38 @@ def secs(stamp: str) -> int:
 
 def move(root: str) -> int:
     pool = Pool(root).require()
-    work, going = pool.work(), board.running_solves(pool)
-    queue = [s for s in board.solve_lists(work, board.ranking(pool, work))[0] if s not in going]
-    print(board.move(pool, work, queue[-1:], to="queue", position="top", via="cli")["change"], "of", len(queue))
+    work = pool.work(bits=True)
+    rk = board.ranking(pool, work)
+    n = rk.total(False)
+    last = [work.sid(*x) for x in rk.page(False, n - 1, 1)]
+    print(board.move(pool, work, last, to="queue", position="top", via="cli")["change"], "of", n)
     return 0
 
 
 def main(root: str) -> int:
     pool = Pool(root).require()
-    work = pool.work()
+    work = pool.work(bits=True)
     rows, n = {}, 0
     for f in pool.results_files():
         with open(f, newline="") as fh:
             for r in csv.DictReader(fh):
                 n += 1
                 rows.setdefault(r["attempt"], r)
-    missing = [a for a in work.attempts if a not in rows]
-    print(f"{len(work.attempts)} solves, {len(rows)} done, {len(missing)} missing, {n - len(rows)} done twice")
+    missing = work.n_attempts - work.n_done
+    print(f"{work.n_attempts} solves, {len(rows)} done, {missing} missing, {n - len(rows)} done twice")
     ev = read_events(pool)
     cores = {f"{e['node']}.{e['job']}": e.get("cores") for e in ev if e["event"] == "started"}
 
-    tag_of = {}
-    for f in pool.request_files():
-        req = json.loads(f.read_text())
-        for p in req["problems"]:
-            for c in req["configs"]:
-                tag_of.setdefault((p["sha1"], c), (req.get("tags") or ["?"])[0])
+    def tag(r) -> str:
+        p = work.place(r["attempt"].partition("@")[0])
+        named = [work.requests[no].tags for no, mask in p[0].named if p[1] in mask] if p else []
+        return min(named[0]) if named and named[0] else "?"
     by = collections.defaultdict(list)
     for r in rows.values():
-        by[tag_of.get((r["problem_sha"], r["config_id"]), "?")].append(r)
-    for tag, rs in sorted(by.items(), key=lambda kv: min(r["started"] for r in kv[1])):
+        by[tag(r)].append(r)
+    for name, rs in sorted(by.items(), key=lambda kv: min(r["started"] for r in kv[1])):
         t0 = min(secs(r["started"]) for r in rs)
-        print(f"\n{tag}: {len(rs)} solves, {dict(collections.Counter(r['category'] for r in rs))}, from {min(r['started'] for r in rs)}")
+        print(f"\n{name}: {len(rs)} solves, {dict(collections.Counter(r['category'] for r in rs))}, from {min(r['started'] for r in rs)}")
         for key in sorted({f"{r['node']}.{r['job']}" for r in rs}):
             mine = [r for r in rs if f"{r['node']}.{r['job']}" == key]
             a, b = min(secs(r["started"]) for r in mine), max(secs(r["finished"]) for r in mine)

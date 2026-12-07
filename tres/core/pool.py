@@ -35,6 +35,7 @@ import gzip
 import hashlib
 import io
 import json
+import mmap
 import os
 import random
 import re
@@ -1052,19 +1053,30 @@ class LogArchive:
             fh.flush()
 
     @staticmethod
-    def find(pool: Pool, attempt_prefix: str) -> list[tuple[str, str, str]]:
-        """(attempt, status, text) of every archived output whose attempt starts with the prefix."""
-        out = []
-        for idx in sorted(pool.path("logs.d").glob("*.idx")):
-            gz = idx.with_suffix(".log.gz")
-            for line in idx.read_text().splitlines():
-                parts = line.split("\t")
-                if len(parts) != 4 or not parts[0].startswith(attempt_prefix):
-                    continue
-                with open(gz, "rb") as fh:
-                    fh.seek(int(parts[1]))
-                    out.append((parts[0], parts[3],
-                                gzip.decompress(fh.read(int(parts[2]))).decode("utf-8", "replace")))
+    def find(pool: Pool, attempt_prefix: str, runner: str | None = None, most: int = 50) -> list[tuple[str, str, str]]:
+        """(attempt, status, text) of the archived outputs whose attempt starts with the prefix (at most
+        `most`); runner: the one that ran it, if known. The index files are searched on disk, not read."""
+        out, want = [], attempt_prefix.encode()
+        for idx in [pool.path("logs.d", f"{runner}.idx")] if runner else sorted(pool.path("logs.d").glob("*.idx")):
+            try:
+                with open(idx, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as text:
+                    at = 0
+                    while len(out) < most:
+                        at = text.find(want, at)
+                        end = text.find(b"\n", at) if at >= 0 else -1
+                        if end < 0:
+                            break
+                        if at and text[at - 1] != 10:              # not where a line begins
+                            at += 1
+                            continue
+                        parts = text[at:end].decode().split("\t")
+                        at = end + 1
+                        if len(parts) == 4:
+                            with open(idx.with_suffix(".log.gz"), "rb") as gz:
+                                gz.seek(int(parts[1]))
+                                out.append((parts[0], parts[3], gzip.decompress(gz.read(int(parts[2]))).decode("utf-8", "replace")))
+            except (OSError, ValueError):                          # (an empty file cannot be mapped)
+                continue
         return out
 
 

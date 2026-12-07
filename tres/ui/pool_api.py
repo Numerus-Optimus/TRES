@@ -598,7 +598,9 @@ class PoolApi:
         att = q.get("attempt", "")
         if len(att) < 8 or not re.fullmatch(r"[0-9a-f]+(@[0-9_]+)?", att):
             raise ApiFail(400, "give at least 8 characters of an attempt id")
-        found = LogArchive.find(self.pool, att)
+        p = self.work().place(att.partition("@")[0])
+        runner = self.index.runner_of(p[0].sha, p[0].skey, p[0].repeat, self._work.configs.cid(p[1])) if p else None
+        found = (LogArchive.find(self.pool, att, runner, 3) if runner else []) or LogArchive.find(self.pool, att, most=3)
         if not found:
             raise ApiFail(404, "no archived output for that attempt")
         return {"logs": [{"attempt": a, "status": s, "text": t[-READ_MAX:]} for a, s, t in found[:3]]}

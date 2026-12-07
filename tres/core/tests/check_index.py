@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import collections
 import csv
+import json
 import multiprocessing as mp
 import os
 import random
@@ -18,9 +19,10 @@ import time
 from pathlib import Path
 
 from tres.core import index as index_mod
+from tres.core import report
 from tres.core.classify import TIME_SOURCES, charged_time
 from tres.core.index import CATS, Index, group_key
-from tres.core.pool import RESULT_COLUMNS, Pool
+from tres.core.pool import RESULT_COLUMNS, Pool, PoolError
 from tres.core.problem_sets import problem_hash
 from tres.core.tests import oracle
 from tres.core.tests.check_engine import RandomPool
@@ -117,9 +119,57 @@ def run(ctx) -> Checks:
     with tempfile.TemporaryDirectory(prefix="tres-index-check-") as tmp:
         tmp = Path(tmp)
         random_pools(c, tmp)
+        reports(c, tmp)
         crashes(c, tmp)
         files(c, tmp)
     return c
+
+
+def reports(c, tmp: Path, pools: int = 60) -> None:
+    """A very large pool's report, from the database, is what it would be from the rows."""
+    probs = [(p, p.stem, problem_hash(p)) for p in make_problems(tmp / "pr2", [f"p{i}" for i in range(5)])]
+    wrong, seen, saved = [], 0, report.BY_HAND
+    for seed in range(pools):
+        with tempfile.TemporaryDirectory(dir=tmp) as d:
+            rp = RandomPool(Path(d) / "pool", probs, seed)
+            rp.add()
+            for _ in range(rp.rng.randint(3, 7)):
+                rp.rng.choice([rp.add, rp.rerun, rp.rows, rp.rows])()
+            w = oracle.Work(rp.pool)
+            sels = [None, {"tags": ["a"]}, {"problems": {"names": ["p1", "p3"]}}, {"configs": {"where": {"hessian_model": "exact"}}}, {"solves": sorted(w.solves)[:9]}]
+            for k, sel in enumerate(sels):
+                got = []
+                for most in (saved, 0):
+                    report.BY_HAND = most
+                    try:
+                        r = report.build_report(rp.pool, f"r{k}-{most}", sel, split=True, repeats="first")
+                    except PoolError as e:
+                        got.append(str(e))
+                        continue
+                    finally:
+                        report.BY_HAND = saved
+                    tables = {}
+                    for f in sorted(Path(r["report"]).glob("summary*.csv")):
+                        if "common" not in f.name:
+                            with open(f, newline="") as fh:
+                                tables[f.name] = [{x: v for x, v in row.items()} for row in csv.DictReader(fh)]
+                    md = (Path(r["report"]) / "ranking.md").read_text()
+                    n = json.loads((Path(r["report"]) / "selection.json").read_text())["counts"]
+                    got.append((tables, {x: n[x] for x in ("solves_selected", "rows_used", "not_done")}, [(g["key"], g["configs"], g["common_problems"]) for g in r["groups"]], md.count("\n| ")))
+                if isinstance(got[0], str) or isinstance(got[1], str):
+                    if got[0] != got[1]:
+                        wrong.append((seed, k, got))
+                    continue
+                seen += 1
+
+                def plain(tables):
+                    return {f: {r["config_id"]: {x: (round(float(v), 4) if x.startswith(("cum", "rel")) else v) for x, v in r.items() if x != "rank"} for r in t} for f, t in tables.items()}
+
+                def order(t):
+                    return [(r["complete"], r["reliability"], round(float(r["cum_solve_time"]), 4)) for r in t]
+                if plain(got[0][0]) != plain(got[1][0]) or got[0][1:3] != got[1][1:3] or any(order(t) != order(got[1][0][f]) for f, t in got[0][0].items()):
+                    wrong.append((seed, k, got[0][1:3], got[1][1:3]))
+    c("a very large pool's report, from the database, is as one from the rows", not wrong and seen > pools, (seen, wrong[:2]))
 
 
 def random_pools(c, tmp: Path, pools: int = 120) -> None:
