@@ -53,14 +53,16 @@ Stdlib only -- installs nothing.
 from __future__ import annotations
 
 import argparse
+import codecs
 import hashlib
+import io
 import json
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass, field
@@ -184,6 +186,18 @@ def resolve_uno_bin(explicit: str | None = None) -> str:
     return select_uno_bin(explicit)
 
 
+@lru_cache(maxsize=None)
+def _found(explicit: str | None, given: str | None, path: str | None) -> str:
+    return resolve_uno_bin(explicit)
+
+
+@lru_cache(maxsize=None)
+def _bundled_libs(binary: str) -> str | None:
+    base = Path(binary).resolve().parent.parent
+    lib, deps = base / "lib", base / "deps"
+    return f"{lib}:{deps}" if deps.is_dir() else None
+
+
 def _bundled_env(binary: str) -> dict | None:
     """Env with LD_LIBRARY_PATH wired up for a self-contained UNO release.
 
@@ -191,13 +205,11 @@ def _bundled_env(binary: str) -> dict | None:
     (`<root>/bin/uno_ampl` -> `<root>/{lib,deps}`), which system installs lack.
     Returns None to inherit the current environment when not such a layout.
     """
-    base = Path(binary).resolve().parent.parent
-    lib, deps = base / "lib", base / "deps"
-    if not deps.is_dir():
+    libs = _bundled_libs(binary)
+    if libs is None:
         return None
     existing = os.environ.get("LD_LIBRARY_PATH", "")
-    ld = f"{lib}:{deps}" + (f":{existing}" if existing else "")
-    return {**os.environ, "LD_LIBRARY_PATH": ld}
+    return {**os.environ, "LD_LIBRARY_PATH": libs + (f":{existing}" if existing else "")}
 
 
 _RE_VERSION = re.compile(r"^Uno (\d+(?:\.\d+)+)", re.MULTILINE)
@@ -267,69 +279,99 @@ def _run_measured(argv: list, env: dict | None, watchdog: float | None,
     only prints a wall-clock ``Solve time:``). It includes model reading and process
     start-up. On watchdog expiry the child is killed, ``timed_out`` is True,
     ``returncode`` is None and the partial stdout is kept.
+
+    Runners launch very many short solves, so a solve costs as little here as it can: no
+    thread for its watchdog, no temporary file for its stderr.
     """
-    with tempfile.TemporaryFile(mode="w+t", errors="replace") as err_fh:
-        # stderr goes to a temp file so only one pipe is read (no deadlock).
-        # Own process group, so a kill also reaches any helper processes it spawned
-        # (otherwise they keep the stdout pipe open and the read below blocks).
-        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=err_fh,
-                                text=True, errors="replace", env=env,
-                                start_new_session=True)
-        fired = threading.Event()
-        with _RUNNING_LOCK:
-            _RUNNING.add(proc.pid)
+    # Own process group, so a kill also reaches any helper processes it spawned
+    # (otherwise they keep the stdout pipe open and the read below blocks).
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+                            env=env, start_new_session=True)
+    end = None if watchdog is None else time.monotonic() + watchdog
+    fired = False
+    assert proc.stdout is not None and proc.stderr is not None    # PIPEs above
+    out_fd, err_fd = proc.stdout.fileno(), proc.stderr.fileno()
+    text = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), True)
+    parts, errs, rest = [], [], ""
+
+    def _kill_group():
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+    def _left():
+        """Seconds until the watchdog fires (None: it has, or there is none); kills at its time."""
+        nonlocal fired
+        if end is None or fired:
+            return None
+        left = end - time.monotonic()
+        if left > 0:
+            return left
+        fired = True
+        _kill_group()
+        return None
+
+    def _lines(new: str, last: bool = False):
+        nonlocal rest
+        *whole, rest = (rest + new).split("\n")
+        for line in whole:
+            on_line(line + "\n")
+        if last and rest:
+            on_line(rest)
+
+    with _RUNNING_LOCK:
+        _RUNNING.add(proc.pid)
+    try:
         if on_start is not None:
             try:
                 on_start(proc.pid)
             except OSError:
                 pass
-
-        def _kill_group():
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                pass
-
-        def _kill():
-            fired.set()
-            _kill_group()
-
-        timer = threading.Timer(watchdog, _kill) if watchdog is not None else None
-        try:
-            if timer is not None:
-                timer.daemon = True
-                timer.start()
-            assert proc.stdout is not None    # stdout=PIPE above
-            if on_line is None:
-                out = proc.stdout.read()      # returns at EOF: child exited or killed
-            else:
-                parts = []
-                for line in proc.stdout:      # line by line, as UNO prints them
-                    parts.append(line)
-                    on_line(line)
-                out = "".join(parts)
-            proc.stdout.close()
-            _, status, rusage = os.wait4(proc.pid, 0)
-        except BaseException:                 # e.g. KeyboardInterrupt: don't orphan UNO
-            _kill_group()
-            proc.wait()
-            raise
-        finally:
-            if timer is not None:
-                timer.cancel()
-            with _RUNNING_LOCK:
-                _RUNNING.discard(proc.pid)
-        # Record the exit status ourselves so Popen never tries to reap the pid again.
-        proc.returncode = os.waitstatus_to_exitcode(status)
-        err_fh.seek(0)
-        err = err_fh.read()
-
+        poll = select.poll()
+        poll.register(out_fd, select.POLLIN)
+        poll.register(err_fd, select.POLLIN)
+        more = True
+        while more:                           # until UNO's stdout ends: it exited or was killed
+            left = _left()
+            for fd, _ in poll.poll(None if left is None else 1000 * left + 1):
+                data = os.read(fd, 1 << 16)
+                if fd == out_fd:
+                    more = bool(data)
+                    got = text.decode(data, final=not data)
+                    parts.append(got)
+                    if on_line is not None:
+                        _lines(got, not data)
+                elif data:
+                    errs.append(data)
+                else:
+                    poll.unregister(fd)
+        pid, status, rusage = os.wait4(proc.pid, os.WNOHANG)
+        nap = 0.0001
+        while not pid:                        # it takes a moment to go (or hangs: the watchdog)
+            left = _left()
+            time.sleep(nap if left is None else min(nap, left))
+            nap = min(2 * nap, 0.05)
+            pid, status, rusage = os.wait4(proc.pid, os.WNOHANG)
+        if select.select([err_fd], [], [], 0)[0]:
+            errs.append(os.read(err_fd, 1 << 16))
+    except BaseException:                     # e.g. KeyboardInterrupt: don't orphan UNO
+        _kill_group()
+        proc.wait()
+        raise
+    finally:
+        with _RUNNING_LOCK:
+            _RUNNING.discard(proc.pid)
+        proc.stdout.close()
+        proc.stderr.close()
+    # Record the exit status ourselves so Popen never tries to reap the pid again.
+    proc.returncode = os.waitstatus_to_exitcode(status)
     # Timed out only if our watchdog actually killed it (not a natural exit that
-    # raced the timer).
-    timed_out = (fired.is_set() and os.WIFSIGNALED(status)
-                 and os.WTERMSIG(status) == signal.SIGKILL)
+    # raced it).
+    timed_out = fired and os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
     cpu = rusage.ru_utime + rusage.ru_stime
-    return out or "", err or "", (None if timed_out else proc.returncode), timed_out, cpu
+    err = b"".join(errs).decode("utf-8", "replace")
+    return "".join(parts), err, (None if timed_out else proc.returncode), timed_out, cpu
 
 
 # --------------------------------------------------------------------------- #
@@ -424,8 +466,8 @@ def run_uno(nl_path, options=None, *, preset=None, uno_bin=None, time_limit=None
     opts_record = {**({"preset": preset} if preset else {}), **(options or {})}
     nl = Path(nl_path)
 
-    try:
-        binary = resolve_uno_bin(uno_bin)
+    try:                                      # (looked for once, not for every solve)
+        binary = _found(None if uno_bin is None else str(uno_bin), os.environ.get(ENV_BIN), os.environ.get("PATH"))
     except FileNotFoundError as exc:
         return UnoResult(outcome=OUTCOME_FAILED, error=str(exc),
                          options=opts_record, problem=nl.stem)
@@ -446,8 +488,12 @@ def run_uno(nl_path, options=None, *, preset=None, uno_bin=None, time_limit=None
         time_limit + WATCHDOG_S if time_limit is not None else None)
 
     t0 = time.perf_counter()
-    out, stderr, returncode, timed_out, proc_cpu = _run_measured(
-        argv, base_env, watchdog, on_line=on_line, on_start=on_start)
+    try:
+        out, stderr, returncode, timed_out, proc_cpu = _run_measured(
+            argv, base_env, watchdog, on_line=on_line, on_start=on_start)
+    except OSError:
+        _found.cache_clear()                  # UNO has gone, perhaps: look again next time
+        raise
     wall = time.perf_counter() - t0
 
     fields = parse_stdout(out)

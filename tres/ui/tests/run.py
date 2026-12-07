@@ -47,7 +47,7 @@ PAGE_FILE = serve.PAGE
 # (name, kind): "py" = CHECK_MODULES[name].run(ctx); "page" = <name>.html in PAGE_DIRS; "file" = the page
 # opened from disk; "live" = a page through a helper connected to the mock model API; "setup" = the
 # same with no model API yet, set up from the page
-GROUPS = [("privacy", "py"), ("probe", "py"), ("skills", "py"), ("serve", "py"), ("engine", "py"), ("index", "py"), ("board", "py"), ("scale", "py"), ("format1", "py"), ("pool", "py"), ("claims", "py"), ("push", "py"), ("light", "py"), ("pools", "py"), ("build_api", "py"), ("jobs", "py"), ("hub", "py"), ("results_api", "py"), ("static", "file"), ("shell", "page"), ("layout", "page"), ("panel", "page"),
+GROUPS = [("privacy", "py"), ("probe", "py"), ("skills", "py"), ("serve", "py"), ("engine", "py"), ("index", "py"), ("board", "py"), ("scale", "py"), ("format1", "py"), ("pool", "py"), ("claims", "py"), ("launch", "py"), ("push", "py"), ("light", "py"), ("pools", "py"), ("build_api", "py"), ("jobs", "py"), ("hub", "py"), ("results_api", "py"), ("static", "file"), ("shell", "page"), ("layout", "page"), ("panel", "page"),
           ("commands", "page"), ("select", "page"), ("hide", "page"), ("setup", "setup"),
           ("chat_fake", "page"), ("chat_live", "live"), ("mission", "py"), ("mission_control", "mission"), ("queue", "mission"), ("pool_details", "mission"), ("build", "mission"), ("jobs_panel", "mission"), ("agent_pools", "mission"), ("agent_build", "mission"),
           ("agent_jobs", "mission"), ("hub_page", "mission"), ("results", "mission"),
@@ -55,7 +55,7 @@ GROUPS = [("privacy", "py"), ("probe", "py"), ("skills", "py"), ("serve", "py"),
           ("finish", "page")]
 CHECK_MODULES = {"probe": "agents.core.tests.check_probe", "skills": "agents.core.tests.check_skills",
                  "serve": "tres.ui.tests.check_serve", "pool": "tres.core.tests.check_pool",
-                 "engine": "tres.core.tests.check_engine", "scale": "tres.core.tests.check_scale", "board": "tres.ui.tests.check_board", "index": "tres.core.tests.check_index", "format1": "tres.core.tests.check_format1", "claims": "tres.core.tests.check_claims", "push": "tres.core.tests.check_push", "light": "tres.ui.tests.check_light", "pools": "tres.ui.tests.check_pools", "build_api": "tres.ui.tests.check_build",
+                 "engine": "tres.core.tests.check_engine", "scale": "tres.core.tests.check_scale", "board": "tres.ui.tests.check_board", "index": "tres.core.tests.check_index", "format1": "tres.core.tests.check_format1", "claims": "tres.core.tests.check_claims", "launch": "tres.core.tests.check_launch", "push": "tres.core.tests.check_push", "light": "tres.ui.tests.check_light", "pools": "tres.ui.tests.check_pools", "build_api": "tres.ui.tests.check_build",
                  "jobs": "tres.core.tests.check_jobs", "hub": "tres.ui.tests.check_hub", "results_api": "tres.ui.tests.check_results",
                  "privacy": "tres.ui.tests.check_privacy",
                  "mission": "tres.ui.tests.check_mission", "web": "tres.ui.tests.check_web"}
