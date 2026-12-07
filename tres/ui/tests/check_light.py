@@ -9,6 +9,9 @@ numbers are the helper's alone. The budget (plans/frontend.md, "Light enough for
   peak memory    VmHWM                                                     <= 500 MB
   cold start     the first refresh (reads every request and result)        <= COLD_S
   rerank         the first refresh after a new version of the order        <= RERANK_S
+  pool list      /api/pools, whose boxes count every pool (tres.core.tally):
+    cold         the first one (reads every request and result)            <= POOLS_COLD_S
+    warm         median of 10, with 240 new results appended before each   <= WARM_S
   board          the Queue board (plans/queue_board.md), its first page of each column:
     warm         median of 10, with 240 new results appended before each   <= BOARD_WARM_S
     move to top  one solve to the top, then the board again (a rerank)     <= MOVE_S
@@ -44,7 +47,7 @@ from tres.core.tests import synth_pool
 from tres.ui.tests.common import Checks, main_for
 
 REPO = Path(__file__).resolve().parents[3]
-WARM_S, MEMORY_MB, COLD_S, RERANK_S = 0.1, 500, 6.0, 1.5
+WARM_S, MEMORY_MB, COLD_S, RERANK_S, POOLS_COLD_S = 0.1, 500, 6.0, 1.5, 1.5
 BOARD_WARM_S, MOVE_S, END_S, HOLD_S, FIRST_MB = 0.1, 1.5, 3.0, 3.0, 2.5
 TICK_ROWS, TICKS = 240, 10
 CLK = os.sysconf("SC_CLK_TCK")
@@ -133,6 +136,15 @@ def refresh(h: Helper, key: str, since: str | None) -> tuple[float, dict]:
     return cpu_s(h.proc.pid) - c0, d
 
 
+def pool_list(h: Helper, key: str) -> tuple[float, dict]:
+    """The pool list, as the page asks on every refresh; returns (CPU seconds, this pool's entry)."""
+    c0 = cpu_s(h.proc.pid)
+    st, d = h.get("/api/pools")
+    if st != 200:
+        raise RuntimeError(f"pools: {st} {d}")
+    return cpu_s(h.proc.pid) - c0, next(x for x in d["pools"] if x["key"] == key)
+
+
 def measure() -> dict:
     pool = synth_pool.build()
     synth_pool.reset(pool)
@@ -141,8 +153,11 @@ def measure() -> dict:
         env = {**os.environ, "TRES_POOL_REGISTRY": reg, "TRES_HUB_NO_REMOTE": "1"}
         h = Helper(pool.root, env)
         try:
+            pools_cold, x = pool_list(h, key)
+            first = dict(x["tally"])
             cold, d = refresh(h, key, None)
             since = (d.get("events") or [{}])[-1].get("time")
+            pools_warm = []
             work = Work(pool, read_results=False)
             pending = [a for a in sorted(work.attempts)]
             done_now = set(Work(pool).done)
@@ -152,10 +167,14 @@ def measure() -> dict:
                 synth_pool.append_results(pool, work, todo[i * TICK_ROWS:(i + 1) * TICK_ROWS])
                 t, d = refresh(h, key, since)
                 warm.append(t)
+                t, x = pool_list(h, key)
+                pools_warm.append(t)
             Priority(pool).apply(op_first({"tags": ["small"]}, "small first"), via="check", change="first small")
             rerank, d2 = refresh(h, key, since)
             out = {"cold_s": cold, "warm_s": warm, "warm_median_s": statistics.median(warm), "rerank_s": rerank,
-                   "done_after": d2["status"]["done"], "next_after": [x["tier"] for x in d2["next"][:3]]}
+                   "done_after": d2["status"]["done"], "next_after": [x["tier"] for x in d2["next"][:3]],
+                   "pools_cold_s": pools_cold, "pools_warm_median_s": statistics.median(pools_warm),
+                   "tally_first": first, "tally_after": x["tally"]}
             out.update(measure_board(h, pool, key, work, todo[TICKS * TICK_ROWS:]))
             out["peak_mb"] = peak_mb(h.proc.pid)
         finally:
@@ -226,6 +245,11 @@ def run(ctx) -> Checks:
     c(f"peak memory <= {MEMORY_MB} MB", m["peak_mb"] <= MEMORY_MB, f"{m['peak_mb']:.0f} MB")
     c(f"cold start <= {COLD_S} s CPU", m["cold_s"] <= COLD_S, f"{m['cold_s']:.2f} s")
     c(f"rerank (a new order version) <= {RERANK_S} s CPU", m["rerank_s"] <= RERANK_S, f"{m['rerank_s']:.2f} s")
+    c(f"the pool list, cold <= {POOLS_COLD_S} s CPU, with the pool counted", m["pools_cold_s"] <= POOLS_COLD_S
+      and (m["tally_first"]["solves"], m["tally_first"]["finished"], m["tally_first"]["to_run"]) == (130_860, 100_000, 30_860),
+      f"{m['pools_cold_s']:.2f} s, {m['tally_first']}")
+    c(f"the pool list, warm: median CPU <= {WARM_S} s (with {TICK_ROWS} new results each)", m["pools_warm_median_s"] <= WARM_S
+      and m["tally_after"]["finished"] == 100_000 + TICKS * TICK_ROWS, f"{m['pools_warm_median_s']:.3f} s, {m['tally_after']}")
     c(f"board, warm: median CPU <= {BOARD_WARM_S} s (with {TICK_ROWS} new results each)", m["board_warm_median_s"] <= BOARD_WARM_S,
       f"{m['board_warm_median_s']:.3f} s; all {[round(x, 3) for x in m['board_warm_s']]}; cold {m['board_cold_s']:.2f} s")
     c(f"board: a move to the top, then the board again, <= {MOVE_S} s CPU", m["move_s"] <= MOVE_S and m["moved_first"],

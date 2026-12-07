@@ -15,15 +15,20 @@ import os
 import re
 import time
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 
-from tres.core.pool import (LogArchive, Pool, PoolError, node_name, pool_key, read_statuses,
+from tres.core.jobs import Jobs, job_number
+from tres.core.pool import (LogArchive, Pool, PoolError, iso, node_name, pool_key, read_statuses,
                             registered_pools, shown)
 from tres.core.priority import (Priority, Ranking, op_clear, op_first, op_park, op_pause, op_stop,
                                 op_unpark, op_unpause, validate_selector)
+from tres.core.tally import Tally
 from tres.core.utils import REPO_ROOT
 
-FEATURES_UI = ("board", "stage", "rerun-solves", "send", "config-options")   # what this helper's API offers (a hub tells the page)
+# what this helper's API offers (a hub tells the page)
+FEATURES_UI = ("board", "stage", "rerun-solves", "send", "config-options", "pool-cards")
+JOBS_EVERY = 60.0         # seconds between looks at whether a pool's PBS jobs have ended (qstat)
 LIVE_RE = re.compile(r"^[A-Za-z0-9_.\[\]-]+/slot-\d{3}$")
 READ_MAX = 256 * 1024
 KEEP_POOLS = 3            # pools held in memory at once (each ~200 MB at 130,000 attempts)
@@ -47,6 +52,37 @@ class ApiFail(Exception):
         self.status = status
 
 
+def pool_status(x: dict, t: dict | None) -> str:
+    """One word for how a pool is doing (Mission Control's boxes), from its list entry and tally:
+    completed (every solve done); with a runner there: running, paused or stopping; with none:
+    empty (no work yet), stopped or paused (the order says so), queued (a PBS job waits), staged
+    (only work held in Stage is left), stopped (it ran, and work is left) or ready (not started)."""
+    alive = x.get("alive")
+    if t is None:                           # its files cannot be read: what the runners say
+        return "running" if alive else ("stopped" if x.get("runners") else "ready")
+    if t["solves"] and not t["to_run"]:
+        return "completed"
+    if alive:
+        return "stopping" if t["stop"] else "paused" if t["pause"] else "running"
+    if not t["solves"]:
+        return "empty"
+    if t["stop"] or t["pause"]:
+        return "stopped" if t["stop"] else "paused"
+    if x.get("jobs"):
+        return "queued"
+    if t["staged"] >= t["to_run"]:
+        return "staged"
+    return "stopped" if x.get("runners") or t["finished"] else "ready"
+
+
+def machine_label(pbs) -> str:
+    """This machine's name on the page: `machine_label` in the local settings; else "workstation",
+    or on a machine that runs PBS jobs (a login node) its host name."""
+    from tres.ui import settings
+    name = settings.local_settings().get("machine_label")
+    return str(name) if name else (node_name() if pbs else "workstation")
+
+
 class PoolIndex:
     """Every pool the helper can show, found again on each call:
     - the pool it was started with (--pool, TRES_POOL or pool_dir): the default;
@@ -62,6 +98,8 @@ class PoolIndex:
         self.create_dir = Path(create_dir) if create_dir else None    # where new pools go (Build)
         self._apis: collections.OrderedDict[str, PoolApi] = collections.OrderedDict()
         self._lock = threading.Lock()
+        self._tallies: dict = {}                         # key -> (which pool, its Tally)
+        self._jobs_at: dict = {}                         # key -> when its PBS jobs were last looked at
 
     def paths(self) -> dict[str, str]:
         """key -> pool directory, for the pools that exist now (a pool.json)."""
@@ -105,7 +143,15 @@ class PoolIndex:
             except (OSError, ValueError, TypeError):
                 pass
         state = "running" if alive else ("stopped" if sts else "not run yet")
-        return {"key": key, "name": meta.get("name") or Path(root).name, "path": root, "state": state,
+        jobs = 0                             # PBS jobs submitted for it whose runner has not left (no qstat)
+        if pool.path("jobs").is_dir():
+            left = {str(s.get("job")) for s in sts if s.get("state") == "exited"}
+            jobs = sum(1 for s in Jobs(pool).slots() if s.get("job") and job_number(s["job"]) not in left)
+        sent = [s.get("to") or {} for s in pool.sends()[-1:]]
+        return {"created": meta.get("created"), "by": meta.get("by"), "last_run": (latest or {}).get("time"),
+                "rate": round(sum(float(s.get("rate_per_min") or 0) for s in alive), 2), "jobs": jobs,
+                "sent": {k: sent[0].get(k) for k in ("machine", "name", "key")} if sent else None,
+                "key": key, "name": meta.get("name") or Path(root).name, "path": root, "state": state,
                 "alive": len(alive), "runners": len(sts), "done": counts.get("done"),
                 "pending": counts.get("pending"), "parked": counts.get("parked"),
                 "counts": "snapshot" if latest is not None else None, "counts_stale": stale,
@@ -116,7 +162,9 @@ class PoolIndex:
     def list(self) -> dict:
         """The pools (running first, then the most recently active) and the one to show first: the
         helper's own pool, else the most recently active running one, else the most recent."""
-        pools = [self.summary(k, p) for k, p in self.paths().items()]
+        pools = [self.describe(self.summary(k, p)) for k, p in self.paths().items()]
+        for k in set(self._tallies) - {x["key"] for x in pools}:
+            self.forget(k)                    # gone since the last look
         for x in pools:                       # a pool this helper has read: its live counts, not a runner's last snapshot
             api = self._apis.get(x["key"])
             if api is not None and api._work is not None:
@@ -130,7 +178,44 @@ class PoolIndex:
             dflt = pools[0]["key"] if pools else None
         return {"pools": pools, "default": dflt, "default_root": self.default_root,
                 "machines": [{"name": "local", "reachable": True, "user": getpass.getuser(), "host": node_name(),
-                              "features": list(FEATURES_UI)}]}
+                              "label": machine_label(self.pbs), "pbs": bool(self.pbs), "features": list(FEATURES_UI)}]}
+
+    def describe(self, x: dict) -> dict:
+        """A list entry with what its box shows: its tally (tres.core.tally: counted from its files,
+        cheap for every pool on every refresh), its status, and when it last changed."""
+        which = (x["path"], x["created"])
+        hit = self._tallies.get(x["key"])
+        if hit is None or hit[0] != which:               # new, or made again in the same place
+            hit = self._tallies[x["key"]] = (which, Tally(Pool(x["path"])))
+        try:
+            t = hit[1].read()
+        except (OSError, ValueError, KeyError, TypeError, PoolError):
+            t = None
+        times = (t or {}).pop("times", None) or {}
+        at = lambda s: iso(datetime.fromtimestamp(s, timezone.utc)) if s else None
+        x["tally"], x["status"] = t, pool_status(x, t)
+        x["last_run"] = x["last_run"] or at(times.get("results"))
+        x["updated"] = max([s for s in (x["created"], x["last_run"], *map(at, times.values())) if s], default=None)
+        left = t["to_run"] - t["staged"] if t else 0
+        x["eta_s"] = round(left / x["rate"] * 60) if x["rate"] and x["status"] == "running" else None
+        if self.pbs and x["jobs"] and time.time() - self._jobs_at.get(x["key"], 0) > JOBS_EVERY:
+            self._jobs_at[x["key"]] = time.time()        # a job that ended by itself leaves its slot: look, aside
+            threading.Thread(target=self._look_at_jobs, args=(x["path"],), daemon=True).start()
+        return x
+
+    @staticmethod
+    def _look_at_jobs(root: str) -> None:
+        try:
+            Jobs(Pool(root)).refresh()
+        except Exception:                                # qstat or the folder not answering: next time
+            pass
+
+    def forget(self, key: str) -> None:
+        """Drop what is kept of a pool that went (or is made again in the same place)."""
+        with self._lock:
+            self._apis.pop(key, None)
+            self._tallies.pop(key, None)
+            self._jobs_at.pop(key, None)
 
     def api(self, key: str | None) -> "PoolApi":
         """The pool's API, by key; no key = the default pool. Unknown keys are refused."""

@@ -251,7 +251,7 @@ class Hub:
                 pools += link.pools
                 here = next((m for m in d.get("machines", []) if m.get("name") == "local"), {})
                 machines.append({"name": name, "reachable": True, "node": link.info.get("node_tag"),
-                                 "commit": link.info.get("commit"), "user": here.get("user"),
+                                 "commit": link.info.get("commit"), "user": here.get("user"), "pbs": here.get("pbs"),
                                  "features": here.get("features") or []})
             except (Unreachable, ValueError) as e:
                 pools += [{**x, "unreachable": True} for x in link.pools]

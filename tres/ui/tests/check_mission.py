@@ -136,9 +136,11 @@ def run(ctx) -> Checks:
               st == 200 and d["done"] == 5 and st2 == 404 and "no machine" in d2.get("error", ""), (st, st2, d2))
             st, d = api("GET", "/api/pools")
             import getpass
+            from tres.ui.pool_api import FEATURES_UI
             c("/api/pools names the machine, and who its helper runs as (the page's \"you\")", st == 200 and d["pools"][0]["machine"] == "local"
               and d["machines"] == [{"name": "local", "reachable": True, "user": getpass.getuser(), "host": node_name(),
-                                    "features": ["board", "stage", "rerun-solves", "send", "config-options"]}], d)
+                                    "label": "workstation", "pbs": False, "features": list(FEATURES_UI)}]
+              and set(FEATURES_UI) >= {"board", "stage", "rerun-solves", "send", "config-options", "pool-cards"}, d)
             st, d = api("GET", "/api/pool/overview?limit=3")
             c("overview: outcome counts and requests with their progress", st == 200
               and sum(d["outcomes"].values()) == 5 and d["requests"] and d["requests"][0]["solves"] == 9
