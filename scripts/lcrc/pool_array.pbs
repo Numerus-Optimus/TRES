@@ -1,6 +1,5 @@
 #!/bin/bash -l
-# Several one-node jobs share one pool and divide the work by claiming whole problems
-# (plans: the solve pool, Phase 2). Each subjob is a one-node job running the same command.
+# Several one-node jobs share one pool and divide the work solve by solve (tres/core/claims.py). Each subjob is a one-node job running the same command.
 #
 # Copy this file outside the checkout, replace <project>, then:
 #   qsub -v POOL=/lcrc/project/<project>/tres/pool pool_array.pbs

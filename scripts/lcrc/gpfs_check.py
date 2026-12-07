@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""What claims rely on, checked across two nodes of a job array on a shared file system.
+"""What claims rely on, checked across two nodes of a job array on a shared file system: that only
+one of two nodes can create a file. (How long real claims take is in each runner's status and its
+`exited` event: "claims": {"taken", "lost", "ms"}.)
 
   gpfs_check.py DIR ROLE        (ROLE 1 or 2, e.g. $PBS_ARRAY_INDEX; both started together)
 
@@ -8,7 +10,7 @@ start time 3 s ahead, which both wait for), so the race below really is one. The
 1. race: each tries to create the same 200 files exclusively, role 1 from the first and role 2
    from the last, so they meet in the middle (as tres.core.pool.create_exclusive
    does: write a temporary file, then link it into place) and to rename the same 200 files away
-   (as a claim takeover does); afterwards every file must have exactly one winner;
+   (as claims of whole problems were taken over, until 2026-12-07); afterwards every file must have exactly one winner;
 2. visibility: role 1 appends a timestamped line every 0.1 s (200 lines); role 2 follows the file
    as `pool tail -f` does (an open file, new lines read every 0.1 s) and records how late each
    line arrives (the delay a live log has between nodes), and how long role 1 took per line.
