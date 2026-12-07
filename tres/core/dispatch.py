@@ -511,6 +511,7 @@ class Runner:
               "eta_s": round(eta) if eta is not None else None,
               "priority": {"version": self.version.get("version"), "errors": self.errors},
               "blocked": dict(list(self.blocked.items())[:20]),
+              "starting": {"at_a_time": self.launchers.gate.width} if hasattr(self.launchers, "gate") else None,
               "lease": self.claims.lease, "claims": {**self.claims.status(), "ready": len(self.ready)},
               "features": list(FEATURES)}
         write_atomic(self.pool.path("status.d", f"{self.key}.json"), json.dumps(st, indent=1) + "\n")
@@ -667,6 +668,7 @@ class Runner:
                 except Exception:
                     pass
             self.event("exited", reason=self.exit_reason, solves_started=self.started, claims=self.claims.status(),
+                       **({"starting_at_a_time": self.launchers.gate.width} if hasattr(self.launchers, "gate") else {}),
                        mb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
         return code
 

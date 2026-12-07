@@ -153,6 +153,7 @@ class UnoResult:
     solution_file: str | None = None
     problem: str | None = None            # .nl stem, for convenience in sweeps
     wall_time: float | None = None        # wall-clock seconds around the subprocess
+    waits: int | None = None              # how often the process waited for something
     banner: str | None = None             # composed-method description UNO printed
     options: dict = field(default_factory=dict)
     cmd: list = field(default_factory=list)
@@ -261,20 +262,25 @@ def kill_running() -> int:
     return len(pids)
 
 
+BEGUN_S = 0.025            # a program that has printed nothing for this long counts as loaded
 GATHER_MS = 2              # how long output is left to gather, in the pipe (which holds 64 KB)
 WATCHDOG_S = 10.0          # a solve still there this long after its time limit is killed
 
 
 def _run_measured(argv: list, env: dict | None, watchdog: float | None,
-                  on_line=None, on_start=None, on_text=None):
+                  on_line=None, on_start=None, on_text=None, on_begun=None):
     """Run one ``uno_ampl`` subprocess; return (stdout, stderr, returncode, timed_out,
-    proc_cpu_time).
+    proc_cpu_time, waits).
 
     ``on_line(line)``, if given, receives each output line as UNO prints it (UNO 2.9.3
     flushes every iteration line), for live views; the full output is still returned.
     ``on_text(text)`` receives it in the pieces it comes in, which costs less.
     ``on_start(pid)``, if given, is called right after the process starts (e.g. to pin it
-    to a core with os.sched_setaffinity).
+    to a core with os.sched_setaffinity). ``on_begun()`` is called once the program has
+    been loaded: it has printed something, or BEGUN_S have passed, or it has ended.
+
+    ``waits``: how often it waited for something (voluntary context switches). Loading a
+    program takes one or two; hundreds mean that it had to queue (tres.core.launch.Gate).
 
     ``proc_cpu_time`` is the child's user+sys CPU seconds summed over all its threads,
     read from the OS with ``os.wait4`` -- a true CPU time on every UNO version (2.9+
@@ -289,7 +295,8 @@ def _run_measured(argv: list, env: dict | None, watchdog: float | None,
     # (otherwise they keep the stdout pipe open and the read below blocks).
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
                             env=env, start_new_session=True)
-    end = None if watchdog is None else time.monotonic() + watchdog
+    t0 = time.monotonic()
+    end = None if watchdog is None else t0 + watchdog
     fired = False
     assert proc.stdout is not None and proc.stderr is not None    # PIPEs above
     out_fd, err_fd = proc.stdout.fileno(), proc.stderr.fileno()
@@ -314,6 +321,12 @@ def _run_measured(argv: list, env: dict | None, watchdog: float | None,
         _kill_group()
         return None
 
+    def _begun():
+        nonlocal on_begun
+        if on_begun is not None:
+            tell, on_begun = on_begun, None
+            tell()
+
     def _lines(new: str, last: bool = False):
         nonlocal rest
         *whole, rest = (rest + new).split("\n")
@@ -336,9 +349,16 @@ def _run_measured(argv: list, env: dict | None, watchdog: float | None,
         more = True
         while more:                           # until UNO's stdout ends: it exited or was killed
             left = _left()
+            if on_begun is not None:
+                soon = t0 + BEGUN_S - time.monotonic()
+                if soon <= 0:
+                    _begun()
+                else:
+                    left = soon if left is None else min(left, soon)
             for fd, _ in poll.poll(None if left is None else 1000 * left + 1):
                 data = os.read(fd, 1 << 16)
                 if fd == out_fd:
+                    _begun()
                     more = bool(data)
                     got = text.decode(data, final=not data)
                     parts.append(got)
@@ -368,6 +388,7 @@ def _run_measured(argv: list, env: dict | None, watchdog: float | None,
         proc.wait()
         raise
     finally:
+        _begun()
         with _RUNNING_LOCK:
             _RUNNING.discard(proc.pid)
         proc.stdout.close()
@@ -379,7 +400,7 @@ def _run_measured(argv: list, env: dict | None, watchdog: float | None,
     timed_out = fired and os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
     cpu = rusage.ru_utime + rusage.ru_stime
     err = b"".join(errs).decode("utf-8", "replace")
-    return "".join(parts), err, (None if timed_out else proc.returncode), timed_out, cpu
+    return "".join(parts), err, (None if timed_out else proc.returncode), timed_out, cpu, rusage.ru_nvcsw
 
 
 # --------------------------------------------------------------------------- #
@@ -450,7 +471,7 @@ def _build_argv(uno_bin, nl_path, preset, options, write_solution, extra_args):
 def run_uno(nl_path, options=None, *, preset=None, uno_bin=None, time_limit=None,
             timeout=None, write_solution=False, capture_stdout=False,
             log_path=None, extra_args=None, env=None, on_line=None,
-            on_start=None, on_text=None) -> UnoResult:
+            on_start=None, on_text=None, on_begun=None) -> UnoResult:
     """Solve one .nl with UNO and return a structured UnoResult.
 
     nl_path        : path to the AMPL .nl model.
@@ -471,6 +492,7 @@ def run_uno(nl_path, options=None, *, preset=None, uno_bin=None, time_limit=None
     on_line        : callback receiving each output line as UNO prints it.
     on_text        : callback receiving the output in the pieces it comes in.
     on_start       : callback receiving the process id right after the start.
+    on_begun       : callback once the program has been loaded.
     """
     opts_record = {**({"preset": preset} if preset else {}), **(options or {})}
     nl = Path(nl_path)
@@ -498,8 +520,8 @@ def run_uno(nl_path, options=None, *, preset=None, uno_bin=None, time_limit=None
 
     t0 = time.perf_counter()
     try:
-        out, stderr, returncode, timed_out, proc_cpu = _run_measured(
-            argv, base_env, watchdog, on_line=on_line, on_start=on_start, on_text=on_text)
+        out, stderr, returncode, timed_out, proc_cpu, waits = _run_measured(
+            argv, base_env, watchdog, on_line=on_line, on_start=on_start, on_text=on_text, on_begun=on_begun)
     except OSError:
         _found.cache_clear()                  # UNO has gone, perhaps: look again next time
         raise
@@ -543,6 +565,7 @@ def run_uno(nl_path, options=None, *, preset=None, uno_bin=None, time_limit=None
         problem=nl.stem,
         wall_time=wall,
         proc_cpu_time=proc_cpu,
+        waits=waits,
         banner=banner,
         **fields,
     )

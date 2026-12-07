@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from tres.core import local_uno, uno_runner
-from tres.core.launch import ENDED
+from tres.core.launch import ENDED, Gate
 from tres.core.pool import LogArchive, Pool, read_events, read_statuses
 from tres.core.tests.check_pool import REPO, cli, make_problems, rows, start_runner, wait_for
 from tres.core.uno_runner import run_uno
@@ -26,6 +26,7 @@ def run(ctx) -> Checks:
         tmp = Path(tmp)
         one_solve(c, tmp)
         launchers(c, tmp)
+        gate(c, tmp)
         dying(c, tmp)
         cost(c, tmp)
         near(c, tmp)
@@ -168,6 +169,76 @@ def launchers(c, tmp: Path) -> None:
     c("the live output of a solve that takes longer is there while it runs", ok and live().startswith("# attempt ") and "# ---" not in live(), live())
     p.wait(30)
     c("... and says how it ended", "# --- solved" in live(), live()[-80:])
+
+
+LOCKED = """#!/usr/bin/env python3
+# A stand-in that queues, as it starts, for something all of them need for 3 ms: the more start at once, the longer.
+import fcntl, os, sys, time
+if len(sys.argv) == 1:
+    print("Uno 2.9.3")
+    sys.exit()
+fd = os.open(os.environ["QUEUE"], os.O_RDWR | os.O_CREAT)
+while True:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        time.sleep(0.001)
+time.sleep(0.003)
+os.close(fd)
+print("Optimization status: Success\\nSolution status: Feasible KKT point", flush=True)
+"""
+
+
+def gate(c, tmp: Path) -> None:
+    """How many solves may be starting at a time (tres.core.launch.Gate)."""
+    def tokens(g):
+        n = 0
+        try:
+            while True:
+                n += len(os.read(g._own, 1000))
+        except BlockingIOError:
+            g.add(n)
+            return n
+
+    def after(steps, waits, queued=0.01, cores=127):
+        """The widths, where a start waits `waits(how many start at a time)` times."""
+        g, out, no = Gate(cores), [], 0
+        for _ in range(steps):
+            for _ in range(50):
+                no += 1
+                g.last = no
+                g.note(no, waits(g.width), queued)
+            g.at -= 2
+            g.step()
+            out.append(g.width)
+        n = tokens(g), g.width, g.owed
+        g.close()
+        return out, n
+    free, n1 = after(8, lambda w: 1)
+    queue_, n2 = after(60, lambda w: 1 if w <= 10 else 30 * (w - 10))
+    idle, _ = after(8, lambda w: 1, queued=0.0)
+    few, _ = after(8, lambda w: 900, cores=2)
+    c("where programs start unhindered, all cores may be starting one within a few steps", free[:5] == [16, 32, 64, 127, 127] and n1 == (127, 127, 0), (free, n1))
+    c("... where they queue, about as many as start without", set(queue_[8:]) <= set(range(7, 13)) and max(queue_) == 16 and n2[0] == n2[1] + n2[2], (queue_[:12], queue_[-6:], n2))
+    c("... no more than are wanted; never none", idle == [8] * 8 and few == [2] * 8, (idle, few))
+
+    uno = tmp / "locked"
+    uno.write_text(LOCKED)
+    uno.chmod(0o755)
+    pool = Pool.init(tmp / "gated", uno_bin=str(uno), seed=1)
+    pool.add_request(make_problems(tmp / "pr-gated", ["q"]), [(None, {"preset": "ipopt", "max_iterations": 1000 + i}) for i in range(1500)], tags=["t"])
+    cli("run", pool.root, "--cores", 64, "--quiet", "--pin", "none", env={"QUEUE": str(tmp / "queue")})
+    rs, ev = rows(pool), [e for e in read_events(pool) if e["event"] == "exited"]
+    wall = sorted(float(x["wall_time"]) for x in rs)
+    c("a runner with 64 cores whose solves queue as they start: few start at a time, so that they take about as long as alone", len(rs) == 1500 and len(ev) == 1
+      and 4 <= ev[0]["starting_at_a_time"] <= 24 and wall[len(wall) // 2] < 0.15, (len(rs), ev, wall[len(wall) // 2] if wall else None))
+    begun: list = []
+    quiet = script(tmp / "quiet", 'sleep 0.3\necho "Optimization status: Success"\n')
+    t0 = time.perf_counter()
+    run_uno(pool.path("pool.json"), uno_bin=quiet, on_begun=lambda: begun.append(time.perf_counter() - t0))
+    run_uno(pool.path("pool.json"), uno_bin=script(tmp / "brief", "exit 3\n"), on_begun=lambda: begun.append(-1))
+    c("a solve that prints nothing for a while counts as started all the same, once", len(begun) == 2 and 0.01 < begun[0] < 0.2 and begun[1] == -1, begun)
 
 
 def dying(c, tmp: Path) -> None:

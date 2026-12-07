@@ -6,6 +6,8 @@ them, read their output and packed their logs could not keep a node's cores busy
 starts, each with a thread per core. Over a socket one gets jobs, and sends back what came of each, ready to
 be written: the row of the results file, and the packed log.
 
+Only so many solves may be *starting* at a time (Gate), while all cores may be solving.
+
 A launcher also writes the live output of its solves (live.d/<runner>/slot-NN.log), unless they end at once.
 It ends with its runner, however that ends: the socket closes, and it kills the solves it runs. A launcher that
 dies is replaced; its solves stay pending. Signals are the runner's business. Stdlib only.
@@ -21,6 +23,7 @@ import select
 import shutil
 import signal
 import socket
+import statistics
 import struct
 import sys
 import threading
@@ -68,12 +71,95 @@ class _Frames:
         return out
 
 
+class Gate:
+    """How many of a runner's solves may be starting (being loaded) at a time.
+
+    Starting too many programs at once can make all of them slow: on Improv every program loads a library
+    of the site's (XALT) from the shared disk, and those that do so at the same moment queue for it. Solves of 11 ms: 1,300 a
+    second with 8 starting at a time, 63 with 120, each then taking 1.8 s, and 60 ms of CPU instead of 5, which
+    falsifies what is measured. So it begins with a few, allows more as long as they start unhindered, and fewer when they do
+    not: when most of them had to wait for something more than WAITS times (one or two is usual).
+
+    The right to start is a byte in a pipe all launchers share: to start is to read one, to have started is to write
+    it back. One lost with a launcher that died is made up for."""
+
+    FIRST, LEAST = 8, 4
+    WAITS = 30
+    SHORT_S = 2.0         # of solves that take longer it says nothing
+    SAMPLE = 20           # solves to judge by
+
+    def __init__(self, cores: int):
+        self.cores = self.width = cores
+        self.r, self.w = os.pipe()
+        try:                                              # its own end: not to wait there
+            self._own = os.open(f"/proc/self/fd/{self.r}", os.O_RDONLY | os.O_NONBLOCK)
+            self.width = min(cores, self.FIRST)
+        except OSError:
+            self._own = None                              # never fewer, then
+        os.write(self.w, b"." * self.width)
+        self.growing = True                               # doubling, until it was too many once
+        self.owed = 0                                     # to take out, as they come back
+        self.after = self.last = 0                        # judged by the solves after this one; the last one handed out
+        self.seen: list = []                              # (waits, seconds before it could start) of these
+        self.at = time.monotonic()
+
+    # in a launcher
+    def enter(self) -> float:
+        t = time.monotonic()
+        os.read(self.r, 1)
+        return time.monotonic() - t
+
+    def leave(self) -> None:
+        os.write(self.w, b".")
+
+    # in the runner
+    def note(self, no: int, waits: int | None, queued: float) -> None:
+        if waits is not None and no > self.after:
+            self.seen.append((waits, queued))
+
+    def step(self) -> None:
+        """Now and then: more or fewer."""
+        if self.owed:
+            try:
+                self.owed -= len(os.read(self._own, self.owed))
+            except BlockingIOError:
+                pass
+        now = time.monotonic()
+        if self._own is None or len(self.seen) < self.SAMPLE or now - self.at < (0.25 if self.growing else 1.0):
+            return
+        waits, queued = (statistics.median(x) for x in zip(*self.seen))
+        if waits > self.WAITS:
+            self.growing = False
+            self.set(max(min(self.LEAST, self.cores), int(0.7 * self.width)))
+        elif queued > 0.0005:                             # most had to wait for their turn
+            self.set(min(self.cores, 2 * self.width if self.growing else self.width + 1))
+        self.seen, self.at = [], now
+
+    def set(self, width: int) -> None:
+        more, self.width = width - self.width, width
+        if more:
+            self.after = self.last
+            back = min(max(more, 0), self.owed)
+            self.owed += max(-more, 0) - back
+            self.add(max(more, 0) - back)
+
+    def add(self, n: int) -> None:
+        if n:
+            os.write(self.w, b"." * n)
+
+    def close(self) -> None:
+        for fd in (self.r, self.w, self._own):
+            if fd is not None:
+                os.close(fd)
+        self.r = self.w = self._own = None
+
+
 # --------------------------------------------------------------------------- #
 # In a launcher
 # --------------------------------------------------------------------------- #
 class _Launcher:
-    def __init__(self, sock, pool: Pool, slots: list, node: str, job: str):
-        self.sock, self.pool = sock, pool
+    def __init__(self, sock, pool: Pool, slots: list, node: str, job: str, gate: Gate):
+        self.sock, self.pool, self.gate = sock, pool, gate
         self.live = {i: LiveSlot(pool, i, node, job) for i in slots}
         self.jobs: queue.SimpleQueue = queue.SimpleQueue()
         self.lock = threading.Lock()
@@ -115,13 +201,21 @@ class _Launcher:
                 return
 
     def solve(self, job: dict):
-        """-> (outcome, row, packed log, None), or (None, None, None, why it failed inside TRES)."""
+        """-> (outcome, row, packed log, None, how often it waited, seconds before it could start), or, if it
+        failed inside TRES, (None, None, None, why, None, 0)."""
         live, cpus = self.live[job["slot"]], job["cpus"]
+        starting, queued = True, self.gate.enter()
         live.start(job["head"])
 
         def on_start(pid):
             if cpus:
                 os.sched_setaffinity(pid, cpus)
+
+        def on_begun():
+            nonlocal starting
+            if starting:
+                starting = False
+                self.gate.leave()
         try:
             if self.killed:
                 raise RuntimeError("the runner is leaving")
@@ -130,7 +224,7 @@ class _Launcher:
                 if uno and os.path.exists(uno):           # (run_uno would look for another)
                     try:
                         res = run_uno(job["path"], options=job["options"], preset=job["preset"], uno_bin=uno, time_limit=job["time_limit"],
-                                      env=None if job["threads"] == 1 else {"OMP_NUM_THREADS": job["threads"]}, on_text=live.write, on_start=on_start, capture_stdout=True)
+                                      env=None if job["threads"] == 1 else {"OMP_NUM_THREADS": job["threads"]}, on_text=live.write, on_start=on_start, on_begun=on_begun, capture_stdout=True)
                     except OSError:
                         if uno == job["uno"]:
                             raise
@@ -142,10 +236,14 @@ class _Launcher:
                 raise RuntimeError(f"UNO is not there any more: {job['uno']}")
             row = {**result_fields(res), **job["ids"], "finished": iso()}
             live.finish("interrupted" if self.killed else row["category"])
-            return row["category"], row_text(row), gzip.compress(("$ " + " ".join([job["uno"], *(res.cmd or [])[1:]]) + "\n\n" + (res.stdout or "")).encode("utf-8", "replace"), GZIP), None
+            log = gzip.compress(("$ " + " ".join([job["uno"], *(res.cmd or [])[1:]]) + "\n\n" + (res.stdout or "")).encode("utf-8", "replace"), GZIP)
+            tells = job["threads"] == 1 and res.wall_time < Gate.SHORT_S
+            return row["category"], row_text(row), log, None, res.waits if tells else None, queued
         except Exception as exc:                          # an internal error
             live.finish(f"error {exc}")
-            return None, None, None, f"{exc}"[:200] or type(exc).__name__
+            return None, None, None, f"{exc}"[:200] or type(exc).__name__, None, 0.0
+        finally:
+            on_begun()
 
 
 # --------------------------------------------------------------------------- #
@@ -169,6 +267,7 @@ class Launchers:
         self.died: list = []
         self.broken = False
         self.poll = select.poll()
+        self.gate = Gate(cores)
         try:                                                          # what a launcher that dies was running becomes this process's
             ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)                   # (PR_SET_CHILD_SUBREAPER)
         except (OSError, AttributeError):
@@ -188,7 +287,7 @@ class Launchers:
                 for p in self.procs:                                  # only the runner may hold the runner's ends
                     if p is not None:
                         p.sock.close()
-                _Launcher(theirs, self.pool, slots, self.node, self.job).serve()
+                _Launcher(theirs, self.pool, slots, self.node, self.job, self.gate).serve()
                 kill_running()                                        # the runner has gone
                 if self.folder is not None:
                     shutil.rmtree(self.folder, ignore_errors=True)
@@ -206,6 +305,7 @@ class Launchers:
         """job: no (a number), slot (its first core slot), path, options, preset, uno (and copy: of it, to run instead),
         time_limit, threads, cpus, head (of its live output), ids (what its row says besides the outcome)."""
         p = self.procs[self.of[job["slot"]]]
+        self.gate.last = job["no"]
         p.jobs.add(job["no"])
         p.out.append(_frame(job))
 
@@ -229,12 +329,15 @@ class Launchers:
             except OSError:
                 data = b""
             if data:
-                for x in p.frames.take(data):
+                for *x, waits, queued in p.frames.take(data):
                     p.jobs.discard(x[0])
                     out.append(x)
+                    self.gate.note(x[0], waits, queued)
             else:
                 out += [(no, None, None, None, ENDED) for no in sorted(p.jobs)]
+                self.gate.add(self.of.count(k))                       # (as many as it can have had)
                 self._replace(k)
+        self.gate.step()
         return out
 
     def _replace(self, k: int) -> None:
@@ -275,6 +378,7 @@ class Launchers:
             if p is not None:
                 p.out.append(_frame(None))
         self.flush()
+        self.gate.add(len(self.of))                                   # whoever waits for their turn: nothing starts any more
 
     def close(self) -> None:
         """End the launchers (and what they run)."""
@@ -289,5 +393,8 @@ class Launchers:
                     if time.monotonic() > end:
                         os.kill(p.pid, signal.SIGKILL)
                     time.sleep(0.005)
+                    time.sleep(0.005)
             except (ProcessLookupError, ChildProcessError):
                 pass
+        if self.gate.w is not None:
+            self.gate.close()
