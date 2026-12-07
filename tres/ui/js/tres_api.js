@@ -37,7 +37,7 @@ const tres = (() => {
     return (window.tresAgent && window.tresAgent.token) || sessionStorage.getItem("tres-token") || "";
   }
 
-  /** A request to the helper; throws an Error (with .status) on failure. */
+  /** A request to the helper; throws an Error (with .status, and the answer as .data) on failure. */
   async function api(path, { method = "GET", body, signal } = {}) {
     const r = await fetch(path, {
       method, signal,
@@ -49,6 +49,7 @@ const tres = (() => {
     if (!r.ok) {
       const err = new Error((data && data.error) || `HTTP ${r.status}`);
       err.status = r.status;
+      err.data = data;
       throw err;
     }
     return data;
@@ -274,7 +275,8 @@ const tres = (() => {
         return api(poolPath(r, "add"), { method: "POST", body: Object.assign(addBody(sp), { dry_run: true }) });
       }),
     add: command("build", "add", "Add the work (the form, or a spec) to a pool, with a tag: to the Queue (runners start it by themselves) or to Stage (held until moved into the Queue).",
-      async ({ pool, spec, key, to = "queue" } = {}, { via = "page" } = {}) => {
+      // accept: the worst-case node hours a person has agreed to (over 100, the helper asks: err.data.worst)
+      async ({ pool, spec, key, to = "queue", accept } = {}, { via = "page" } = {}) => {
         const r = parseRef(pool), sp = spec || (await build.form());
         if (!r) throw new Error("no pool to add the work to: add one on Mission Control");
         if (!["queue", "stage"].includes(to)) throw new Error("to is stage or queue");
@@ -282,7 +284,7 @@ const tres = (() => {
         if (to === "stage" && m && m.reachable !== false && !(m.features || []).includes("stage"))
           throw new Error(`${r.machine}'s helper runs older TRES: it cannot hold work in Stage (push the code there first)`);
         const d = await api(poolPath(r, "add"), { method: "POST", body: Object.assign(addBody(sp), { via, to,
-          client_key: ckey(key, via) }) });
+          accept_node_hours: via === "page" ? accept : undefined, client_key: ckey(key, via) }) });
         if (to === "stage" && d.to !== "stage") throw new Error(`${r.machine} added the work to the Queue, not Stage (its helper runs older TRES)`);
         log("add", { value: (sp.settings || {}).tag, solves: d.solves, new_attempts: d.new_attempts, to: d.to || "queue", pool: refText(r) }, via);
         emit("changed", r);

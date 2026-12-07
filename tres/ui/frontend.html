@@ -709,7 +709,10 @@ aside.side {
                 <button type="button" data-b-to="stage">Stage</button> <span class="muted">(held until you move it into the Queue)</span>
                 or <button type="button" data-b-to="queue">Queue</button> <span class="muted">(runs in the order)</span>
                 <label><input type="checkbox" id="b-to-remember"> remember my choice (don't ask again)</label>
-                <button type="button" id="b-to-cancel">Cancel</button></div></div>
+                <button type="button" id="b-to-cancel">Cancel</button></div>
+              <div id="b-worst" class="b-to" role="alertdialog" aria-labelledby="b-worst-text" aria-describedby="b-worst-why" hidden>
+                <div id="b-worst-text"></div><div id="b-worst-why" class="muted"></div>
+                <button type="button" id="b-worst-yes" class="b-primary">Yes, add it</button> <button type="button" id="b-worst-no">No</button></div></div>
           </div>
         </div>
       </div>

@@ -64,7 +64,7 @@ T.main(async () => {
     && /already done are skipped/.test(sum()) && /Tag page-build: names this work/.test(sum())
     && /112 problems × 144 configurations × 1 repeat = 16,128 solves/.test(sum()), sum());
   T.check("…and from the dry run: new, the estimate, the worst case", await until(() => /16,128 new/.test(sum()) && /Estimate: ≈/.test(sum())
-    && /At most .* if every new solve times out/.test(sum())), sum());
+    && /Worst case: 0\.\d+ Improv node hours \(every new solve runs to its time limit\)/.test(sum())), sum());
   setInput("b-again", true);
   setInput("b-repeats", "3");
   T.check("again and 3 repeats: said", /A new round: solves this pool has already done run again/.test(sum()) && /each solve 3 times/.test(sum())
@@ -104,6 +104,33 @@ T.main(async () => {
   T.check("…it asks", !$("b-to").hidden);
   $("b-to-cancel").click();
   T.check("…Cancel adds nothing", $("b-to").hidden);
+
+  // over 100 node hours in the worst case: the figure, and a question
+  const nReq = async () => (await w.tres.queue.requests({})).requests.length;
+  const before = await nReq();
+  setInput("b-tl", "10000");
+  T.check("very long: the bar gives the worst case in node hours", await until(() => /worst case 353\.14 Improv node hours/.test($("b-dry").textContent)), $("b-dry").textContent);
+  $("b-add").click();
+  d.querySelector('[data-b-to="stage"]').click();
+  T.check("Add asks: exactly how many node hours in the worst case, and whether to add it anyway", await until(() => !$("b-worst").hidden)
+    && /In the worst case, this work takes 353\.14 Improv node hours\. Add it anyway\?/.test($("b-worst-text").textContent)
+    && /16,128 new solves of 10,010 s each/.test($("b-worst-why").textContent) && /spends nothing by itself/.test($("b-worst-why").textContent),
+    $("b-worst").textContent);
+  $("b-worst-no").click();
+  T.check("…No adds nothing", $("b-worst").hidden && /nothing added/.test($("b-note").textContent) && await nReq() === before, $("b-note").textContent);
+  $("b-add").click();
+  d.querySelector('[data-b-to="stage"]').click();
+  await until(() => !$("b-worst").hidden);
+  setInput("b-tl", "9000");
+  T.check("…changing the work takes the question back", $("b-worst").hidden);
+  B.preview = null;                                      // before its dry run: the helper asks instead
+  $("b-add").click();
+  d.querySelector('[data-b-to="stage"]').click();
+  T.check("…Add before the dry run is back: the helper's own question", await until(() => !$("b-worst").hidden) && /317\.86 Improv node hours/.test($("b-worst-text").textContent)
+    && await nReq() === before, $("b-worst-text").textContent);
+  $("b-worst-yes").click();
+  T.check("…Yes adds it", await until(() => /^added to fixture: .*16,128 new, in Stage/.test($("b-note").textContent)) && await nReq() === before + 1, $("b-note").textContent);
+  setInput("b-tl", "7");
   $("b-tag").value = "page-build";
   $("b-tag").dispatchEvent(new w.Event("change"));
   const reqs = await w.tres.queue.requests({});

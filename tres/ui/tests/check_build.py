@@ -8,10 +8,12 @@ skipped.
 """
 from __future__ import annotations
 
+import math
 import os
 import stat
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from tres.core.tests.fixtures import make_fixture_pool
@@ -125,10 +127,16 @@ def run(ctx) -> Checks:
                                                        "configs": {"matrix": None, "presets": ["ipopt"]}})
                 c("Build runs no presets: a request naming one is refused, saying how to rebuild it", st == 400
                   and "preset_options" in d6.get("error", ""), (st, d6))
-                st, d5 = api("POST", "/api/pool/add", {"dry_run": True, "problems": {"set": "problems/sets/cute_all.json"},
+                t0 = time.time()
+                st, d5 = api("POST", "/api/pool/add", {"dry_run": True, "problems": {"set": "problems/sets/cute_all.json"}, "time_limit": 60,
                                                        "configs": {"options": {**{k: "all" for k in library.ingredients()},
-                                                                               "TR_radius": {"range": [1, 100], "n": 5}}}})
-                c("a request over 500,000 solves is refused", st == 400 and "500,000" in d5.get("error", ""), (st, d5))
+                                                                               "TR_radius": {"range": [1, 100], "n": 100}}}})
+                n5 = 727 * 240 * 100
+                c("no limit on the number of solves: 17 million are counted from the rows, not made one by one", st == 200 and d5["quick"]
+                  and d5["new"] == n5 and d5["configs"] == 24000 and time.time() - t0 < 5, (st, d5, time.time() - t0))
+                c("…with their worst case: every solve killed 10 s after its limit, 127 at once on a node", d5["worst"]["ask"]
+                  and abs(d5["worst"]["node_hours"] - math.ceil(n5 / 127) * 70 / 3600) < 0.011, d5["worst"])
+                worst_checks(c, api, pool, po)
                 st, _ = api("POST", "/api/pool/priority", {"op": "park", "selector": {"tags": ["b1"]}, "via": "page"})
                 st2, ov = api("GET", "/api/pool/overview")
                 st3, ps = api("GET", "/api/pools")
@@ -223,6 +231,37 @@ RANGES = [({"range": [1e-8, 1e-4], "n": 5, "scale": "log"}, "double", ["1e-08", 
           ({"range": [1, 3], "n": 5}, "integer", ["1", "2", "3"]), ({"range": [5, 5], "n": 1}, "double", ["5"])]
 
 
+def worst_checks(c, api, pool, po) -> None:
+    """Work that could take over 100 node hours is added only once a person accepts the figure."""
+    from tres.ui.pool_api import PoolApi
+    here = PoolApi(pool.root)
+    w = here._worst(255, {"time_limit": 20.0, "threads": 1})
+    c("the worst case: 255 solves on 127 cores are three rounds of 30 s", w["node_hours"] == 0.03 and not w["ask"] and w["at_once"] == 127, w)
+    c("…with 4 threads, 31 at once", here._worst(32, {"time_limit": 20.0, "threads": 4})["node_hours"] == 0.02)
+    c("…exactly 100 node hours: no question; more: one", not here._worst(1, {"time_limit": 359_990.0, "threads": 1})["ask"]
+      and here._worst(1, {"time_limit": 359_991.0, "threads": 1})["ask"])
+    far = PoolApi(pool.root, pbs={"account": "a", "cores": 10, "node_hour_cap": 5, "node_hour_cap_total": 50})
+    w = far._worst(11, {"time_limit": 1790.0, "threads": 1})
+    c("…on a cluster: the cores of the pool's jobs, and the job limits", w["node_hours"] == 1.0 and w["caps"] == {"pool": 5, "all": 50}, w)
+
+    long = {"problems": {"set": "problems/sets/hs_model_all.json", "names": ["hs071"]}, "configs": {"options": {}, "list": [po["ipopt"]]},
+            "time_limit": 400_000, "tag": "long"}
+    n = len(pool.request_files())
+    st, d = api("POST", "/api/pool/add", {**long, "dry_run": True})
+    w = d["worst"]
+    st, d = api("POST", "/api/pool/add", {**long, "via": "page"})
+    c("over 100 node hours: not added, and the answer says how many", st == 409 and d["worst"] == w and w["node_hours"] == 111.12
+      and "111.12 node hours" in d["error"], (st, d))
+    st2, d2 = api("POST", "/api/pool/add", {**long, "via": "agent", "accept_node_hours": 1e9})
+    c("…the agent cannot accept for the user", st2 == 409 and "only the user" in d2["error"], (st2, d2))
+    got = [api("POST", "/api/pool/add", {**long, "via": "page", "accept_node_hours": x})[0] for x in (111.11, True, "111.12", None)]
+    c("…nor does accepting less, or something that is no number; nothing was added", got == [409] * 4 and len(pool.request_files()) == n, got)
+    st, d = api("POST", "/api/pool/add", {**long, "via": "page", "accept_node_hours": w["node_hours"]})
+    c("…a person who accepts the figure adds it", st == 200 and d["new_attempts"] == 1 and len(pool.request_files()) == n + 1, (st, d))
+    st, d = api("POST", "/api/pool/add", {**long, "via": "agent"})
+    c("…what is already waiting does not count again", st == 200 and d["new_attempts"] == 0, (st, d))
+
+
 def options_checks(c: Checks) -> None:
     """Any UNO option in Build (plans/build_options.md): values, ranges, what is settable, the
     product, presets rebuilt from their options, the options UNO would ignore, constraints, the caps."""
@@ -261,8 +300,6 @@ def options_checks(c: Checks) -> None:
                      ({"options": {"logger": ["INFO"]}}, "not varied"), ({"options": {"time_limit": [5]}}, "not varied"),
                      ({"options": {"nope_option": [1]}}, "unknown UNO option"),
                      ({"options": {"hessian_model": ["nope"]}}, "unknown value"),
-                     ({"options": {**ings, "TR_radius": {"range": [1, 2], "n": 100}, "LS_backtracking_ratio": {"range": [0.1, 0.9], "n": 9}}},
-                      "at most 10,000"),
                      ({"options": {}, "matrix": "all"}, "not both")):
         try:
             library.expand_configs(bad, "2.9.3")

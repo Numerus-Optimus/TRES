@@ -36,7 +36,10 @@ New work is **problems × configurations × settings**, added to a pool as one r
     `list` as a configuration of its own. Say that this rebuilds the preset from its options; the
     preset flag itself is not used.
   - **`list`:** adds configurations as given (no `preset`).
-  - **Limits:** at most 10,000 configurations and 500,000 solves in one request.
+  - **Very much work:** the dry run's `worst` is the most node hours it can take (every new solve
+    runs to its time limit). Over 100 (`worst.ask`), only the user can add it: the page shows them
+    the figure and they accept. Say the figure, fill in the form (`build_fill`) and ask them to
+    press Add; `build_add` is refused.
   - **Options UNO would ignore:** the dry run's `inactive` names options UNO ignores in some
     configurations (e.g. TR_radius with a line search), how many, and how many are duplicates in
     effect. Say so. Show why with `show_build_on_graph` and its `option`. Let the user decide:

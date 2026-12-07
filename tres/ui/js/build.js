@@ -623,7 +623,23 @@ const tresBuild = (() => {
     if (pv.error) { li(`Dry run: ${pv.error}`, true); return; }
     li(`${fmt(pv.new)} new, ${fmt(pv.already_done)} already done, ${fmt(pv.already_pending)} already pending`);
     if (pv.estimate) li(`Estimate: ≈ ${cpu(pv.estimate.solve_hours)} (${pv.estimate.node_hours_improv.toFixed(2)} Improv node hours)`);
-    li(`At most ${cpu(pv.new * tl / 3600)} if every new solve times out`);
+    if (pv.worst) li(worstLine(pv.worst));
+  }
+
+  // ---- the worst case: every new solve runs until it is killed ----
+  const hours = w => `${fmt(w.node_hours)} ${w.caps ? "" : "Improv "}node hours`;
+  const worstLine = w => `Worst case: ${hours(w)} (every new solve runs to its time limit)`;
+
+  /** Over 100 node hours in the worst case: say how many, and add only if the person accepts. */
+  function askWorst(w, to) {
+    B.ask = { to, hours: w.node_hours };
+    const lim = w.per_solve_s - 10;
+    $("b-worst-text").replaceChildren("In the worst case, this work takes ", el("strong", hours(w)), ". Add it anyway?");
+    $("b-worst-why").textContent = `That is ${fmt(w.solves)} new solves of ${fmt(w.per_solve_s)} s each (the ${fmt(lim)} s time limit, and 10 s more before a stuck solve is killed), `
+      + `${fmt(w.at_once)} at once on a node. Adding them spends nothing by itself: jobs do`
+      + (w.caps ? `, and this pool's job limits stop them at ${fmt(w.caps.pool)} node hours (${fmt(w.caps.all)} for all your pools).` : ".");
+    $("b-worst").hidden = false;
+    $("b-worst-no").focus();
   }
 
   function readSettings() {
@@ -644,7 +660,9 @@ const tresBuild = (() => {
     const far = (tres.pools.current() || {}).machine;
     $("b-push").hidden = !(pv.missing && pv.missing.length && far && far !== "local");
     $("b-push").textContent = `Push the ${pv.missing ? pv.missing.length : 0} missing problem file(s) to ${far}`;
-    $("b-dry").textContent = `${fmt(pv.new)} new, ${fmt(pv.already_done)} already done, ${fmt(pv.already_pending)} already pending`
+    $("b-dry").textContent = (pv.quick ? `up to ${fmt(pv.new)} new (too many to check one by one)`
+      : `${fmt(pv.new)} new, ${fmt(pv.already_done)} already done, ${fmt(pv.already_pending)} already pending`)
+      + (pv.worst && pv.worst.ask ? ` · worst case ${hours(pv.worst)}` : "")
       + (pv.deferred ? ` · ${fmt(pv.deferred)} deferred left out` : "") + (pv.missing.length ? ` · ${pv.missing.length} problem files missing` : "")
       + (e.solve_hours !== undefined ? ` · ≈ ${e.solve_hours < 1 ? fmt(Math.round(e.solve_hours * 60)) + " CPU minutes" : e.solve_hours.toFixed(1) + " CPU hours"}`
         + ` (${e.node_hours_improv.toFixed(2)} Improv node hours; ${e.per_solve_s}s per solve, ${e.from})` : "");
@@ -665,6 +683,7 @@ const tresBuild = (() => {
      [`Solves: ${fmt(pv.solves)}: ${fmt(pv.new)} new, ${fmt(pv.already_done)} already done, ${fmt(pv.already_pending)} already pending`],
     ].forEach(([t]) => ul.append(el("li", t)));
     if (pv.estimate) ul.append(el("li", `Estimate: ${pv.estimate.solve_hours.toFixed(2)} CPU hours = ${pv.estimate.node_hours_improv.toFixed(2)} node hours on Improv (${pv.estimate.cores_improv} solves at once), ${pv.estimate.minutes_here != null ? `about ${Math.round(pv.estimate.minutes_here)} min on ${((tres.pools.current() || {}).machine || "local") === "local" ? "this machine" : (tres.pools.current() || {}).machine} (${pv.estimate.cores_here} at once)` : "no runners on that machine's login node: jobs only"}; ${pv.estimate.per_solve_s} s per solve, ${pv.estimate.from}.`));
+    if (pv.worst) ul.append(el("li", worstLine(pv.worst), pv.worst.ask ? "bad" : undefined));
     [...(pv.warnings || []), ...(pv.config_warnings || [])].forEach(w => ul.append(el("li", w, "bad")));
     box.append(ul);
   }
@@ -694,6 +713,8 @@ const tresBuild = (() => {
     if (via && via !== "auto") logEvent("build", { value: "changed", summary: $("b-product") ? $("b-product").textContent : "" },
       { actor: via === "agent" ? "agent" : "user" });
     B.preview = null;
+    B.ask = null;
+    $("b-worst").hidden = true;                      // it asked about other work
     render();
     clearTimeout(B.previewTimer);
     B.previewTimer = setTimeout(() => dryRun().catch(() => {}), 400);
@@ -738,16 +759,26 @@ const tresBuild = (() => {
     return addWork(to);
   }
 
-  async function addWork(to) {
-    $("b-to").hidden = true;
+  /** accept: the worst-case node hours the person has just agreed to. */
+  async function addWork(to, accept) {
+    $("b-to").hidden = $("b-worst").hidden = true;
+    B.ask = null;
+    const w = B.preview && B.preview.worst;
+    if (accept === undefined && w && w.ask) { askWorst(w, to); return null; }
+    $("b-add").disabled = true;
+    note("adding…");
     try {
-      const d = await tres.build.add({ to }, { via: "page" });
+      const d = await tres.build.add({ to, accept }, { via: "page" });
       note(`added to ${(tres.poolInfo(tres.pools.current()) || {}).name || "the pool"}: request ${d.id}${d.tag ? `, tag ${d.tag}` : ""}, ${fmt(d.solves)} solves, `
         + `${fmt(d.new_attempts)} new, ${d.to === "stage" ? "in Stage (move them into the Queue to run them)" : "in the Queue"}`);
       B.preview = null;
       dryRun();
       return d;
-    } catch (e) { note(String(e.message || e), true); return null; }
+    } catch (e) {
+      if (e.data && e.data.worst) { note(""); askWorst(e.data.worst, to); }
+      else note(String(e.message || e), true);
+      return null;
+    } finally { $("b-add").disabled = false; }
   }
 
   function chooseTo(to) {
@@ -849,6 +880,8 @@ const tresBuild = (() => {
     $("b-add").addEventListener("click", add);
     document.querySelectorAll("[data-b-to]").forEach(x => x.addEventListener("click", () => chooseTo(x.dataset.bTo)));
     $("b-to-cancel").addEventListener("click", () => { $("b-to").hidden = true; });
+    $("b-worst-yes").addEventListener("click", () => { if (B.ask) addWork(B.ask.to, B.ask.hours); });
+    $("b-worst-no").addEventListener("click", () => { B.ask = null; $("b-worst").hidden = true; note("nothing added"); });
     $("b-to-change").addEventListener("click", () => {
       try { localStorage.removeItem(TO_KEY); } catch (e) { /* none */ }
       showRemembered();

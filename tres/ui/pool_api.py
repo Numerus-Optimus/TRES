@@ -11,6 +11,7 @@ from __future__ import annotations
 import collections
 import getpass
 import json
+import math
 import os
 import re
 import time
@@ -47,10 +48,15 @@ def via_of(body) -> str:
     return v
 
 
+QUICK_SOLVES = 1_000_000      # a dry run of more than this counts the configurations without making them
+
+
 class ApiFail(Exception):
-    def __init__(self, status, msg):
+    """An answer with an error status: {"error": msg}, and `more` for the page."""
+
+    def __init__(self, status, msg, **more):
         super().__init__(msg)
-        self.status = status
+        self.status, self.more = status, more
 
 
 def pool_status(x: dict, t: dict | None) -> str:
@@ -487,7 +493,7 @@ class PoolApi:
                     raise ApiFail(404, f"no endpoint {method} /api/pool/{sub}")
                 return 200, (fn(q, body) if method == "POST" else fn(q))
             except ApiFail as e:
-                return e.status, {"error": str(e)}
+                return e.status, {"error": str(e), **e.more}
             except PoolError as e:
                 return 409, {"error": str(e)}
 
@@ -1129,8 +1135,9 @@ class PoolApi:
             return self._dry_run(body)
         return self._idempotent(body, lambda: self._add(body))
 
-    def _work_args(self, body) -> dict:
-        """The problems, configurations and settings a request body names (checked)."""
+    def _work_args(self, body, quick: int | None = None) -> dict:
+        """The problems, configurations and settings a request body names (checked). quick: with more
+        solves than this, the configurations are only counted ("ex" is None)."""
         from tres.ui import library
         if "problems" in body:
             pspec = body["problems"]
@@ -1142,7 +1149,7 @@ class PoolApi:
         version = next(iter(bindings.values()))["version"] if len(bindings) == 1 else None
         try:
             files = library.choose(pspec)
-            ex = library.expand_configs(body.get("configs", "all"), version)
+            count = library.count_configs(body.get("configs", "all"), version)
         except library.LibraryError as e:
             raise ApiFail(400, str(e))
         try:
@@ -1152,10 +1159,12 @@ class PoolApi:
             raise ApiFail(400, "time_limit is a number of seconds; threads and repeats are integers")
         if st["time_limit"] <= 0 or st["threads"] < 1 or st["repeats"] < 1:
             raise ApiFail(400, "time_limit > 0, threads >= 1, repeats >= 1")
-        n = len(files) * len(ex["configs"]) * st["repeats"]
-        if n > library.MAX_SOLVES:
-            raise ApiFail(400, f"{n:,} solves: at most {library.MAX_SOLVES:,} in one request (fewer problems or "
-                               "configurations, or add the work in parts)")
+        ex = None
+        if quick is None or len(files) * count * st["repeats"] <= quick:
+            try:
+                ex = library.expand_configs(body.get("configs", "all"), version)
+            except library.LibraryError as e:
+                raise ApiFail(400, str(e))
         set_rel = pspec.get("set") if isinstance(pspec, dict) else str(pspec)
         if set_rel and isinstance(pspec, dict) and pspec.get("paths") is not None:
             try:                                  # exact paths, maybe from several sets: the set's figure only if all are in it
@@ -1164,11 +1173,18 @@ class PoolApi:
                 inset = set()
             if not all(library.repo_rel(f) in inset for f in files):
                 set_rel = None
-        return {"files": files, "ex": ex, "settings": st, "set": set_rel}
+        return {"files": files, "ex": ex, "count": count, "settings": st, "set": set_rel}
 
     def _dry_run(self, body) -> dict:
-        a = self._work_args(body)
+        a = self._work_args(body, quick=QUICK_SOLVES)
         st = a["settings"]
+        if a["ex"] is None:                   # very many: counted from the rows, not one by one
+            self.work()
+            n = len(a["files"]) * a["count"] * st["repeats"]
+            return {"quick": True, "problems": len(a["files"]), "missing": [f.stem for f in a["files"] if not f.is_file()],
+                    "configs": a["count"], "deferred": 0, "errors": [], "inactive": [], "config_warnings": [], "config_counts": None,
+                    "solves": n, "new": n, "already_done": 0, "already_pending": 0, "uno": None,
+                    "estimate": self._estimate(n, a["set"], st["time_limit"]), "worst": self._worst(n, st)}
         pv = self.pool.preview_request(a["files"], [(None, c) for c in a["ex"]["configs"]], include_deferred=True,
                                        work=self.work(), **st)
         pv["deferred"] = a["ex"]["counts"]["deferred"]
@@ -1177,7 +1193,40 @@ class PoolApi:
         pv["config_warnings"] = a["ex"].get("warnings") or []
         pv["config_counts"] = a["ex"]["counts"]
         pv["estimate"] = self._estimate(pv["new"], a["set"], st["time_limit"])
+        pv["worst"] = self._worst(pv["new"], st)
         return pv
+
+    def _worst(self, new: int, st: dict) -> dict:
+        """The most node hours `new` solves can take: each runs until it is killed (its time limit and
+        run_uno's WATCHDOG_S), as many at once as a node's cores hold. "ask": over
+        build_defaults.json's ask_node_hours, a person must accept it before the work is added."""
+        from tres.core.uno_runner import WATCHDOG_S
+        from tres.ui import library
+        d = library.defaults()
+        lim = self._jobs().limits.current() if self.pbs else None          # elsewhere, as on an Improv node
+        cores = int(lim["cores"] if lim else (d.get("cores") or {}).get("improv", 127))
+        at_once, per = max(1, cores // st["threads"]), st["time_limit"] + WATCHDOG_S
+        hours, over = math.ceil(new / at_once) * per / 3600, float(d.get("ask_node_hours", 100))
+        return {"node_hours": math.ceil(hours * 100) / 100, "solves": new, "per_solve_s": per, "at_once": at_once,
+                "over": over, "ask": hours > over,
+                "caps": {"pool": lim["node_hour_cap"], "all": lim["total_cap"]} if lim else None}
+
+    def _check_accepted(self, body, a: dict) -> None:
+        """Work that could take very many node hours is added only once a person has seen the figure
+        and accepted it (accept_node_hours); the chat's agent cannot."""
+        st = a["settings"]
+        new = len(a["files"]) * len(a["ex"]["configs"]) * st["repeats"]
+        if self._worst(new, st)["ask"]:       # counted exactly: what is done or waiting is not run again
+            new = self.pool.preview_request(a["files"], [(None, c) for c in a["ex"]["configs"]], include_deferred=True,
+                                            work=self.work(), **st)["new"]
+        w = self._worst(new, st)
+        if not w["ask"]:
+            return
+        got, person = body.get("accept_node_hours"), via_of(body) == "page"
+        if person and isinstance(got, (int, float)) and not isinstance(got, bool) and got >= w["node_hours"]:
+            return
+        raise ApiFail(409, f"not added: in the worst case these {new:,} solves take {w['node_hours']:,} node hours, over {w['over']:g}: "
+                      + ("accept that to add them" if person else "only the user can accept that: fill in the Build form and ask them to press Add"), worst=w)
 
     def _estimate(self, new: int, set_rel, time_limit: float) -> dict:
         """CPU time the new solves would take: this pool's mean per solve when it has results,
@@ -1218,6 +1267,7 @@ class PoolApi:
         to = body.get("to") or "queue"
         if to not in ("queue", "stage"):
             raise ApiFail(400, "to: queue or stage")
+        self._check_accepted(body, a)
         staged: list = []
 
         def hold(req, new):                   # held before the request exists: no runner starts them meanwhile

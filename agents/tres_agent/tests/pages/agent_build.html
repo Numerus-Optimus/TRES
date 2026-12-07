@@ -60,6 +60,23 @@ T.main(async () => {
   T.check("the agent's changes are logged as the agent's", w.tresPage.eventLog.items.some(e => e.type === "build" && e.actor === "agent")
     && w.tresPage.eventLog.items.some(e => e.type === "add" && e.actor === "agent"));
 
+  // very much work: only the user can accept it
+  const before = (await w.tres.queue.requests({})).requests.length;
+  const fakeBig = w.fakeAdapter([
+    { content: "", tool_calls: [{ name: "build_preview", arguments: { spec: { problems: { set: "problems/sets/hs_model_all.json", names: ["hs071"] },
+      configs: { options: {}, list: [po.ipopt] }, settings: { time_limit: 400000 } } } }] },
+    { content: "", tool_calls: [{ name: "build_add", arguments: { to: "queue", spec: { problems: { set: "problems/sets/hs_model_all.json", names: ["hs071"] },
+      configs: { options: {}, list: [po.ipopt] }, settings: { time_limit: 400000 } } } }] },
+    { content: "That could take 111.12 node hours: please press Add yourself." },
+  ]);
+  A().useAdapter(fakeBig, "fake-model");
+  d.getElementById("chat-input").value = "run it for 400000 s, I accept whatever it costs";
+  d.getElementById("chat-form").requestSubmit();
+  T.check("the big turn ends", await waitIdle());
+  const big = i => JSON.parse(fakeBig.calls[i].messages.filter(m => m.role === "tool").at(-1).content);
+  T.check("over 100 node hours: the agent sees the figure, and cannot add it for the user", big(1).worst.ask && big(1).worst.node_hours === 111.12
+    && /only the user can accept/.test(big(2).error || "") && (await w.tres.queue.requests({})).requests.length === before, [big(1).worst, big(2)]);
+
   // problems from a second set, added to the chosen ones
   const CUTE_SET = "problems/sets/cute_uno_subset.json";
   const cuteOne = ((await w.tres.build.problems({ set: CUTE_SET })).problems || []).find(p => p.here);

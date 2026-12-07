@@ -12,5 +12,6 @@
     "problems/sets/cute_all.json": 2.0,
     "default": 1.0
   },
+  "ask_node_hours": 100,
   "cores": {"about": "Solves at once per node, for node-hour estimates.", "improv": 127, "default": 8}
 }

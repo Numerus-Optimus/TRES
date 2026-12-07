@@ -249,6 +249,9 @@ def kill_running() -> int:
     return len(pids)
 
 
+WATCHDOG_S = 10.0          # a solve still there this long after its time limit is killed
+
+
 def _run_measured(argv: list, env: dict | None, watchdog: float | None,
                   on_line=None, on_start=None):
     """Run one ``uno_ampl`` subprocess; return (stdout, stderr, returncode, timed_out,
@@ -440,7 +443,7 @@ def run_uno(nl_path, options=None, *, preset=None, uno_bin=None, time_limit=None
     if env:
         base_env = {**(base_env or os.environ), **{k: str(v) for k, v in env.items()}}
     watchdog = timeout if timeout is not None else (
-        time_limit + 10.0 if time_limit is not None else None)
+        time_limit + WATCHDOG_S if time_limit is not None else None)
 
     t0 = time.perf_counter()
     out, stderr, returncode, timed_out, proc_cpu = _run_measured(

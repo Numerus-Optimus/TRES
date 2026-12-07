@@ -163,9 +163,6 @@ def problem_files(paths: list) -> list[Path]:
 # --------------------------------------------------------------------------- #
 # configurations
 # --------------------------------------------------------------------------- #
-MAX_CONFIGS = 10_000          # configurations per request (counted before expanding)
-MAX_SOLVES = 500_000          # solves per request (problems x configurations x repeats)
-WARN_SOLVES = 200_000         # the page warns above this
 MAX_RANGE_POINTS = 100
 NOT_VARIED = {"output": "an output option: it changes what UNO prints, which the runner reads",
               "input": "an input option (a file of options)",
@@ -332,8 +329,7 @@ def space() -> dict:
     return {"uno_version": cat.get("uno_version"), "ingredients": {k: list(sp[k]) for k in ingredients()},
             "presets": presets(), "preset_options": preset_options(cat.get("uno_version")), "deferred": deferred, "combinations": total, "runnable": runnable,
             "options": option_rows(cat.get("uno_version")),
-            "limits": {"configs": MAX_CONFIGS, "solves": MAX_SOLVES, "warn_solves": WARN_SOLVES,
-                       "range_points": MAX_RANGE_POINTS}}
+            "limits": {"range_points": MAX_RANGE_POINTS}}
 
 
 def expand_matrix(matrix: dict) -> list[dict]:
@@ -443,6 +439,28 @@ def row_values(name: str, meta: dict, vs: dict, notes: list) -> list[str]:
     return list(dict.fromkeys(canon_value(name, meta, v, notes) for v in vals))
 
 
+def _axes(s: dict, version, notes: list) -> list:
+    """A normalized spec's rows: [(option, its values)]."""
+    axes = []
+    for name, vs in s["options"].items():
+        meta = _meta(name)
+        if meta is None:
+            raise LibraryError(f"unknown UNO option {name!r}")
+        ok, why = settable(name, meta, version)
+        if not ok:
+            raise LibraryError(f"{name}: not varied by Build ({why})")
+        axes.append((name, row_values(name, meta, vs, notes)))
+    return axes
+
+
+def count_configs(spec, uno_version: str | None = None) -> int:
+    """At most how many configurations a spec gives (duplicates and deferred ones included), from
+    its rows: nothing is expanded."""
+    s = normalize_configs(spec)
+    axes = _axes(s, uno_version or load_catalog().get("uno_version"), [])
+    return (math.prod(len(v) for _, v in axes) if axes else 0) + len(s["list"])
+
+
 def expand_configs(spec, uno_version: str | None = None) -> dict:
     """A Build configuration spec -> the option sets to request, and what was left out.
 
@@ -456,19 +474,7 @@ def expand_configs(spec, uno_version: str | None = None) -> dict:
     cat = load_catalog()
     version = uno_version or cat.get("uno_version")
     notes: list = []
-    axes = []
-    for name, vs in s["options"].items():
-        meta = _meta(name)
-        if meta is None:
-            raise LibraryError(f"unknown UNO option {name!r}")
-        ok, why = settable(name, meta, version)
-        if not ok:
-            raise LibraryError(f"{name}: not varied by Build ({why})")
-        axes.append((name, row_values(name, meta, vs, notes)))
-    n_product = math.prod(len(v) for _, v in axes) if axes else 0
-    total = n_product + len(s["list"])
-    if total > MAX_CONFIGS:
-        raise LibraryError(f"{total:,} configurations: at most {MAX_CONFIGS:,} in one request (fewer values, or add the work in parts)")
+    axes = _axes(s, version, notes)
     out: list[dict] = []
     if axes:
         names = [n for n, _ in axes]

@@ -36,6 +36,7 @@ import time
 from pathlib import Path
 
 CHECK_S, ENSURE_S, FORWARD_S, CONNECT_S, READ_S = 5, 90, 10, 5, 60
+ADD_S = 600                # adding work, or its dry run, when there is very much of it
 BACKOFF = 30.0
 PASSED_ON = re.compile(r"^/(pool|pools|library|health)(/|$|\?)")
 
@@ -199,7 +200,7 @@ class Link:
                     raise
         sent = False
         try:
-            c = UnixConn(self.local_sock)
+            c = UnixConn(self.local_sock, ADD_S if path.split("?")[0] == "/api/pool/add" else READ_S)
             c.connect()
             sent = True
             c.request(method, path, body=body, headers={"Host": f"127.0.0.1:{self.public_port}", "X-TRES-Token": self.token,
