@@ -219,6 +219,11 @@ class SolveClaims:
             except OSError:
                 break
 
+    def tidy(self) -> None:
+        """By the last runner to leave: keep the newest version only (with it, the next number)."""
+        for n in sorted(self._versions())[:-1]:
+            self.path(n).unlink(missing_ok=True)
+
     def start(self) -> list[str]:
         """Tidy what earlier runners left: claims of whole problems (before 2026-12-07) and temporary
         files of runners killed while writing one. Returns what was deleted."""

@@ -153,8 +153,14 @@ def even(c, tmp) -> None:
     end(a, b)
     per = collections.Counter(r["node"] for r in rows(pool))
     c("a runner that joins half-way takes its share of what is left", once(pool, 300) and per["nodeB"] >= 70, per)
-    c("... and nobody wrote claims of whole problems; few files are left", len(list(pool.path("claims").iterdir())) < 400
-      and not list(pool.path("claims").glob("*.claim")), len(list(pool.path("claims").iterdir())))
+    files = sorted(f.name for f in pool.path("claims").iterdir())
+    c("... and the last runner to leave keeps only the newest version of the claims", len(files) == 1 and files[0].startswith("held-"), files[:5])
+    n = int(files[0][5:13])
+    pool.add_request(make_problems(tmp / "joinpr2", ["j2"]), configs(5), tags=["t"])
+    c_ = runner(pool.root, "nodeC", "112", "--cores", 2)
+    end(c_)
+    files = sorted(f.name for f in pool.path("claims").iterdir())
+    c("... from which the next runner goes on", once(pool, 305) and len(files) == 1 and int(files[0][5:13]) > n, (n, files[:5]))
 
 
 # --------------------------------------------------------------------------- #

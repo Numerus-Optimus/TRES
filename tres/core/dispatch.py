@@ -667,13 +667,18 @@ class Runner:
             self.executor.shutdown(wait=True)
             self.writer.close()
             self._unchain()
-            for leave in (lambda: self.write_status("exited"), lambda: retire_runner(self.pool, self.key)):
+            for leave in (lambda: self.write_status("exited"), lambda: retire_runner(self.pool, self.key), self._tidy):
                 try:
                     leave()                              # gone from view (the file kept as the record): what it held is free
                 except Exception:
                     pass
             self.event("exited", reason=self.exit_reason, solves_started=self.started, claims=self.claims.status())
         return code
+
+    def _tidy(self) -> None:
+        """The last runner to leave a pool deletes the old versions of the claims."""
+        if all(st.get("state") == "exited" for st in read_statuses(self.pool)):
+            self.claims.tidy()
 
     # ---- PBS jobs: chaining (plans/frontend.md, "Runners and jobs") ----
     def _chain(self) -> None:
