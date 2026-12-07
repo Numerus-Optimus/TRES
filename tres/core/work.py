@@ -210,6 +210,7 @@ class Work:
         self.misfit = None                   # the snapshot that does not fit the pool
         self._records: dict = {}             # attempt -> what is kept of its first row
         self._orphans: dict = {}             # attempt -> (what its row says, what to keep): no request names it (yet)
+        self._again: dict = {}               # attempt of these -> extra row count
         self._offsets: dict = {}
         self._headers: dict = {}
         self._unlinked: set = set()          # UNO labels of requests that no uno.d file links
@@ -429,7 +430,7 @@ class Work:
         p = self.place(sid)
         if p is None:
             return None
-        rd = p[0].find(name, p[1])
+        rd = p[0].find(name, p[1]) if name in self.rounds else None      # (a round no request read so far names: not yet)
         return None if rd is None else (rd, p[1])
 
     def is_done(self, attempt: str) -> bool:
@@ -509,7 +510,7 @@ class Work:
                 return None
             self._where[key] = slot
         n = self.configs.number(said[5])
-        rd = None if n is None else slot.find(said[6], n)
+        rd = slot.find(said[6], n) if n is not None and said[6] in self.rounds else None
         return None if rd is None else (rd, n)
 
     def _adopt(self) -> None:
@@ -518,10 +519,15 @@ class Work:
             p = self._row_place(said) if said else self.locate(a)
             if p is not None:
                 del self._orphans[a]
+                more = self._again.pop(a, 0)
                 if p[0].mark(p[1]):
                     self.n_done += 1
                     if not self.bits:
                         self._records[a] = rec
+                else:
+                    more += 1
+                if more:
+                    self.duplicates[a] = self.duplicates.get(a, 0) + more
 
     def mark_done(self, attempt: str, row: dict) -> bool:
         """A row this process wrote itself (a runner's finished solve); False if already done."""
@@ -601,7 +607,9 @@ class Work:
         return self.n_done - before if self.bits else new_rows
 
     def _orphan(self, attempt: str, said, record) -> None:
-        if attempt not in self._orphans and len(self._orphans) < ORPHANS_MAX:
+        if attempt in self._orphans:
+            self._again[attempt] = self._again.get(attempt, 0) + 1
+        elif len(self._orphans) < ORPHANS_MAX:
             self._orphans[sys.intern(attempt)] = (said, record)
 
     def _first_column(self, lines, width: int) -> None:

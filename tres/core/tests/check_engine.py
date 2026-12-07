@@ -482,9 +482,11 @@ def random_pools(c, tmp: Path, probs: list, pools: int = POOLS) -> None:
             live_o, live_n, live_b = oracle.Work(rp.pool), pool_mod.Work(rp.pool), pool_mod.Work(rp.pool, bits=True)
             for k in range(rp.rng.randint(2, 7)):
                 rp.step()
-                if rp.rng.random() < .6:                     # a process that stays open sees it bit by bit
-                    for w in (live_o, live_n, live_b):
+                x = rp.rng.random()                          # a process that stays open sees it bit by bit:
+                for w in (live_o, live_n, live_b):
+                    if x < .5:
                         w.load_requests()
+                    if x < .8:                               # (also results before the request that asked for them)
                         w.read_results()
             for w in (live_o, live_n, live_b):
                 w.load_requests()
