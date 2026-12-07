@@ -416,10 +416,12 @@ class Handler(BaseHTTPRequestHandler):
                 out["pools"] = out["pools"] + more
                 out["machines"] = out["machines"] + machines
             return self._json(200, out)
-        if method == "POST" and path == "/api/pools":
+        if method == "POST" and path in ("/api/pools", "/api/pools/trash", "/api/pools/restore"):
             from tres.ui.pool_api import ApiFail
+            do = {"/api/pools": self.cfg.pools.create, "/api/pools/trash": self.cfg.pools.trash,
+                  "/api/pools/restore": self.cfg.pools.restore}[path]
             try:
-                return self._json(200, self.cfg.pools.create(self._body_json(16 * 1024)))
+                return self._json(200, do(self._body_json(16 * 1024)))
             except ApiFail as e:
                 raise ApiError(e.status, str(e))
         if method == "POST" and path == "/api/hub/push-problems":

@@ -24,10 +24,11 @@ from tres.core.pool import (LogArchive, Pool, PoolError, iso, node_name, pool_ke
 from tres.core.priority import (Priority, Ranking, op_clear, op_first, op_park, op_pause, op_stop,
                                 op_unpark, op_unpause, validate_selector)
 from tres.core.tally import Tally
+from tres.core.trash import in_trash, restore_pool, trash_pool, trashed_pools
 from tres.core.utils import REPO_ROOT
 
 # what this helper's API offers (a hub tells the page)
-FEATURES_UI = ("board", "stage", "rerun-solves", "send", "config-options", "pool-cards")
+FEATURES_UI = ("board", "stage", "rerun-solves", "send", "config-options", "pool-cards", "pool-trash")
 JOBS_EVERY = 60.0         # seconds between looks at whether a pool's PBS jobs have ended (qstat)
 LIVE_RE = re.compile(r"^[A-Za-z0-9_.\[\]-]+/slot-\d{3}$")
 READ_MAX = 256 * 1024
@@ -111,7 +112,7 @@ class PoolIndex:
         out: dict[str, str] = {}
         for p in found:
             k = pool_key(p)
-            if k not in out and Path(p, "pool.json").is_file():
+            if k not in out and not in_trash(p) and Path(p, "pool.json").is_file():
                 out[k] = str(Path(p).resolve())
         return out
 
@@ -273,6 +274,42 @@ class PoolIndex:
             self.roots.append(self.create_dir)
         return {**self.summary(key, str(pool.root)), "machine": "local", "shared": pool.shared,
                 "uno": {k: v["build"] for k, v in pool.uno_bindings().items()}}
+
+    def trash(self, body) -> dict:
+        """Delete a pool: its folder goes to the .trash beside it (tres.core.trash), and can come
+        back (restore, with the "trash" key this returns). Refused while a runner or job uses it;
+        `name` must be the pool's, so a stale page never deletes another pool in its place."""
+        body = body or {}
+        key, name, via = str(body.get("key") or ""), body.get("name"), via_of(body)
+        root = self.paths().get(key)
+        if root is None:
+            raise ApiFail(404, f"no pool {key!r} here")
+        if not isinstance(name, str) or not name:
+            raise ApiFail(400, "give the pool's name too (name)")
+        links = [r / d.name for r in self.roots if r.is_dir() for d in os.scandir(r)
+                 if d.is_symlink() and os.path.realpath(d.path) == root]
+        if links:
+            raise ApiFail(409, f"this pool is listed through a link ({links[0]}): remove the link yourself")
+        try:
+            out = trash_pool(Pool(root), name=name, via=via)
+        except PoolError as e:
+            raise ApiFail(409, str(e))
+        self.forget(key)
+        return out
+
+    def restore(self, body) -> dict:
+        """Undo trash: {"trash": the key it returned}."""
+        body = body or {}
+        path = trashed_pools().get(str(body.get("trash") or ""))
+        if path is None:
+            raise ApiFail(404, "no such pool in the trash")
+        try:
+            pool = restore_pool(path, via=via_of(body))
+        except PoolError as e:
+            raise ApiFail(409, str(e))
+        key = pool_key(pool.root)
+        self.forget(key)
+        return {**self.summary(key, str(pool.root)), "machine": "local"}
 
     @staticmethod
     def _reusable(pool: Pool, source_key: str) -> bool:

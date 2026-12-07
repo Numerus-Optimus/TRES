@@ -117,6 +117,7 @@ def run(ctx) -> Checks:
             c("the forward is a socket path in a private folder", (tmp / "hubsock").stat().st_mode & 0o077 == 0)
             send_checks(c, api, tmp, local, remote, state)
             two_hubs_checks(c, api, tmp, machines, hub)
+            far_pools_checks(c, api)
 
             (state / "up").unlink()                                  # the ssh connection closes
             hub.links["far"].token = None
@@ -148,6 +149,25 @@ def run(ctx) -> Checks:
         c("the far helper stopped at the end", not list((state / "home" / ".tres").glob("mc.*.pid")))
         collaborator(c, tmp, ssh, state, remote)
     return c
+
+
+def far_pools_checks(c: Checks, api) -> None:
+    """Managing pools on the far machine: made there, described there, deleted and brought back."""
+    st, d = api("GET", "/api/pools")
+    m = next(x for x in d["machines"] if x["name"] == "far")
+    far = [x for x in d["pools"] if x["machine"] == "far"]
+    c("a far machine's pools carry their status and counts; it says whether it runs PBS jobs", far and all(x.get("status") and x.get("tally") for x in far)
+      and m["pbs"] is False and {"pool-cards", "pool-trash"} <= set(m["features"]), (m, [x.get("status") for x in far]))
+    st, made = api("POST", "/api/m/far/pools", {"name": "far-new", "via": "page"})
+    listed = lambda: next((x for x in api("GET", "/api/pools")[1]["pools"] if x["machine"] == "far" and x["name"] == "far-new"), None)
+    x = listed()
+    c("a pool made on the far machine: listed there, empty", st == 200 and x and x["status"] == "empty" and x["key"] == made["key"], (st, made, x))
+    st, d = api("POST", "/api/m/far/pools/trash", {"key": made.get("key"), "name": "far-new", "via": "page"})
+    gone = listed() is None and not Path(made["path"]).exists()
+    c("…deleted there: in that machine's trash", st == 200 and gone and Path(d["path"]).is_dir(), (st, d, gone))
+    st, d = api("POST", "/api/m/far/pools/restore", {"trash": d.get("trash"), "via": "page"})
+    c("…and brought back", st == 200 and listed() and Path(made["path"]).is_dir(), (st, d))
+    api("POST", "/api/m/far/pools/trash", {"key": made.get("key"), "name": "far-new", "via": "page"})
 
 
 def two_hubs_checks(c: Checks, api, tmp: Path, machines: dict, hub: Hub) -> None:

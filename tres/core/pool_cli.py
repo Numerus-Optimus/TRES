@@ -18,6 +18,7 @@
   move POOL [selectors] --top|--bottom|--before SOLVE|--after SOLVE        (the Queue's manual order)
   rerun POOL [selectors] [--stage] [--top|--before SOLVE|--after SOLVE]   (finished solves, exactly)
   clear-runners POOL   (status files of runners that left before TRES took them out itself)
+  trash POOL | restore DIR   (delete a pool: its folder moves to .trash beside it; bring it back)
   priority show|history|edit POOL
   order export POOL [--out FILE] | order import POOL FILE | order prune POOL [--keep 20]
   report POOL --name NAME [selectors] [--split] [--cutoff S] [--repeats min|median|first]
@@ -218,6 +219,20 @@ def cmd_clear_runners(a):
     out = clear_exited(Pool(a.pool).require(), via="cli")
     print(f"tidied {len(out)} status file(s) of runners that left" + (f": {', '.join(out)}" if out else "")
           + " (moved to status.d/cleared/)")
+
+
+def cmd_trash(a):
+    from .trash import trash_pool
+    if Path(a.pool).is_symlink():
+        raise PoolError(f"{a.pool} is a link: remove the link yourself, or name the pool's own folder")
+    out = trash_pool(Pool(a.pool), via="cli")
+    print(f"{out['name']} moved to {out['path']} (nothing erased); to bring it back:\n"
+          f"  python -m tres.core.pool restore {out['path']}")
+
+
+def cmd_restore(a):
+    from .trash import restore_pool
+    print(f"back at {restore_pool(a.pool, via='cli').root}")
 
 
 def _summary(res: dict) -> str:
@@ -667,6 +682,8 @@ def build_parser():
         if name == "rerun":
             sp.add_argument("--stage", action="store_true", help="hold them in Stage")
     p("clear-runners", cmd_clear_runners, "tidy status.d/: files of runners that left (older TRES) or were killed here")
+    p("trash", cmd_trash, "delete a pool: move its folder to .trash beside it (refused while a runner or job uses it)")
+    p("restore", cmd_restore, "bring a pool back from the trash (its folder in .trash)")
     sp = sub.add_parser("priority", allow_abbrev=False)
     sp.add_argument("action", choices=["show", "history", "edit"])
     sp.add_argument("pool")

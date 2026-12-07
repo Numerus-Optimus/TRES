@@ -4,7 +4,9 @@ python -m tres.ui.tests.run --only pools
 The tally (tres/core/tally.py): counted from a pool's files, it equals the full view (pool.Work, the
 Queue board) for repeats, two time limits, work asked for twice, a new round, a solve run again,
 rows written twice, a row half written, and Stage; it follows a pool that grows. The status word of
-a pool, one case each, and the pool list's new fields.
+a pool, one case each, and the pool list's new fields. The trash (tres/core/trash.py): a pool moved
+there and brought back as it was, over the API and the command line; refused while a runner or a
+PBS job uses it, for another pool's name, or through a link; its node hours still counted.
 """
 from __future__ import annotations
 
@@ -163,6 +165,115 @@ def list_checks(c: Checks, tmp: Path) -> None:
     c("…a pool that cannot be read is still listed", len(x) == 1 and x[0]["status"] in ("stopped", "queued", "ready", "empty"), x)
 
 
+def listing(root: Path) -> dict:
+    return {str(p.relative_to(root)): p.stat().st_size for p in sorted(root.rglob("*")) if p.is_file()
+            and "priority.d" not in p.parts and "events.d" not in p.parts}
+
+
+def trash_checks(c: Checks, tmp: Path) -> None:
+    from tres.core.jobs import Jobs, _user_pools
+    from tres.core.pool import iso, registered_pools
+    from tres.core.priority import Priority, op_pause
+    from tres.ui.tests.check_mission import helper
+    here = tmp / "folder"
+    here.mkdir()
+    binp = fake_bin(tmp / "bin-trash")
+    pool = Pool.init(here / "doomed", uno_bin=binp, seed=9)
+    probs = make_problems(tmp / "probs-trash", ["d1", "d2"])
+    pool.add_request(probs, CFGS[:2], tags=["d"])
+    cli("run", pool.root, "--cores", 2, "--poll", 0.2, "--quiet")
+    other = Pool.init(here / "other", uno_bin=binp, seed=10)
+    Priority(pool).apply(op_pause, via="check", change="pause")
+    pool.path("jobs", "ended").mkdir(parents=True)
+    pool.path("jobs", "ended", "77.json").write_text(json.dumps({"job": "77", "node_hours": 2.5}))
+    hours = lambda: sum(Jobs(Pool(p)).usage()["node_hours"] for p in _user_pools(other))
+    key, root = pool_key(pool.root), pool.root
+    had, hours0 = listing(root), hours()
+    api, stop = helper(roots=[here])
+    entry = lambda k: next((x for x in api("GET", "/api/pools")[1]["pools"] if x["key"] == k), None)
+    trash = lambda **b: api("POST", "/api/pools/trash", {"key": key, "name": "doomed", "via": "page", **b})
+    qstat = tmp / "qstat"
+    saved = os.environ.get("TRES_QSTAT")
+    try:
+        c("(a pool to delete: 4 solves done, paused)", entry(key)["status"] == "completed" and entry(key)["tally"]["finished"] == 4, entry(key))
+        st, d = trash(name="other-name")
+        st2, d2 = trash(name="")
+        st3, d3 = trash(key="000000000000")
+        c("delete refused: another name 409, no name 400, an unknown pool 404", (st, st2, st3) == (409, 400, 404)
+          and "called 'doomed'" in d["error"], (st, d, st2, d2, st3, d3))
+
+        # in use: a runner there; one that stopped updating; a PBS job
+        sf = pool.path("status.d", "far.1234.json")
+        status = {"runner": "far.1234", "node": "far", "job": "1234", "pid": 1, "time": iso(), "state": "running", "running": []}
+        os.environ["TRES_QSTAT"] = str(qstat)
+        job = lambda text, code=0: (qstat.write_text(f"#!/bin/sh\ncat <<'X'\n{text}\nX\nexit {code}\n"), qstat.chmod(0o755))
+        job("    job_state = R")
+        sf.write_text(json.dumps(status))
+        st, d = trash()
+        c("refused while a runner is there", st == 409 and "far.1234 is there" in d["error"] and root.is_dir(), (st, d))
+        os.utime(sf, (0, __import__("time").time() - 600))
+        st, d = trash()
+        c("…and while one that stopped updating may be", st == 409 and "may still be there" in d["error"], (st, d))
+        job("qstat: Unknown Job Id 1234", 153)
+        pool.path("jobs", "slot-1.json").write_text(json.dumps({"job": "5555.imgt1", "state": "submitted", "walltime_s": 60, "nodes": 1}))
+        job("Job Id: 5555.imgt1\n    job_state = Q")
+        st, d = trash()
+        c("…and while a job of it is queued", st == 409 and "5555.imgt1 is queued or running" in d["error"], (st, d))
+        job("qstat: Unknown Job Id", 153)                    # both gone now
+        v0 = Priority(pool).current()
+        st, d = trash()
+        bin_dir = here / ".trash"
+        dest = Path(d.get("path", "/nowhere"))
+        c("deleted: the folder is in .trash beside it, whole", st == 200 and not root.exists() and dest.parent == bin_dir
+          and dest.name.startswith("doomed-") and {k: v for k, v in listing(dest).items() if not k.startswith(("trash.json", "jobs/", "status.d/"))}
+          == {k: v for k, v in had.items() if not k.startswith(("jobs/", "status.d/"))}, (st, d))
+        c("…and no longer listed (its key unknown)", entry(key) is None and api("GET", f"/api/pool/status?pool={key}")[0] == 404
+          and pool_key(dest) not in [x["key"] for x in api("GET", "/api/pools")[1]["pools"]])
+        c("…its jobs' node hours still count against the caps", hours() >= hours0 >= 2.5
+          and str(dest) in registered_pools() and str(root) not in registered_pools(), (hours0, hours()))
+
+        again = Pool.init(root, uno_bin=binp, seed=11)        # the name is free again
+        again.add_request(probs[:1], CFGS[:1], tags=["n"])
+        x = entry(key)
+        c("a new pool in the same place is its own (nothing kept of the old one)", x and x["tally"]["solves"] == 1
+          and x["tally"]["finished"] == 0 and x["status"] == "ready", x)
+        st, d2 = api("POST", "/api/pools/restore", {"trash": d["trash"], "via": "page"})
+        c("restore refused while something else is in its place", st == 409 and "exists now" in d2["error"] and dest.is_dir(), (st, d2))
+        st, d3 = trash()
+        c("(that one deleted too)", st == 200 and d3["path"] != d["path"], (st, d3))
+        st, d4 = api("POST", "/api/pools/restore", {"trash": d["trash"], "via": "page"})
+        cur = Priority(pool).current()
+        x = entry(key)
+        c("restored: back in its place as it was (4 done, paused, not stopped)", st == 200 and x and x["tally"]["finished"] == 4
+          and cur["pause"] and not cur["stop"] and v0["pause"] and not root.joinpath("trash.json").exists()
+          and str(root) in registered_pools() and str(dest) not in registered_pools(), (st, d4, x, cur))
+        st, d5 = api("POST", "/api/pools/restore", {"trash": d["trash"], "via": "page"})
+        c("…once only", st == 404, (st, d5))
+
+        r = cli("trash", root)
+        path = next((ln.split("restore ", 1)[1].strip() for ln in r.stdout.splitlines() if "pool restore " in ln), "")
+        gone = not root.exists()
+        r2 = cli("restore", path)
+        c("the command line: trash, then restore", r.returncode == 0 and gone and r2.returncode == 0 and root.is_dir(), (r.stdout, r.stderr, r2.stderr))
+        r = cli("trash", root)
+        path = Path(next(ln.split("restore ", 1)[1].strip() for ln in r.stdout.splitlines() if "pool restore " in ln))
+        info = json.loads((path / "trash.json").read_text())
+        (path / "trash.json").write_text(json.dumps({**info, "from": str(tmp / "elsewhere")}))
+        r2 = cli("restore", path)
+        c("a pool is only ever restored beside its trash", r2.returncode != 0 and not (tmp / "elsewhere").exists() and path.is_dir(), r2.stderr)
+
+        real = Pool.init(tmp / "real-place" / "linked", uno_bin=binp, seed=12)
+        (here / "linked").symlink_to(real.root)
+        st, d = api("POST", "/api/pools/trash", {"key": pool_key(real.root), "name": "linked", "via": "page"})
+        c("a pool listed through a link is not deleted", st == 409 and "link" in d["error"] and real.exists, (st, d))
+    finally:
+        stop()
+        if saved is None:
+            os.environ.pop("TRES_QSTAT", None)
+        else:
+            os.environ["TRES_QSTAT"] = saved
+
+
 def run(ctx) -> Checks:
     c = Checks("pools")
     with tempfile.TemporaryDirectory(prefix="tres-pools-") as tmp:
@@ -170,6 +281,7 @@ def run(ctx) -> Checks:
         tally_checks(c, tmp)
         status_checks(c)
         list_checks(c, tmp)
+        trash_checks(c, tmp)
     return c
 
 
