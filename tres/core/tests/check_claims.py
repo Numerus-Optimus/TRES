@@ -11,6 +11,7 @@ import collections
 import itertools
 import json
 import os
+import random
 import signal
 import subprocess
 import sys
@@ -18,10 +19,12 @@ import tempfile
 import time
 from pathlib import Path
 
-from tres.core import board
-from tres.core.claims import SolveClaims
-from tres.core.pool import Pool, read_events, read_statuses
-from tres.core.priority import Priority, op_first, op_pause, op_unpause
+from tres.core import bits, board
+from tres.core import claims as cm
+from tres.core.claims import Held, SolveClaims
+from tres.core.configs import ConfigFile, Configs, ConfigWriter
+from tres.core.pool import Pool, config_id, read_events, read_statuses
+from tres.core.priority import FEATURES, Priority, op_first, op_pause, op_unpause
 from tres.core.tests import claims_sim
 from tres.core.tests.check_pool import CFGS, REPO, cli, fake_bin, make_problems, rows, wait_for
 from tres.ui.tests.common import Checks, main_for
@@ -54,9 +57,9 @@ def three(pool, cores, env=None, jobs="ABC", poll=5.0) -> list:
 
 def held(pool) -> dict:
     """Each runner's solves as the newest table lists them."""
-    s = SolveClaims(pool, "check", "0")
+    s, w = SolveClaims(pool, "check", "0"), pool.work()
     s.look()
-    return {e["runner"]: e["holds"] for e in s.table.values()}
+    return {e["runner"]: [a for a in w.attempts if a in h] for e in s.table.values() for h in [Held([e])]}
 
 
 def running(pool) -> list:
@@ -103,6 +106,7 @@ def run(ctx) -> Checks:
     with tempfile.TemporaryDirectory(prefix="tres-claims-") as tmp:
         tmp = Path(tmp)
         protocol(c, tmp)
+        ranges(c, tmp)
         even(c, tmp)
         the_queue(c, tmp)
         busy_holder(c, tmp)
@@ -110,6 +114,7 @@ def run(ctx) -> Checks:
         gone_holders(c, tmp)
         others(c, tmp)
         speed(c)
+        fast(c, tmp)
     return c
 
 
@@ -123,10 +128,65 @@ def protocol(c, tmp) -> None:
     c("... the check notices when finished solves leave the table at once", n > 0)
     n, words, _ = claims_sim.interleavings(tmp, range(60), {"KEEP_S": 0.0, "SLOW_S": 1e9})
     c("... and when versions are deleted at once", n > 0)
-    n, words = claims_sim.crashes(tmp)
-    c("claims: a runner killed before each file operation in turn: others can take what it had, and only that", n >= 10 and not words, (n, words))
+    for wide in (False, True):
+        n, words = claims_sim.crashes(tmp, wide)
+        c(f"claims{' (ranges)' if wide else ''}: a runner killed before each file operation in turn: others can take what it had, and only that", n >= 10 and not words, (n, words))
     words = claims_sim.race(tmp)
     c("claims: 4 processes taking solves until none is left, 30 times: each solve once", not words, words[:3])
+
+
+def ranges(c, tmp) -> None:
+    """Solves held as ranges (pools of format 2)."""
+    n, words, _ = claims_sim.interleavings(tmp, range(1, 60, 3), {"TAIL_S": 0.0})
+    c("... (ranges) the check notices when finished solves leave the table at once", n > 0)
+    rng, bad = random.Random(4), []
+    for _ in range(200):
+        order = sorted({f"{rng.randrange(3):012x}{rng.randrange(400):012x}@r{rng.randrange(2)}" for _ in range(rng.randint(1, 200))}, key=lambda a: (a[:12], a[25:], a[12:24]))
+        order += [f"{i:016x}@r1" for i in range(rng.randint(0, 3))]
+        mine = {a for a in order if rng.random() < .6}
+        picks = [a for a in order if a in mine]
+        cuts = {b for a, b in zip(order, order[1:]) if a not in mine and b in mine}
+        got = cm.chunks(picks, cuts)
+        gone = {a for a in picks if rng.random() < .2}
+        kept = [x for ch in got for x in ch.without(gone)]
+        for chs, want in ((got, mine), (kept, mine - gone)):
+            rs = [x.range() for x in chs]
+            held = Held([{"holds": [ch.attempts[0] for ch, r in zip(chs, rs) if r is None], "ranges": [r for r in rs if r]}])
+            if {a for a in order if a in held} != want or sum(len(ch.left) for ch in chs) != len(want):
+                bad.append((len(want), [a for a in order if (a in held) != (a in want)][:2]))
+    c("solves held as ranges, some handed back: those, and no others", not bad, bad[:2])
+
+    small = {f"{rng.getrandbits(48):012x}": {"label": "x", "options": {}, "preset_match": "x"} for _ in range(300)}
+    cf, w = Configs(), ConfigWriter(tmp / "c.db")
+    ids = list(small)
+    cf.add({k: small[k] for k in ids[:100]})
+    for i in range(400):
+        o = {"max_iterations": i}
+        w.add(config_id(o), o, f"c{i}", "custom")
+    w.close()
+    cf.add_file(ConfigFile(tmp / "c.db"))
+    cf.add({k: small[k] for k in ids[100:]})
+    every, bad = {n: cf.cid(n) for n in range(cf.size)}, 0
+    for _ in range(200):
+        lo, hi = sorted(rng.sample(list(every.values()), 2)) if rng.random() < .7 else sorted(f"{rng.getrandbits(48):012x}" for _ in range(2))
+        bad += set(bits.ones(cf.between(lo, hi))) != {n for n, x in every.items() if lo <= x <= hi}
+    c("... the configurations between two, as bits", not bad and len(every) == 700, bad)
+
+    pool = Pool.init(tmp / "wide", seed=1)
+    s = SolveClaims(pool, "n", "1")
+    all_ = [f"{7:012x}{i:012x}@20261207_000000" for i in range(60_000)]
+    s.look()
+    s.results_read()
+    ok = s.publish(all_[:40_000], 39_900, s.version)
+    one = os.path.getsize(s.path(s.version))
+    for a in all_[:5_000]:
+        s.finished(a)
+    ok = ok and s.publish(all_[5_000:5_127], 0, s.version) and s.publish(all_[5_000:5_127] + all_[50_000:60_000], 0, s.version)
+    r = SolveClaims(pool, "m", "2")
+    r.look()
+    h = Held(r.table.values())
+    c("40,000 solves held are a table of under 2 KB; most handed back and others taken: it lists just those, and what finished lately", ok and one < 2000 and os.path.getsize(s.path(s.version)) < 2000
+      and [i for i, a in enumerate(all_) if a in h] == [*range(5_127), *range(50_000, 60_000)] and len(s.mine) == 10_127, (ok, one, len(s.mine)))
 
 
 # --------------------------------------------------------------------------- #
@@ -395,7 +455,7 @@ def gone_holders(c, tmp) -> None:
         p = Pool.init(tmp / f"g{tag}", uno_bin=binp, seed=9)
         p.add_request(make_problems(tmp / f"gpr{tag}", [f"k{tag}"]), CFGS[:2], tags=["t"])
         s = SolveClaims(p, node, job, pid=pid)
-        p.path("status.d", f"{node}.{job}.json").write_text(json.dumps({"runner": s.runner, "node": node, "job": job, "pid": pid, "lease": s.lease,
+        p.path("status.d", f"{node}.{job}.json").write_text(json.dumps({"runner": s.runner, "node": node, "job": job, "pid": pid, "lease": s.lease, "features": list(FEATURES),
                                                                         "state": "running", "running": [], "counts": {}}))
         s.look()
         s.results_read()
@@ -452,6 +512,10 @@ def others(c, tmp) -> None:
     err = events(p, "error")
     c("a runner does not start beside one of older TRES, and says what to do", r.returncode != 0 and not rows(p)
       and err and "nodeG.990 runs older TRES" in err[-1]["error"] and "drain it first" in out, (r.returncode, out[-300:]))
+    st.write_text(json.dumps({"runner": "nodeG.990", "node": "nodeG", "state": "running", "cores": 4, "lease": "nodeG.990.1.1", "features": ["stage"], "counts": {}, "running": []}))
+    r = runner(p.root, "nodeA", "801", "--cores", 1)
+    out = r.communicate(timeout=60)[0]
+    c("... nor beside one that would not see all its claims", r.returncode != 0 and not rows(p) and "drain it first" in out, (r.returncode, out[-300:]))
     st.write_text(json.dumps({"runner": "nodeG.990", "node": "nodeG", "state": "running", "cores": 4,
                               "running": [{"slots": [0], "attempt": "a", "problem": "kx", "config": "c", "tier": "base order", "started": "x"}], "counts": {}}))
     old = time.time() - 900
@@ -498,8 +562,8 @@ def others(c, tmp) -> None:
     # ---- a solve that fails inside TRES ----
     p = Pool.init(tmp / "o3", uno_bin=binp, seed=9)
     p.add_request(make_problems(tmp / "o3pr", ["fine0", "bad1", "fine2"]), CFGS[:2], tags=["t"])
-    code = ("import sys, tres.core.dispatch as d\nreal = d.run_uno\ndef broken(path, **kw):\n    if 'bad1' in str(path): raise RuntimeError('inside TRES')\n"
-            "    return real(path, **kw)\nd.run_uno = broken\nsys.exit(d.Runner(d.Pool(sys.argv[1]), cores=1, pin=False, verbose=False, idle_exit=3).run())\n")
+    code = ("import sys, tres.core.dispatch as d, tres.core.launch as l\nreal = l.run_uno\ndef broken(path, **kw):\n    if 'bad1' in str(path): raise RuntimeError('inside TRES')\n"
+            "    return real(path, **kw)\nl.run_uno = broken\nsys.exit(d.Runner(d.Pool(sys.argv[1]), cores=1, pin=False, verbose=False, idle_exit=3).run())\n")
     r = subprocess.run([sys.executable, "-c", code, str(p.root)], cwd=REPO, capture_output=True, text=True, timeout=60)
     n = len(events(p, "solve-error"))
     c("a solve that fails inside TRES is not tried again and again: the rest is done and the runner leaves",
@@ -519,8 +583,9 @@ def speed(c) -> None:
         r.t_start = time.time() - 100
         r.refresh(force=True)
         r.reranked, r.runnable = 0.0, lambda slot: True           # (the synthetic pool has no problem files)
-        order = [a for _, a, _ in itertools.islice(r.ranking.run(), 4800)]
-        r.done_times.extend(time.time() - i / 90 for i in range(900, 0, -1))      # 90 solves a second
+        order = [a for _, a, *_ in itertools.islice(r.ranking.run(), 4800)]
+        for i in range(9, -1, -1):
+            r.rate.add(90, time.time() - i)                       # 90 solves a second
         for i in range(2):
             s = SolveClaims(pool, f"n{i}", "1")
             write_atomic(pool.path("status.d", f"{s.runner}.json"), json.dumps({"lease": s.lease, "state": "running"}))
@@ -536,6 +601,48 @@ def speed(c) -> None:
           and not theirs & set(r.ready) and 300 < len(r.ready) < 520, (ok, round(ms, 1), len(r.ready)))
     finally:
         synth_pool.reset(pool)
+
+
+def fast(c, tmp) -> None:
+    """Thousands of solves a second."""
+    from tres.core.dispatch import Runner
+    from tres.core.pool import write_atomic
+    from tres.core.tests.check_launch import a_pool
+    from tres.core.tests.check_scale import big_pool
+    pool = big_pool(tmp / "fast", 20, 100_000)
+    if pool.format < 2:
+        return
+    r = Runner(pool, cores=127, pin=False, verbose=False)
+    r.work = pool.work(bits=True)
+    r.t_start = time.time() - 100
+    r.refresh(force=True)
+    r.reranked, r.runnable = 0.0, lambda slot: True
+    for i in range(9, -1, -1):
+        r.rate.add(4_000, time.time() - i)
+    order = [a for _, a, *_ in itertools.islice(r.ranking.run(), 130_000)]
+    for i in range(2):
+        s = SolveClaims(pool, f"n{i}", "1")
+        write_atomic(pool.path("status.d", f"{s.runner}.json"), json.dumps({"lease": s.lease, "state": "running"}))
+        s.look()
+        s.results_read()
+        s.publish(order[i * 60_000:(i + 1) * 60_000], 0, s.version)
+    r.free_slots = list(range(10))
+    t0 = time.perf_counter()
+    ok = r._take()
+    ms = 1000 * (time.perf_counter() - t0)
+    c("4,000 solves a second, two others holding 60,000 each: taking the next 5 s takes under 250 ms, none of the others'", ok and ms < 250
+      and list(itertools.islice(r.ready, 10_000)) == order[120_000:130_000] and 18_000 < len(r.ready) < 20_100, (ok, round(ms), len(r.ready)))
+    r.refresh(force=True)
+    t0 = time.perf_counter()
+    r._hand_back()
+    ms = 1000 * (time.perf_counter() - t0)
+    c("... and handing them back, under 100 ms", ms < 100 and not r.claims.mine, (round(ms), len(r.claims.mine)))
+
+    pool = a_pool(tmp, "quick3", ["qa", "qb"], 6_000)
+    ps = three(pool, 16, env={"QUICK": "0"})
+    end(*ps)
+    per = collections.Counter(x["node"] for x in rows(pool))
+    c("12,000 very short solves on 3 runners: every one once, all take part", once(pool, 12_000) and len(per) == 3 and min(per.values()) >= 100, per)
 
 
 if __name__ == "__main__":

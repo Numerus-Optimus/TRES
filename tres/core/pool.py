@@ -934,10 +934,11 @@ class Pool:
         summary["imported_rows"] = n
         return summary
 
-    def _id_fields(self, work, attempt, *, node, job, started, finished, cpu, commit) -> dict:
-        slot, n = work.place(attempt.partition("@")[0])
+    def _id_fields(self, work, attempt, place=None, *, node, job, started, finished, cpu, commit) -> dict:
+        sid, _, rnd = attempt.partition("@")
+        slot, n = place or work.place(sid)
         st = work.settings[slot.skey]
-        return {"attempt": attempt, "solve": attempt.partition("@")[0], "round": attempt.partition("@")[2], "repeat": slot.repeat,
+        return {"attempt": attempt, "solve": sid, "round": rnd, "repeat": slot.repeat,
                 "problem": work.problems[slot.sha]["name"], "problem_sha": slot.sha,
                 "config_id": work.configs.cid(n), "uno_build": st["build"],
                 "time_limit": st["time_limit"], "threads": st["threads"],
@@ -1012,22 +1013,30 @@ def __getattr__(name: str):                 # tres.core.pool.Work: in its own mo
 # --------------------------------------------------------------------------- #
 # Writers a runner owns
 # --------------------------------------------------------------------------- #
+def row_text(row: dict) -> str:
+    """A row of a results file."""
+    from .solving import fmt
+    out = io.StringIO()
+    csv.writer(out).writerow([fmt(row.get(k)) for k in RESULT_COLUMNS])
+    return out.getvalue()
+
+
 class ResultWriter:
-    """Appends rows to results.d/<node>.<job>.csv, flushing each one."""
+    """Appends rows to results.d/<node>.<job>.csv, flushing what it is given."""
 
     def __init__(self, pool: Pool, node=None, job=None):
         self.node, self.job = node or node_name(), job or job_name()
         self.path = pool.path("results.d", f"{self.node}.{self.job}.csv")
         new = not self.path.exists()
         self.fh = open_pool_file(self.path, "a", newline="")
-        self.writer = csv.DictWriter(self.fh, fieldnames=RESULT_COLUMNS, extrasaction="ignore")
         if new:
-            self.writer.writeheader()
-            self.fh.flush()
+            self.write_text(",".join(RESULT_COLUMNS) + "\r\n")
 
     def write(self, row: dict) -> None:
-        from .solving import fmt
-        self.writer.writerow({k: fmt(row.get(k)) for k in RESULT_COLUMNS})
+        self.write_text(row_text(row))
+
+    def write_text(self, rows: str) -> None:
+        self.fh.write(rows)
         self.fh.flush()
 
     def close(self) -> None:
@@ -1042,16 +1051,27 @@ class LogArchive:
         key = runner_key(node, job)
         self.gz = pool.path("logs.d", f"{key}.log.gz")
         self.idx = pool.path("logs.d", f"{key}.idx")
+        self._open = None
 
-    def append(self, attempt: str, text: str, status: str = "finished") -> None:
-        data = gzip.compress(text.encode("utf-8", "replace"))
-        with open_pool_file(self.gz, "ab") as fh:
-            off = fh.seek(0, os.SEEK_END)
-            fh.write(data)
-            fh.flush()
-        with open_pool_file(self.idx, "a") as fh:
-            fh.write(f"{attempt}\t{off}\t{len(data)}\t{status}\n")
-            fh.flush()
+    def append(self, logs: list) -> None:
+        """Outputs, packed by gzip.compress: (attempt, data, status) of each."""
+        if self._open is None:                           # (kept open: thousands a second may come)
+            self._open = open_pool_file(self.gz, "ab"), open_pool_file(self.idx, "a")
+            self._open[0].seek(0, os.SEEK_END)
+        gz, idx = self._open
+        off, lines = gz.tell(), []
+        for attempt, data, status in logs:
+            lines.append(f"{attempt}\t{off}\t{len(data)}\t{status}\n")
+            off += len(data)
+        gz.write(b"".join(x[1] for x in logs))
+        gz.flush()
+        idx.write("".join(lines))
+        idx.flush()
+
+    def close(self) -> None:
+        for fh in self._open or ():
+            fh.close()
+        self._open = None
 
     @staticmethod
     def find(pool: Pool, attempt_prefix: str, runner: str | None = None, most: int = 50) -> list[tuple[str, str, str]]:
@@ -1084,54 +1104,54 @@ class LogArchive:
 class LiveSlot:
     """live.d/<runner>/slot-NN.log: the output of the solve running in one core slot.
 
-    Lines are written by the solve's thread; `poke()`, called by the runner's main loop about
-    every second, flushes what is buffered, so a solve stuck in a long iteration still shows its
-    last lines (seen on Improv: lines arrived in bursts)."""
+    Lines are written by the solve's thread; `poke()`, called about every second by another, flushes
+    what is buffered, so a solve stuck in a long iteration still shows its last lines (seen on Improv:
+    lines arrived in bursts). The file is begun once a solve has run for `after` seconds: one that ends
+    before that leaves it as it is (nobody could have read it, and opening it took longer than the solve)."""
 
-    def __init__(self, pool: Pool, slot: int, node=None, job=None, flush_every: float = 1.0):
+    def __init__(self, pool: Pool, slot: int, node=None, job=None, flush_every: float = 1.0, after: float = 0.4):
         self.path = pool.path("live.d", runner_key(node, job), f"slot-{slot:03d}.log")
-        make_dir(self.path.parent)
-        self.flush_every = flush_every
+        self.flush_every, self.after = flush_every, after
         self.fh = None
-        self._last = 0.0
-        self._dirty = False
+        self._text: list | None = None                   # a solve runs: its lines that are not in the file
+        self._last = 0.0                                 # when it started, then when the file was last flushed
         self._lock = threading.Lock()
 
     def start(self, header: str) -> None:
         with self._lock:
             if self.fh:
                 self.fh.close()
-            self.fh = open_pool_file(self.path, "w")
-            self.fh.write(header.rstrip("\n") + "\n")
-            self.fh.flush()
-            self._last = time.monotonic()
-            self._dirty = False
+                self.fh = None
+            self._text, self._last = [header.rstrip("\n") + "\n"], time.monotonic()
 
     def write(self, line: str) -> None:
         with self._lock:
-            if not self.fh:
-                return
-            self.fh.write(line)
-            self._dirty = True
-            now = time.monotonic()
-            if now - self._last >= self.flush_every:
-                self.fh.flush()
-                self._last = now
-                self._dirty = False
+            if self._text is not None:
+                self._text.append(line)
+                self._flush()
 
     def poke(self) -> None:
         with self._lock:
-            if self.fh and self._dirty and time.monotonic() - self._last >= self.flush_every:
-                self.fh.flush()
-                self._last = time.monotonic()
-                self._dirty = False
+            if self._text:
+                self._flush()
+
+    def _flush(self) -> None:
+        now = time.monotonic()
+        if now - self._last < (self.after if self.fh is None else self.flush_every):
+            return
+        if self.fh is None:
+            make_dir(self.path.parent)
+            self.fh = open_pool_file(self.path, "w")
+        self.fh.write("".join(self._text))
+        self.fh.flush()
+        self._text, self._last = [], now
 
     def finish(self, status: str) -> None:
         with self._lock:
             if self.fh:
-                self.fh.write(f"# --- {status} {iso()}\n")
+                self.fh.write("".join(self._text or ()) + f"# --- {status} {iso()}\n")
                 self.fh.close()
-                self.fh = None
+            self.fh = self._text = None
 
 
 def append_event(pool: Pool, event: str, node=None, job=None, **detail) -> None:

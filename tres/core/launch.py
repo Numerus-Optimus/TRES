@@ -1,0 +1,253 @@
+"""The processes of a runner that run UNO.
+
+A runner (tres.core.dispatch) chooses the solves and writes the pool's files. One process that also launched
+them, read their output and packed their logs could not keep a node's cores busy with short solves (Improv,
+2026-12-07: 310 a second, 3% of 127 cores busy), so a runner has a few launchers, one for every PER_LAUNCHER cores: forked as it
+starts, each with a thread per core. Over a socket one gets jobs, and sends back what came of each, ready to
+be written: the row of the results file, and the packed log.
+
+A launcher also writes the live output of its solves (live.d/<runner>/slot-NN.log), unless they end at once.
+It ends with its runner, however that ends: the socket closes, and it kills the solves it runs. A launcher that
+dies is replaced; its solves stay pending. Signals are the runner's business. Stdlib only.
+"""
+from __future__ import annotations
+
+import gzip
+import os
+import pickle
+import queue
+import select
+import signal
+import socket
+import struct
+import sys
+import threading
+import time
+import traceback
+
+from .pool import LiveSlot, Pool, PoolError, iso, row_text
+from .solving import result_fields
+from .uno_runner import kill_running, run_uno
+
+PER_LAUNCHER = 8          # cores
+MOST = 32                 # launchers
+POKE_S = 0.5              # how often live output that waits is written
+PER_SOLVE_ENV = {"OPENBLAS_NUM_THREADS": "1", "OMP_CANCELLATION": "TRUE"}
+DIE_MAX = 5               # launchers that die within a minute: something is wrong
+ENDED = "the process that ran it ended"
+
+
+def how_many(cores: int) -> int:
+    return min(MOST, -(-cores // PER_LAUNCHER))
+
+
+def _frame(x) -> bytes:
+    data = pickle.dumps(x, 5)
+    return struct.pack("<I", len(data)) + data
+
+
+class _Frames:
+    """What arrives on a socket, put together again."""
+
+    def __init__(self):
+        self.buf = b""
+
+    def take(self, data: bytes) -> list:
+        buf, at, out = self.buf + data, 0, []
+        while len(buf) - at >= 4:
+            n = struct.unpack_from("<I", buf, at)[0]
+            if len(buf) - at - 4 < n:
+                break
+            out.append(pickle.loads(memoryview(buf)[at + 4:at + 4 + n]))
+            at += 4 + n
+        self.buf = buf[at:]
+        return out
+
+
+# --------------------------------------------------------------------------- #
+# In a launcher
+# --------------------------------------------------------------------------- #
+class _Launcher:
+    def __init__(self, sock, pool: Pool, slots: list, node: str, job: str):
+        self.sock, self.pool = sock, pool
+        self.live = {i: LiveSlot(pool, i, node, job) for i in slots}
+        self.jobs: queue.SimpleQueue = queue.SimpleQueue()
+        self.lock = threading.Lock()
+        self.killed = False
+
+    def serve(self) -> None:
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1):
+            signal.signal(s, lambda *_: None)             # (a handler, not SIG_IGN: UNO would inherit that)
+        os.environ.update({**PER_SOLVE_ENV, "OMP_NUM_THREADS": "1"})      # nearly every solve's: so it costs nothing
+        for _ in self.live:
+            threading.Thread(target=self.work, daemon=True).start()
+        frames = _Frames()
+        while True:
+            ready = select.select([self.sock], [], [], POKE_S)[0]
+            for x in self.live.values():
+                x.poke()
+            if ready:
+                data = self.sock.recv(1 << 18)
+                if not data:                              # the runner has gone
+                    break
+                for job in frames.take(data):
+                    if job is None:
+                        self.killed = True
+                        kill_running()
+                    else:
+                        self.jobs.put(job)
+        kill_running()
+
+    def work(self) -> None:
+        while True:
+            job = self.jobs.get()
+            data = _frame((job["no"], *self.solve(job)))
+            try:
+                with self.lock:
+                    self.sock.sendall(data)
+            except OSError:                               # the runner has gone
+                kill_running()
+                os._exit(1)
+
+    def solve(self, job: dict):
+        """-> (outcome, row, packed log, None), or (None, None, None, why it failed inside TRES)."""
+        live, cpus = self.live[job["slot"]], job["cpus"]
+        live.start(job["head"])
+
+        def on_start(pid):
+            if cpus:
+                os.sched_setaffinity(pid, cpus)
+        try:
+            if self.killed:
+                raise RuntimeError("the runner is leaving")
+            res = run_uno(job["path"], options=job["options"], preset=job["preset"], uno_bin=job["uno"], time_limit=job["time_limit"],
+                          env=None if job["threads"] == 1 else {"OMP_NUM_THREADS": job["threads"]}, on_line=live.write, on_start=on_start, capture_stdout=True)
+            row = {**result_fields(res), **job["ids"], "finished": iso()}
+            live.finish("interrupted" if self.killed else row["category"])
+            return row["category"], row_text(row), gzip.compress(("$ " + " ".join(res.cmd or []) + "\n\n" + (res.stdout or "")).encode("utf-8", "replace")), None
+        except Exception as exc:                          # an internal error
+            live.finish(f"error {exc}")
+            return None, None, None, f"{exc}"[:200] or type(exc).__name__
+
+
+# --------------------------------------------------------------------------- #
+# In the runner
+# --------------------------------------------------------------------------- #
+class _Process:
+    def __init__(self, pid: int, sock):
+        self.pid, self.sock, self.fd = pid, sock, sock.fileno()
+        self.frames, self.jobs, self.out = _Frames(), set(), []
+
+
+class Launchers:
+    """A runner's launchers. submit() jobs, flush(), and collect() what came of them."""
+
+    def __init__(self, pool: Pool, cores: int, node: str, job: str, n: int | None = None):
+        self.pool, self.node, self.job = pool, node, job
+        self.n = max(1, min(cores, n or how_many(cores)))
+        self.of = [i * self.n // cores for i in range(cores)]         # core slot -> its launcher
+        self.procs: list = [None] * self.n
+        self.died: list = []
+        self.broken = False
+        self.poll = select.poll()
+        for k in range(self.n):
+            self._start(k)
+
+    def _start(self, k: int) -> None:
+        ours, theirs = socket.socketpair()
+        slots = [i for i, x in enumerate(self.of) if x == k]
+        sys.stdout.flush()
+        sys.stderr.flush()
+        pid = os.fork()
+        if pid == 0:
+            try:
+                ours.close()
+                for p in self.procs:                                  # only the runner may hold the runner's ends
+                    if p is not None:
+                        p.sock.close()
+                _Launcher(theirs, self.pool, slots, self.node, self.job).serve()
+            except BaseException:
+                traceback.print_exc()
+                sys.stderr.flush()
+            finally:
+                os._exit(0)
+        theirs.close()
+        p = self.procs[k] = _Process(pid, ours)
+        self.poll.register(p.fd, select.POLLIN)
+
+    def submit(self, job: dict) -> None:
+        """job: no (a number), slot (its first core slot), path, options, preset, uno, time_limit, threads, cpus, head (of its live
+        output), ids (what its row says besides the outcome)."""
+        p = self.procs[self.of[job["slot"]]]
+        p.jobs.add(job["no"])
+        p.out.append(_frame(job))
+
+    def flush(self) -> None:
+        for p in self.procs:
+            if p is not None and p.out:
+                data, p.out = b"".join(p.out), []
+                try:
+                    p.sock.sendall(data)
+                except OSError:
+                    pass                                              # it died: collect() sees that
+
+    def collect(self, timeout: float) -> list:
+        """(job's number, outcome, row, packed log, error) of the solves that ended, waiting for one if need be."""
+        out: list = []
+        self.flush()
+        for fd, _ in self.poll.poll(1000 * timeout):
+            k, p = next((k, p) for k, p in enumerate(self.procs) if p is not None and p.fd == fd)
+            try:
+                data = p.sock.recv(1 << 20)
+            except OSError:
+                data = b""
+            if data:
+                for x in p.frames.take(data):
+                    p.jobs.discard(x[0])
+                    out.append(x)
+            else:
+                out += [(no, None, None, None, ENDED) for no in sorted(p.jobs)]
+                self._replace(k)
+        return out
+
+    def _replace(self, k: int) -> None:
+        p = self.procs[k]
+        self._forget(p)
+        now = time.monotonic()
+        self.died = [t for t in self.died if now - t < 60] + [now]
+        if len(self.died) > DIE_MAX:
+            self.procs[k], self.broken = None, True
+            raise PoolError(f"the processes that run solves keep ending ({len(self.died)} in a minute)")
+        self._start(k)
+
+    def _forget(self, p) -> None:
+        self.poll.unregister(p.fd)
+        p.sock.close()
+        try:
+            os.kill(p.pid, signal.SIGKILL)
+            os.waitpid(p.pid, 0)
+        except (ProcessLookupError, ChildProcessError):
+            pass
+
+    def kill(self) -> None:
+        """Kill the solves that run; collect() gives what they printed."""
+        for p in self.procs:
+            if p is not None:
+                p.out.append(_frame(None))
+        self.flush()
+
+    def close(self) -> None:
+        """End the launchers (and what they run)."""
+        procs, self.procs = [p for p in self.procs if p is not None], []
+        for p in procs:
+            self.poll.unregister(p.fd)
+            p.sock.close()
+        end = time.monotonic() + 5.0
+        for p in procs:
+            try:
+                while not os.waitpid(p.pid, os.WNOHANG)[0]:
+                    if time.monotonic() > end:
+                        os.kill(p.pid, signal.SIGKILL)
+                    time.sleep(0.005)
+            except (ProcessLookupError, ChildProcessError):
+                pass

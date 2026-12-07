@@ -172,6 +172,7 @@ class Configs(Mapping):
         self._starts: list = []              # the first numbers
         self.size = 0                        # numbers given (a file's number for a configuration known already stands for none)
         self._n = 0                          # configurations
+        self._by_id: list = []               # (id, number) of the small requests', in order
         self._tested: dict = {}              # a selector's part -> (small ones tested, files tested, those that match)
 
     # ---- as a dict ----
@@ -267,6 +268,18 @@ class Configs(Mapping):
             return self._rec[c]
         f, i = self._in_file(n)
         return f.record(i)
+
+    def between(self, lo: str, hi: str) -> int:
+        """The configurations whose id lies between two (both included), as bits."""
+        if len(self._by_id) != len(self._small):
+            self._by_id = sorted((c, n) for n, c in self._small.items())
+        out = bits.pack(n for _, n in self._by_id[bisect_left(self._by_id, (lo, -1)):bisect_right(self._by_id, (hi, self.size))])
+        a, b = int(lo, 16), int(hi, 16)
+        for start, f, _, _ in self._files:
+            i, j = bisect_left(f.ids, a), bisect_right(f.ids, b)
+            if j > i:
+                out |= ((1 << j - i) - 1) << start + i
+        return out
 
     def labelled(self, text: str) -> int:
         """The configurations whose label contains a text (in lower case), as bits."""

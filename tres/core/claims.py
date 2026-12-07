@@ -4,7 +4,13 @@ claims/held-<n>.json is a table of who holds what, in numbered versions; only th
 
   {"version": n, "by": lease, "time": ..., "left": how many lines were taken out so far,
    "runners": {lease: {"runner", "node", "job", "pid", "at": the version that wrote this line,
-   "holds": [attempts], "ready": how many of them wait for a core}}}
+   "holds": [attempts], "ranges": [[slot, round, first, last, how many are not finished]...],
+   "ready": how many of them wait for a core}}}
+
+A range is every attempt of a slot (a problem with settings and a repeat: the first 12 digits of a solve's
+id in a pool of format 2) in that round whose configuration's id lies between two: a runner that solves
+thousands a second holds tens of thousands, which follow one another in the order. It may cover some that
+the runner does not have (others in between): they are only left alone until it is out of the table.
 
 A runner takes solves by writing version n+1: the newest it has read, with its own line changed. Only
 one runner can create a number (create_exclusive: link()), as for the versions of the order; the others
@@ -12,7 +18,7 @@ read the new one and choose again. So a runner that succeeds knew everything the
 solves back the same way. Nothing is written when a solve finishes: its row in results.d/ says so.
 
   - What it holds: the solves it runs, those it has ready to start, and those it finished in the last
-    TAIL_S seconds: by the time one of these leaves the table the other runners, who read results at
+    TAIL_S seconds (a range: all of it, until the last one has been finished that long): by the time one of these leaves the table the other runners, who read results at
     least every RESULTS_S seconds, have read its row. So taking work does not read results files that
     other nodes are writing (on Improv's shared disk that slowed the writers).
   - A runner is live while its status file (rewritten every second, put away as it leaves) carries its
@@ -29,7 +35,7 @@ harm: its first row counts.
 """
 from __future__ import annotations
 
-import collections
+import bisect
 import json
 import os
 import re
@@ -104,6 +110,77 @@ def pbs_job_gone(job_id: str) -> bool | None:
     return None
 
 
+class Chunk:
+    """Attempts taken together that follow one another: one range of the table (or one attempt)."""
+
+    __slots__ = ("attempts", "left", "last")
+
+    def __init__(self, attempts: list, left: set, last: float = 0.0):
+        self.attempts = attempts
+        self.left = left                                 # those not finished
+        self.last = last                                 # when the last one that is was
+
+    def without(self, gone: set) -> list:
+        """What stays when some are handed back."""
+        out, run = [], []
+        for a in [*self.attempts, None]:
+            if a is not None and a not in gone:
+                run.append(a)
+            elif run:
+                out.append(Chunk(run, self.left.intersection(run), self.last))
+                run = []
+        return out
+
+    def range(self) -> list | None:
+        a, b = self.attempts[0], self.attempts[-1]
+        return None if a == b else [a[:12], a[25:], a[12:24], b[12:24], len(self.left)]
+
+
+def chunks(attempts, cuts=()) -> list:
+    """Attempts, in the order they were chosen, as chunks. cuts: those before which others were left out."""
+    out, last = [], {}
+    for a in attempts:
+        k = (a[:12], a[25:]) if len(a) > 25 and a[24] == "@" else a
+        run = last.get(k)
+        if run is not None and len(k) == 2 and a > run[-1] and a not in cuts:
+            run.append(a)
+        else:
+            run = last[k] = [a]
+            out.append(run)
+    return [Chunk(run, set(run)) for run in out]
+
+
+class Held:
+    """The attempts that some lines of the table hold."""
+
+    def __init__(self, lines):
+        self.one: set = set()
+        self.ranges: dict = {}                           # (slot, round) -> [(first, last)...], in order and apart
+        for e in lines:
+            self.one.update(e.get("holds") or ())
+            for slot, rnd, lo, hi, *_ in e.get("ranges") or ():
+                self.ranges.setdefault((slot, rnd), []).append((lo, hi))
+        for k, rs in self.ranges.items():
+            rs.sort()
+            out = [rs[0]]
+            for lo, hi in rs[1:]:
+                if lo <= out[-1][1]:
+                    out[-1] = (out[-1][0], max(hi, out[-1][1]))
+                else:
+                    out.append((lo, hi))
+            self.ranges[k] = out
+
+    def __contains__(self, a: str) -> bool:
+        if a in self.one:
+            return True
+        rs = self.ranges.get((a[:12], a[25:])) if self.ranges else None
+        if rs is None:
+            return False
+        cid = a[12:24]
+        i = bisect.bisect_right(rs, (cid, "~")) - 1
+        return i >= 0 and cid <= rs[i][1]
+
+
 class SolveClaims:
     """One runner's view of who holds what, and its own line in it."""
 
@@ -122,7 +199,9 @@ class SolveClaims:
         self.dropped = False                             # others took us for gone: our line is out of the table
         self.recheck = True                              # read the results before choosing, however new
         self.results_at = float("-inf")                  # when they were last read
-        self._tail: collections.deque = collections.deque()      # (when, attempt) finished lately
+        self._chunks: list = []                          # what our line lists: those and what we finished lately
+        self._in: dict = {}                              # attempt of `mine` -> its chunk
+        self.left_in = None                              # (slot, round, first, last) -> how many of a range are not done
         self._live: dict = {}                            # lease -> (when looked, live?)
         self._gone: dict = {}                            # PBS job -> (when asked, gone?)
         self._known: set = set()                         # lines of runners that had gone, results read since
@@ -166,23 +245,31 @@ class SolveClaims:
                 self.version, self.table = n, table
                 if self.mine and self.lease not in self.table:
                     self.dropped = True
-                    self.mine = set()
+                    self.mine, self._in = set(), {}
+                    self._chunks = [x for ch in self._chunks for x in ch.without(ch.left)]
             break
         self.looked = self.clock()
         self.stats["ms"] += 1000 * (time.perf_counter() - t0)
 
-    def publish(self, holds: list, ready: int, based_on: int) -> bool:
+    def publish(self, holds: list, ready: int, based_on: int, cuts=()) -> bool:
         """Write version `based_on` + 1, in which this runner holds `holds` (`ready` of them waiting for
-        a core), chosen from what version `based_on` says. False: another runner wrote that version first,
-        or what it was chosen from is out of date (look, read the results if need be, choose again)."""
+        a core; new ones in the order they were chosen, cuts: those before which others were left out),
+        chosen from what version `based_on` says. False: another runner wrote that version first, or
+        what it was chosen from is out of date (look, read the results if need be, choose again)."""
         if based_on != self.version or (self.need_results() and not self.mine.issuperset(holds)):
             return False
         t0 = time.perf_counter()
         now = self.clock()
-        while self._tail and now - self._tail[0][0] > TAIL_S:
-            self._tail.popleft()
+        want, mine = set(holds), []
+        for ch in self._chunks:
+            if not ch.left <= want:
+                mine += ch.without(ch.left - want)       # some are handed back
+            elif ch.left or now - ch.last <= TAIL_S:
+                mine.append(ch)
+        mine += chunks([a for a in holds if a not in self.mine], cuts)
+        ranges = [ch.range() for ch in mine]
         line = {"runner": self.runner, "node": self.node, "job": self.job, "pid": self.pid, "at": self.version + 1, "ready": int(ready),
-                "holds": [*holds, *(a for _, a in self._tail)]}
+                "holds": [ch.attempts[0] for ch, r in zip(mine, ranges) if r is None], "ranges": [r for r in ranges if r is not None]}
         there = {k: e for k, e in self.table.items() if k != self.lease}
         table = {k: e for k, e in there.items() if self.live(k, e)}                              # those gone leave it
         left = max(self.left, 0) + len(there) - len(table)
@@ -194,7 +281,8 @@ class SolveClaims:
             self.path(n).unlink(missing_ok=True)         # so slow that newer versions came, and this number had gone
             ok = False
         if ok:
-            self.version, self.table, self.left, self.mine, self.dropped = n, table, left, set(holds), False
+            self.version, self.table, self.left, self.mine, self.dropped = n, table, left, want, False
+            self._chunks, self._in = mine, {a: ch for ch in mine for a in ch.left}
             self.looked = self.clock()
             self._clean()
         self.stats["taken" if ok else "lost"] += 1
@@ -270,13 +358,20 @@ class SolveClaims:
             self.recheck = True
         return ok
 
-    def others(self, ask: bool = False) -> set:
+    def others(self, ask: bool = False) -> Held:
         """Every attempt another live runner holds."""
-        out: set = set()
-        for k, e in self.table.items():
-            if k != self.lease and self.live(k, e, ask):
-                out.update(e.get("holds") or ())
-        return out
+        return Held([e for k, e in self.table.items() if k != self.lease and self.live(k, e, ask)])
+
+    def others_hold(self) -> int:
+        """How many attempts other live runners list, at most."""
+        return sum(len(e.get("holds") or ()) + sum(r[4] for r in e.get("ranges") or ()) for k, e in self.table.items() if k != self.lease and self.live(k, e))
+
+    def _undone(self, line: dict, done) -> int:
+        """How many of the attempts a line lists are not done."""
+        n = sum(1 for a in line.get("holds") or () if a not in done)
+        for *r, left in line.get("ranges") or ():
+            n += left if self.left_in is None else min(left, self.left_in(*r))
+        return n
 
     def runners(self) -> int:
         """How many live runners hold work, this one included."""
@@ -284,7 +379,7 @@ class SolveClaims:
 
     def others_ready(self, done) -> int:
         """Solves other live runners hold beyond what their cores can run (they may hand them back)."""
-        return sum(min(int(e.get("ready") or 0), sum(1 for a in e.get("holds") or () if a not in done))
+        return sum(min(int(e.get("ready") or 0), self._undone(e, done))
                    for k, e in self.table.items() if k != self.lease and self.live(k, e))
 
     def need_results(self) -> bool:
@@ -297,7 +392,12 @@ class SolveClaims:
     def finished(self, attempt: str) -> None:
         """This runner finished an attempt it held, and its row is written."""
         self.mine.discard(attempt)
-        self._tail.append((self.clock(), attempt))
+        ch = self._in.pop(attempt, None)
+        if ch is None:                                   # others took us for gone meanwhile
+            ch = Chunk([attempt], set())
+            self._chunks.append(ch)
+        ch.left.discard(attempt)
+        ch.last = self.clock()
 
     def _holder_gone(self, rec) -> bool:
         """The claim's holder is known to have ended: an earlier run of this same PBS job (it
@@ -362,7 +462,7 @@ class SolveClaims:
         by = {}
         for k, e in self.table.items():
             if k != self.lease and self.live(k, e):
-                n = sum(1 for a in e.get("holds") or () if a not in done)
+                n = self._undone(e, done)
                 if n:
                     by[e.get("runner")] = by.get(e.get("runner"), 0) + n
         if by:

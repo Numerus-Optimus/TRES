@@ -5,7 +5,8 @@
 Pending solves wait in a ranked list that is rebuilt whenever new requests or a new version of the
 order appear (noticed within about a second). Whenever a core is free and this runner has nothing
 ready for it, it takes the best-ranked solves no other runner holds (tres/core/claims.py): as many as
-it has free cores, and a few seconds of work more while plenty is left. So a solve moved to the top of
+it has free cores, and a few seconds of work more while plenty is left. Its launchers (tres/core/launch.py:
+processes, one for every 8 cores) run them; this process chooses, and writes the pool's files. So a solve moved to the top of
 the Queue is the next to start, on whichever runner frees a core first: when the order changes, every
 runner hands back what it has not started. A running solve is never interrupted by a change of order.
 See plans/run_queue.md ("Running") and plans/split_by_solve.md.
@@ -29,21 +30,23 @@ import signal
 import sys
 import threading
 import time
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
+from . import bits
 from . import claims as claims_mod
-from .pool import (LiveSlot, LogArchive, Pool, PoolError, ResultWriter, append_event, cpu_model,
+from .launch import ENDED, Launchers
+from .pool import (LogArchive, Pool, PoolError, ResultWriter, append_event, cpu_model,
                    git_state, iso, job_name, node_name, open_pool_file, read_statuses, register_pool,
                    retire_runner, runner_key, write_atomic)
 from .priority import FEATURES, Priority, Ranking
 from .problem_sets import problem_hash
-from .solving import result_fields, split_preset
-from .uno_runner import kill_running, run_uno, uno_build_id
+from .solving import split_preset
+from .uno_runner import uno_build_id
 from .utils import REPO_ROOT
 
-PER_SOLVE_ENV = {"OPENBLAS_NUM_THREADS": "1", "OMP_CANCELLATION": "TRUE"}
-SETTLE_S = 3.0            # after the order changed, the others are handing back: take nothing ahead
+AHEAD_MAX = 50_000        # solves taken ahead, at most (in a pool of format 1: four for each core)
+LOOK_S = 0.1              # how often the folders of requests and of the order are looked at
+SETTLE_S = 3.0            # after the order changed, others may be handing back: take nothing ahead
 TRIES = 20                # to take solves, when others take some at the same moment
 HOLD_ON_S = 15.0          # with nothing to do, wait this long for what others may hand back
 
@@ -95,6 +98,32 @@ def default_cores(layout=None) -> int:
     return len(cores) if kind == "hybrid" else max(1, len(cores) - 1)
 
 
+class Rate:
+    """How many solves finished lately."""
+
+    KEEP_S = 600
+
+    def __init__(self):
+        self._by: collections.deque = collections.deque()        # [second, how many]
+
+    def add(self, n: int = 1, now: float | None = None) -> None:
+        t = int(time.time() if now is None else now)
+        if self._by and self._by[-1][0] == t:
+            self._by[-1][1] += n
+        else:
+            self._by.append([t, n])
+            while self._by[0][0] < t - self.KEEP_S:
+                self._by.popleft()
+
+    def within(self, seconds: float) -> int:
+        t, n = time.time() - seconds, 0
+        for at, k in reversed(self._by):
+            if at < t:
+                break
+            n += k
+        return n
+
+
 # --------------------------------------------------------------------------- #
 # The runner
 # --------------------------------------------------------------------------- #
@@ -102,12 +131,13 @@ class Runner:
     def __init__(self, pool: Pool, *, cores: int | None = None, poll: float = 5.0,
                  idle_exit: float = 0.0, pause_limit: float = 900.0,
                  max_solves: int | None = None, pin: bool = True, shared: bool = False,
-                 claim_opts: dict | None = None, claim_ahead: float = 5.0, verbose: bool = True):
+                 claim_opts: dict | None = None, claim_ahead: float = 5.0, verbose: bool = True,
+                 launchers: int | None = None):
         self.pool = pool.require()
         self.layout = core_layout()
         self.cores = int(cores) if cores else default_cores(self.layout)
         self.poll, self.idle_exit, self.pause_limit = float(poll), float(idle_exit), float(pause_limit)
-        self.max_solves, self.pin, self.verbose = max_solves, pin, verbose
+        self.max_solves, self.pin, self.verbose, self.n_launchers = max_solves, pin, verbose, launchers
         self.node, self.job = node_name(), job_name()
         self.key = runner_key(self.node, self.job)
         # Claims are always on: a runner that ignored them could solve, a second time, what another
@@ -115,9 +145,11 @@ class Runner:
         # --shared flag; it changes nothing.
         self.claims = claims_mod.SolveClaims(pool, self.node, self.job, **(claim_opts or {}))
         self.claim_ahead = float(claim_ahead)
-        self.ready: list = []            # attempts held and not started, best first
+        self.ready: collections.deque = collections.deque()      # attempts held and not started, best first
+        self.picked: dict = {}           # of these: attempt -> its tier's name
         self.ready_at = 0.0              # when they were taken
         self.failed: set = set()         # attempts that failed here, inside TRES: not again before a new ranking
+        self.unlucky: set = set()        # attempts whose launcher died: once more
         self.reranked = 0.0              # when the order or the work last changed
         self.lost = False                # others took solves first, every time: not "nothing left"
         self.prio = Priority(pool)
@@ -125,10 +157,10 @@ class Runner:
         self.terminating = False
         self.interrupted = False
         self.started = 0
-        self.done_times: collections.deque = collections.deque(maxlen=10000)
-        self.running: dict = {}          # future -> info
+        self.rate = Rate()
+        self.running: dict = {}          # number (the `started`-th solve) -> info
         self.free_slots = list(range(self.cores))
-        self.slots = {i: LiveSlot(pool, i, self.node, self.job) for i in range(self.cores)}
+        self._dir_stamp, self._dir_at = None, 0.0
         self.blocked: dict = {}          # problem sha or settings key -> reason
         self.paths: dict = {}            # problem sha -> Path on this machine
         self.version: dict = {}
@@ -189,7 +221,7 @@ class Runner:
         if rerank or force or self.ranking is None:
             first = self.prio.read_first(self.version.get("first"))
             self.ranking = Ranking(self.work, self.version, self.pool.seed, first)
-            self.ready = []              # handed back (_hand_back), and chosen again by the new order
+            self.ready.clear()           # handed back (_hand_back), and chosen again by the new order
         return rerank or new_results
 
     def _read_results(self) -> bool:
@@ -202,18 +234,21 @@ class Runner:
         return [i["attempt"] for i in self.running.values()]
 
     def _dirs_changed(self) -> bool:
-        """Whether requests.d/ or priority.d/ changed since the last look (a stat each, about
-        once a second). New requests and new versions of the order are files created in them,
+        """Whether requests.d/ or priority.d/ changed since the last look (a stat each, every
+        LOOK_S). New requests and new versions of the order are files created in them,
         so runners notice them within about a second without any signal; qsig with SIGUSR1
         killed a job on LCRC Improv (2026-12-05), so nothing should rely on signals."""
-        stamp = []
+        now = time.monotonic()
+        if now - self._dir_at < LOOK_S:
+            return False
+        stamp, self._dir_at = [], now
         for d in ("requests.d", "priority.d"):
             try:
                 st = os.stat(self.pool.path(d))
                 stamp.append((st.st_mtime_ns, st.st_size))
             except OSError:
                 stamp.append(None)
-        changed = getattr(self, "_dir_stamp", None) not in (None, stamp)
+        changed = self._dir_stamp not in (None, stamp)
         self._dir_stamp = stamp
         return changed
 
@@ -259,35 +294,15 @@ class Runner:
                 cpus.add(self.layout[0][i][0])
         cfg = self.work.configs.at(n)
         preset, opts = split_preset(cfg["options"])
-        live = self.slots[slots[0]]
-        prob = self.work.problems[slot.sha]
-        live.start(f"# attempt {attempt} problem {prob['name']} config {cfg['label']} "
-                   f"threads {need} node {self.node} job {self.job} started {iso()}")
-        lines: list = []
-
-        def on_line(line):
-            lines.append(line)
-            live.write(line)
-
-        def on_start(pid):
-            if self.pin and cpus:
-                os.sched_setaffinity(pid, cpus)
-
-        env = {**PER_SOLVE_ENV, "OMP_NUM_THREADS": str(need)}
-        path = self.problem_path(slot.sha)
-        binary = self.binaries[st["uno"]]
-        info = {"attempt": attempt, "slots": slots, "started": iso(), "t0": time.time(),
-                "lines": lines, "problem": prob["name"], "sha": slot.sha,
-                "config": cfg["label"], "tier": self.ranking.tier_name(attempt)}
-
-        def job():
-            return run_uno(path, options=opts, preset=preset, uno_bin=binary,
-                           time_limit=st["time_limit"], env=env, on_line=on_line,
-                           on_start=on_start, capture_stdout=True)
-
-        fut = self.executor.submit(job)
-        self.running[fut] = info
+        name, at = self.work.problems[slot.sha]["name"], iso()
         self.started += 1
+        self.running[self.started] = {"attempt": attempt, "slots": slots, "started": at, "problem": name, "config": cfg["label"],
+                                      "tier": self.picked.get(attempt) or self.ranking.tier_name(attempt)}
+        self.launchers.submit({
+            "no": self.started, "slot": slots[0], "cpus": cpus if self.pin else None, "threads": need, "path": str(self.problem_path(slot.sha)),
+            "options": opts, "preset": preset, "uno": self.binaries[st["uno"]], "time_limit": st["time_limit"],
+            "head": f"# attempt {attempt} problem {name} config {cfg['label']} threads {need} node {self.node} job {self.job} started {at}",
+            "ids": self.pool._id_fields(self.work, attempt, (slot, n), node=self.node, job=self.job, started=at, finished="", cpu=self.cpu, commit=self.commit)})
         return True
 
     # ---- taking solves (tres/core/claims.py) ----
@@ -301,44 +316,68 @@ class Runner:
                 return
             a = self.ready[0]
             if a in self.work.done:              # finished elsewhere meanwhile
-                self.ready.pop(0)
+                self.ready.popleft()
                 continue
             if not self.start(a):
                 return                           # strict order: wait for enough free cores
-            self.ready.pop(0)
+            self.ready.popleft()
 
     def _enough(self) -> bool:
         return self.max_solves is not None and self.started >= self.max_solves
 
     def _rate(self) -> float:
         """Solves finished a second, over the last 10 s."""
-        now, n = time.time(), 0
-        for t in reversed(self.done_times):
-            if now - t > 10.0:
-                break
-            n += 1
-        return n / min(10.0, max(1.0, now - self.t_start))
+        return self.rate.within(10.0) / min(10.0, max(1.0, time.time() - self.t_start))
 
-    def _pick(self, ask: bool = False) -> list:
+    def _held_by(self, others):
+        """slot -> those of its solves that others hold, as bits: the ranges only, so that a long one need
+        not be gone through solve by solve."""
+        memo: dict = {}
+
+        def held(slot) -> int:
+            x = memo.get(slot)
+            if x is None:
+                x = 0
+                for lo, hi in others.ranges.get((slot.id, slot.rounds[0].name), ()) if len(slot.rounds) == 1 else ():
+                    x |= self.work.configs.between(lo, hi)
+                memo[slot] = x
+            return x
+        return held if others.ranges else None
+
+    def _pick(self, ask: bool = False) -> tuple[list, set]:
         """The best-ranked attempts no live runner holds, as many as this runner should take now: enough
         for its free cores (k); and while plenty is left, a few seconds of work ahead, but never more
         than its share of half of what is free in the best one's tier (the solves placed by hand are a
-        tier), so that a few placed first, or the last ones, are not held by a runner with no core free."""
-        k = len(self.free_slots)
+        tier), so that a few placed first, or the last ones, are not held by a runner with no core free.
+        And those of them before which others were left out (tres.core.claims)."""
+        k, few = len(self.free_slots), 4 * self.cores
         ahead = 0
-        if self.max_solves is None and time.time() - self.reranked > SETTLE_S:
-            ahead = min(4 * self.cores, int(self.claim_ahead * self._rate()))
+        if self.max_solves is None and (time.time() - self.reranked > SETTLE_S or self.claims.runners() == 1):
+            ahead = min(few if self.work.fmt < 2 else max(few, AHEAD_MAX), int(self.claim_ahead * self._rate()))
         most, share = k + ahead, 2 * self.claims.runners()
         others, mine = self.claims.others(ask), {*self._running(), *self.ready}
         picks, cores, tier, free = [], 0, None, 0          # free: attempts of the best tier seen free
-        for t, a, slot in self.ranking.run(self.runnable):
+        left, cuts, last = {}, set(), {}                   # slot -> its solves left to run, when chosen from; its last one picked
+        for t, a, slot, n in self.ranking.run(self.runnable, self._held_by(others)):
             if a in others or a in mine or a in self.failed:
                 continue
             if cores < most:
-                n = max(1, int(self.work.settings[slot.skey]["threads"]))
-                picks.append((a, n))
-                cores += n
+                need = max(1, int(self.work.settings[slot.skey]["threads"]))
+                picks.append((a, need, t))
+                cores += need
+                before = last.get(slot, n)
+                if n > before + 1:
+                    if slot not in left:
+                        x = slot.pend()
+                        left[slot] = x.to_bytes((x.bit_length() + 7) >> 3, "little")
+                    if bits.between(left[slot], before + 1, n):
+                        cuts.add(a)
+                last[slot] = n
             elif not ahead or free >= share * most:
+                break
+            elif ahead > few:                              # (too many to look at each)
+                theirs = len(mine) + self.claims.others_hold()
+                free = max(free, self.ranking.left_in(tier, share * most + theirs, self.runnable) - theirs)
                 break
             tier = t if tier is None else tier
             if t == tier:
@@ -346,12 +385,18 @@ class Runner:
             elif cores >= most:
                 break
         limit, out, got = max(k, min(most, free // share)), [], 0
-        for a, n in picks:
+        if self.max_solves is not None:
+            picks = picks[:max(0, self.max_solves - self.started)]
+        self.picked, names = {}, {}
+        for a, need, t in picks:
             if got >= limit:
                 break
             out.append(a)
-            got += n
-        return out if self.max_solves is None else out[:max(0, self.max_solves - self.started)]
+            got += need
+            if t not in names:
+                names[t] = self.ranking._tier_name(t)
+            self.picked[a] = names[t]
+        return out, cuts
 
     def _take(self) -> bool:
         """Take the next solves; whether there were any."""
@@ -364,7 +409,7 @@ class Runner:
             c.look()
             if c.need_results():
                 self._read_results()
-            v, picks = c.version, self._pick(ask)
+            v, (picks, cuts) = c.version, self._pick(ask)
             if c.need_results():                 # a runner was found gone: what it finished, first
                 continue
             if not picks:
@@ -372,8 +417,8 @@ class Runner:
                     return False
                 ask = True                       # about to have nothing to do: are the others really there?
                 continue
-            if c.publish(self._running() + picks, max(0, len(picks) - len(self.free_slots)), v):
-                self.ready, self.ready_at = picks, time.time()
+            if c.publish(self._running() + picks, max(0, len(picks) - len(self.free_slots)), v, cuts):
+                self.ready, self.ready_at = collections.deque(picks), time.time()
                 return True
             time.sleep(random.uniform(0, 0.02 * (i + 1)))
         self.lost = True
@@ -382,7 +427,8 @@ class Runner:
     def _if_dropped(self) -> None:
         """It hung, and others took it for gone: what it had not started may be theirs now."""
         if self.claims.dropped:
-            self.ready, self.claims.dropped = [], False
+            self.ready.clear()
+            self.claims.dropped = False
 
     def _hand_back(self) -> None:
         """Hand back what this runner holds and will not start now: what was ready when the order
@@ -391,41 +437,40 @@ class Runner:
         self._if_dropped()
         if self.ready and time.time() - self.ready_at > max(2.0, 2 * self.claim_ahead):
             keep = 1 if self.free_slots else 0   # one that waits for more free cores stays
-            self.ready, self.ready_at = self.ready[:keep], time.time()
-        holds = self._running() + self.ready
+            self.ready, self.ready_at = collections.deque(list(self.ready)[:keep]), time.time()
+        if len(c.mine) == len(self.running) + len(self.ready):       # (as nearly always: these are the ones)
+            return
+        holds = self._running() + list(self.ready)
         if not c.mine.issubset(holds) and not c.publish(holds, len(self.ready), c.version):
             c.look()                             # another runner wrote first: the next time round
 
     # ---- results ----
-    def finish(self, fut) -> None:
-        info = self.running.pop(fut)
-        for i in info["slots"]:
-            self.free_slots.append(i)
+    def collect(self, timeout: float) -> None:
+        """Record the solves that ended, waiting up to `timeout` seconds for one."""
+        done, rows, logs = [], [], []
+        for no, category, row, log, error in self.launchers.collect(timeout):
+            info = self.running.pop(no)
+            self.free_slots += info["slots"]
+            attempt = info["attempt"]
+            if error is not None:         # inside TRES: record nothing, keep pending
+                if not self.terminating:
+                    (self.unlucky if error == ENDED and attempt not in self.unlucky else self.failed).add(attempt)
+                    self.event("solve-error", attempt=attempt, error=error)
+                continue
+            logs.append((attempt, log, "interrupted" if self.terminating else "finished"))
+            if not self.terminating:
+                done.append(attempt)
+                rows.append(row)
         self.free_slots.sort()
-        live = self.slots[info["slots"][0]]
-        attempt = info["attempt"]
-        try:
-            res = fut.result()
-        except Exception as exc:          # an internal error: record nothing, keep pending
-            live.finish(f"error {exc}")
-            self.failed.add(attempt)
-            self.event("solve-error", attempt=attempt, error=str(exc)[:200])
-            return
-        text = "$ " + " ".join(res.cmd or []) + "\n\n" + (res.stdout or "".join(info["lines"]))
-        if self.terminating:
-            self.archive.append(attempt, text, "interrupted")
-            live.finish("interrupted")
-            return
-        row = result_fields(res)
-        row.update(self.pool._id_fields(self.work, attempt, node=self.node, job=self.job,
-                                        started=info["started"], finished=iso(), cpu=self.cpu,
-                                        commit=self.commit))
-        self.writer.write(row)
-        self.archive.append(attempt, text, "finished")
-        live.finish(row["category"])
-        self.work.mark_done(attempt, row)
-        self.done_times.append(time.time())
-        self.claims.finished(attempt)
+        if rows:
+            self.writer.write_text("".join(rows))
+        if logs:
+            self.archive.append(logs)
+        for attempt in done:
+            self.work.mark_done(attempt, {})
+            self.claims.finished(attempt)
+        if done:
+            self.rate.add(len(done))
 
     # ---- status ----
     def counts(self) -> dict:
@@ -451,8 +496,8 @@ class Runner:
         if state == self.last_state and now - self.status_at < 1.0:
             return
         self.status_at = now
-        recent = [t for t in self.done_times if now - t <= 600]
-        rate = len(recent) / (min(600.0, now - self.t_start) / 60.0) if recent and now > self.t_start else 0.0
+        recent = self.rate.within(600.0)
+        rate = recent / (min(600.0, now - self.t_start) / 60.0) if recent and now > self.t_start else 0.0
         counts = self.counts()
         eta = (counts["pending"] / rate * 60.0) if rate > 0 else None
         st = {"runner": self.key, "node": self.node, "job": self.job, "pid": os.getpid(), "user": getpass.getuser(),
@@ -485,11 +530,11 @@ class Runner:
 
     # ---- main loop ----
     def check_others(self) -> None:
-        """Runners of TRES before 2026-12-07 claimed whole problems and would not see this one's claims."""
-        old = [st.get("runner") for st in read_statuses(self.pool)
-               if st.get("state") != "exited" and not st.get("silent") and not st.get("lease") and st.get("runner") != self.key]
+        """Runners of older TRES (before 2026-12-08) would not see all this one's claims."""
+        old = [st.get("runner") for st in read_statuses(self.pool) if st.get("state") != "exited" and not st.get("silent")
+               and not (st.get("lease") and "claim-ranges" in (st.get("features") or ())) and st.get("runner") != self.key]
         if old:
-            msg = f"{', '.join(map(str, old[:3]))} run{'s' if len(old) == 1 else ''} older TRES, which claims whole problems: drain {'it' if len(old) == 1 else 'them'} first"
+            msg = f"{', '.join(map(str, old[:3]))} run{'s' if len(old) == 1 else ''} older TRES, which would run the same solves: drain {'it' if len(old) == 1 else 'them'} first"
             self.event("error", error=msg)
             raise PoolError(msg)
 
@@ -499,15 +544,22 @@ class Runner:
         self.commit = git_state()
         self.t_start = time.time()
         self.started_iso = iso()
+        self.launchers = Launchers(self.pool, self.cores, self.node, self.job, self.n_launchers)      # before anything large is read: it forks
+        try:
+            return self._run()
+        finally:
+            self.launchers.close()
+
+    def _run(self) -> int:
         self.work = self.pool.work(bits=True)
+        self.claims.left_in = self.work.left_in
         self.writer = ResultWriter(self.pool, self.node, self.job)
         self.archive = LogArchive(self.pool, self.node, self.job)
         signal.signal(signal.SIGUSR1, self._on_usr1)
         signal.signal(signal.SIGTERM, self._on_term)
         signal.signal(signal.SIGINT, self._on_int)
-        self.executor = ThreadPoolExecutor(max_workers=self.cores)
         self.event("started", cores=self.cores, pid=os.getpid(), cpu=self.cpu[0],
-                   tres_commit=self.commit[0][:12])
+                   tres_commit=self.commit[0][:12], launchers=self.launchers.n)
         register_pool(self.pool)                  # so Mission Control finds it, wherever it is
         self.write_status("starting")             # before it can hold anything: its lease
         cleaned = self.claims.start()
@@ -521,8 +573,6 @@ class Runner:
                 now = time.time()
                 if self._dirs_changed():          # a new request or order version: now, not at the poll
                     self.reload.set()
-                for info in self.running.values():
-                    self.slots[info["slots"][0]].poke()
                 if self.reload.is_set() or now - last_refresh >= self.poll:
                     self.reload.clear()
                     self.refresh()
@@ -539,7 +589,7 @@ class Runner:
                 if not (stopping or paused or max_reached):
                     self.fill()
                 else:
-                    self.ready = []
+                    self.ready.clear()
                 self._hand_back()
                 if not self._chained:                # a PBS job with something to do: queue its successor (once)
                     self._chained = True
@@ -581,28 +631,23 @@ class Runner:
                     idle_since = None
                 self.write_status("paused" if paused else "stopping" if stopping else
                                   "idle" if not self.running else "running")
-                if self.running:
-                    done, _ = wait(list(self.running), timeout=0.05 if self.lost else min(self.poll, 1.0),
-                                   return_when=FIRST_COMPLETED)
-                    for fut in done:
-                        self.finish(fut)
-                else:
-                    self.reload.wait(timeout=0.05 if self.lost else min(self.poll, 1.0))
+                self.collect(0.05 if self.lost else min(self.poll, 1.0))
         except PoolError as exc:
             self.event("error", error=str(exc))
             code = 2
             self.exit_reason = "error"
         finally:
-            if self.terminating:
-                kill_running()
-            for fut in list(self.running):
+            end = time.monotonic() + 30
+            while self.running and not self.launchers.broken and time.monotonic() < end:
+                if self.terminating:
+                    self.launchers.kill()            # (again: one may just have been starting)
                 try:
-                    fut.result(timeout=30)
-                except Exception:
-                    pass
-                self.finish(fut)
-            self.executor.shutdown(wait=True)
+                    self.collect(1.0)
+                except PoolError:
+                    break
+            self.launchers.close()
             self.writer.close()
+            self.archive.close()
             self._unchain()
             for leave in (lambda: self.write_status("exited"), lambda: retire_runner(self.pool, self.key), self._tidy):
                 try:

@@ -58,6 +58,11 @@ def rank(x: int, n: int) -> int:
     return count(x & ((1 << n) - 1))
 
 
+def between(b: bytes, lo: int, hi: int) -> bool:
+    """Whether a set (its bytes, the low ones first) has a number from lo to hi - 1."""
+    return bool(int.from_bytes(b[lo >> 3:(hi + 7) >> 3], "little") >> (lo & 7) & ((1 << hi - lo) - 1)) if hi > lo else False
+
+
 class Mask:
     """A set of numbers that does not change, shared by everything that needs it (every problem of a
     request has the same one). A few numbers far apart are kept as a set, not as bits."""

@@ -443,6 +443,12 @@ class Work:
                 "repeat": slot.repeat, "tags": set().union(*(r.tags for r in named)),
                 "rounds": [r.name for r in slot.rounds_of(n)], "requests": [r.id for r in named]}
 
+    def left_in(self, slot_id: str, rnd: str, lo: str, hi: str) -> int:
+        """How many attempts of a round of a slot, their configurations' ids between two, are not done (format 2)."""
+        slot = self._by_id.get(slot_id)
+        r = None if slot is None else slot.round(rnd)
+        return 0 if r is None else bits.count(r.pend() & self.configs.between(lo, hi))
+
     def is_pending(self, sid: str) -> bool:
         """Whether a solve has an attempt left to run."""
         p = self.place(sid)

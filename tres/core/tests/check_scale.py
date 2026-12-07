@@ -61,7 +61,7 @@ def rank():
     cur = prio.current()
     return Ranking(w, cur, pool.seed, prio.read_first(cur.get("first")))
 rk = ms("rank", rank)
-take = lambda k=500: [a for _, a, _ in itertools.islice(rk.run(), k)]
+take = lambda k=500: [a for _, a, *_ in itertools.islice(rk.run(), k)]
 one = ms("take", take)
 ms("counts", rk.counts)
 for a in one: w.mark_done(a, {})

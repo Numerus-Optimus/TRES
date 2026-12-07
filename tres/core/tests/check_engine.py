@@ -222,7 +222,7 @@ def same_order(pool, o, n, rng, make_selector) -> list:
     if (k["pending"], k["parked"], k["by_tier"]) != (len(pend) - len(parked), len(parked), tiers) \
             or k["held"] != sum(o.attempts[a][0] in ro.held for a in parked):
         bad.append(f"counts {k}: {len(pend)} pending, {len(parked)} parked, {tiers}")
-    run = [a for _, a, _ in rn.run()]
+    run = [a for _, a, *_ in rn.run()]
     if len(run) != len(set(run)) or set(run) != set(pend) - set(parked) or run != rn.order(run):
         bad.append("what runs, and when")
     return bad

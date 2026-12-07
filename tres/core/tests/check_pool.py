@@ -743,7 +743,7 @@ def shared_pools(c: Checks, tmp: Path) -> None:
     c("a pool made in a setgid folder is shared with its group", sp.meta().get("share") == "group" and sp.shared)
     sp.add_request(probs, CFGS, tags=["s"])
     Priority(sp).apply(op_first({"tags": ["s"]}), via="check", change="first s")
-    r = cli("run", sp.root, "--cores", 2, "--poll", 0.2, "--quiet")
+    r = cli("run", sp.root, "--cores", 2, "--poll", 0.2, "--quiet", env={"FAKE_UNO_TIMES": "sa=0.9"})      # (long enough to have live output)
     rd = cli("drain", sp.root, "--job", "somejob")
     build_report(sp, "s", {"tags": ["s"]})
     bad_f, bad_d = modes(sp.root)

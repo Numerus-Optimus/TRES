@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
 
 from tres.core import uno_runner
+from tres.core.launch import ENDED
+from tres.core.pool import LogArchive, Pool, read_events, read_statuses
+from tres.core.tests.check_pool import REPO, cli, make_problems, rows, start_runner, wait_for
 from tres.core.uno_runner import run_uno
 from tres.ui.tests.common import Checks, main_for
 
@@ -18,6 +23,9 @@ def run(ctx) -> Checks:
     with tempfile.TemporaryDirectory(prefix="tres-launch-") as tmp:
         tmp = Path(tmp)
         one_solve(c, tmp)
+        launchers(c, tmp)
+        dying(c, tmp)
+        cost(c, tmp)
     return c
 
 
@@ -89,6 +97,136 @@ def one_solve(c, tmp: Path) -> None:
         why = type(e).__name__
     script(Path(quick), 'echo back\n' + ended)
     c("... one that has gone is an error, not another UNO; back, it runs", why == "FileNotFoundError" and run_uno(nl, uno_bin=quick, capture_stdout=True).stdout.startswith("back"), why)
+
+
+# --------------------------------------------------------------------------- #
+UNO = """if [ $# -eq 0 ]; then echo "Uno 2.9.3"; exit; fi
+n=$(basename "$1" .nl)
+case $n in slow*) t=${SLOW:-30};; *) t=${QUICK:-0.02};; esac
+echo "hello from $n $$"
+sleep $t
+grep Cpus_allowed_list /proc/self/status
+echo "Optimization status: Success"
+echo "Solution status: Feasible KKT point"
+"""
+
+
+def a_pool(tmp: Path, name: str, problems: list, n: int) -> Pool:
+    pool = Pool.init(tmp / name, uno_bin=script(tmp / f"uno-{name}", UNO), seed=1)
+    pool.add_request(make_problems(tmp / f"pr-{name}", problems), [(None, {"preset": "ipopt", "max_iterations": 1000 + i}) for i in range(n)], tags=["t"])
+    return pool
+
+
+def started(pool, *args, env=None):
+    """A runner's process; and, once they run solves, its launchers' ids."""
+    p = start_runner(pool.root, *args, env=env)
+    kids = lambda: [int(x) for x in subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True).stdout.split()]
+    wait_for(lambda: any(s.get("running") for s in read_statuses(pool)), 20, 0.02)
+    return p, kids()
+
+
+def solving(pool) -> list:
+    """The processes of a pool's UNO."""
+    return [int(x) for x in subprocess.run(["pgrep", "-f", str(pool.root.parent / f"uno-{pool.root.name}")], capture_output=True, text=True).stdout.split()]
+
+
+def launchers(c, tmp: Path) -> None:
+    pool = a_pool(tmp, "many", ["a", "b", "c"], 200)
+    r = cli("run", pool.root, "--cores", 40, "--quiet", "--pin", "none")
+    rs, ev = rows(pool), read_events(pool)
+    c("a runner with 40 cores has 5 launchers: every solve once, with its output", r.returncode == 0 and len(rs) == len({x["attempt"] for x in rs}) == 600
+      and [e["launchers"] for e in ev if e["event"] == "started"] == [5] and {x["category"] for x in rs} == {"solved"}, (r.returncode, r.stderr[-300:], len(rs), ev[:2]))
+    logs = [LogArchive.find(pool, x["attempt"]) for x in rs[::60]]
+    c("... its log kept, packed", all(len(g) == 1 and g[0][1] == "finished" and f"hello from {x['problem']} " in g[0][2] and g[0][2].startswith("$ ") for g, x in zip(logs, rs[::60])), logs[:1])
+    c("... a solve that ends at once has no live output on the disk", not list(pool.path("live.d").rglob("*.log")))
+    old = threading.active_count()
+    c("... nothing is left running", not solving(pool) and threading.active_count() == old, solving(pool))
+
+    cores = os.sched_getaffinity(0)
+    if len(cores) >= 4:
+        pool = a_pool(tmp, "pin", ["p"], 24)
+        cli("run", pool.root, "--cores", 2, "--quiet", env={"QUICK": "0.1"})
+        on = {next(ln.split(":")[1].strip() for ln in LogArchive.find(pool, x["attempt"])[0][2].splitlines() if ln.startswith("Cpus_allowed_list")) for x in rows(pool)}
+        c("each solve runs on a core of its own", len(on) == 2 and all(x.isdigit() for x in on), on)
+
+    pool = a_pool(tmp, "live", ["slow1", "q"], 1)
+    p, _ = started(pool, "--cores", 1, "--pin", "none", env={"SLOW": "4", "QUICK": "0"})
+    live = lambda: next((f.read_text() for f in pool.path("live.d").rglob("*.log") if "slow1" in f.read_text()), "")
+    ok = wait_for(lambda: "hello from slow1" in live(), 4)
+    c("the live output of a solve that takes longer is there while it runs", ok and live().startswith("# attempt ") and "# ---" not in live(), live())
+    p.wait(30)
+    c("... and says how it ended", "# --- solved" in live(), live()[-80:])
+
+
+def dying(c, tmp: Path) -> None:
+    pool = a_pool(tmp, "lost", ["a", "b"], 60)
+    p, kids = started(pool, "--cores", 24, "--pin", "none", env={"QUICK": "0.3"})
+    had = len(kids)
+    os.kill(kids[0], signal.SIGKILL)
+    p.wait(60)
+    rs, errs = rows(pool), [e for e in read_events(pool) if e["event"] == "solve-error"]
+    c("a launcher that dies is replaced: what it ran is run again, every solve counts once", had == 3 and p.returncode == 0 and len(rs) == len({x["attempt"] for x in rs}) == 120
+      and 1 <= len(errs) <= 8 and all(e["error"] == ENDED for e in errs), (had, p.returncode, len(rs), errs[:2]))
+
+    pool = a_pool(tmp, "dead", ["slow1", "slow2"], 20)
+    p, kids = started(pool, "--cores", 16, "--pin", "none")
+    wait_for(lambda: len(solving(pool)) >= 16, 10)
+    was = solving(pool)
+    p.send_signal(signal.SIGKILL)
+    p.wait()
+    c("a runner that is killed (kill -9) takes its launchers and the solves with it", len(kids) == 2 and len(was) >= 16 and all(gone(x) for x in kids + was), (kids, len(was), solving(pool)))
+
+    pool = a_pool(tmp, "term", ["slow1", "slow2"], 20)
+    p, kids = started(pool, "--cores", 16, "--pin", "none")
+    wait_for(lambda: len(solving(pool)) >= 16, 10)
+    was, t = solving(pool), time.time()
+    for x in [p.pid, *kids, *was[:4]]:                       # (as PBS does at the walltime: everything of the job)
+        os.kill(x, signal.SIGTERM)
+    p.wait(30)
+    t = time.time() - t
+    idx = "".join(f.read_text() for f in pool.path("logs.d").glob("*.idx"))
+    c("SIGTERM to all of a job's processes: it leaves soon, records nothing, keeps what was printed", t < 8 and not rows(pool) and idx.count("\tinterrupted") >= 12 and all(gone(x) for x in kids + was)
+      and [e.get("reason") for e in read_events(pool) if e["event"] == "exited"] == ["sigterm"], (round(t, 1), len(rows(pool)), idx.count("interrupted")))
+
+    pool = a_pool(tmp, "cursed", ["slow1", "slow2"], 20)
+    p, kids = started(pool, "--cores", 8, "--pin", "none")
+    for _ in range(40):
+        for x in [int(x) for x in subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True).stdout.split()]:
+            os.kill(x, signal.SIGKILL)
+        if p.poll() is not None:
+            break
+        time.sleep(0.2)
+    err = [e.get("error", "") for e in read_events(pool) if e["event"] == "error"]
+    left = [e.get("reason") for e in read_events(pool) if e["event"] == "exited"]
+    c("launchers that keep dying: the runner leaves, saying so", p.poll() == 2 and any("keep ending" in x for x in err) and left == ["error"], (p.poll(), err, left))
+    for x in solving(pool):
+        os.kill(x, signal.SIGKILL)
+
+
+def cost(c, tmp: Path) -> None:
+    """What the runner itself does for a solve: choose it, hand it out, record it."""
+    pool = a_pool(tmp, "cost", ["a"], 12_000)                # (more than 5,000: its configurations are in a file)
+    code = """
+import os, sys, time
+from tres.core import dispatch
+from tres.core.pool import Pool, row_text
+class Fake:
+    n, broken = 1, False
+    def __init__(self, *a): self.jobs = []
+    def submit(self, job): self.jobs.append(job)
+    def collect(self, timeout):
+        out, self.jobs = [(j["no"], "solved", row_text({**j["ids"], "category": "solved"}), b"x" * 800, None) for j in self.jobs], []
+        return out
+    def close(self): pass
+dispatch.Launchers = Fake
+r = dispatch.Runner(Pool(sys.argv[1]), cores=127, pin=False, verbose=False)
+t = time.process_time()
+code = r.run()
+print(code, r.started, 1000 * (time.process_time() - t) / r.started)
+"""
+    r = subprocess.run([sys.executable, "-c", code, str(pool.root)], cwd=REPO, capture_output=True, text=True, timeout=120)
+    out = (r.stdout or "0 0 99").split()
+    c("choosing, handing out and recording a solve takes under 0.4 ms (12,000 of them, 127 cores)", out[:2] == ["0", "12000"] and float(out[2]) < 0.4 and len(rows(pool)) == 12_000, (out, r.stderr[-300:]))
 
 
 if __name__ == "__main__":

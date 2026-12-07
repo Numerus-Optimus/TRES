@@ -68,7 +68,7 @@ CONFIG_KEYS = {"ids", "labels", "preset", "where"}
 SETTING_KEYS = {"uno", "time_limit", "threads", "repeat"}
 STAGE_NAME = "stage"
 STAGE_RE = re.compile(r"stage/[0-9a-f]{40}\.csv")
-FEATURES = ("stage", "rerun-solves", "stage-rounds")     # what this TRES's runners understand (their status says so)
+FEATURES = ("stage", "rerun-solves", "stage-rounds", "claim-ranges")     # what this TRES's runners understand (their status says so)
 
 
 def is_stage_entry(sel) -> bool:
@@ -669,9 +669,9 @@ class Ranking:
         return self._slots
 
     # ---- walking the order ----
-    def _walk(self, parked: bool, ok=None):
+    def _walk(self, parked: bool, ok=None, skip=None):
         """(tier, slot, configuration) of the solves with something left to run, in order: those held
-        back (parked) or those that are not. ok(slot): leave a slot out."""
+        back (parked) or those that are not. ok(slot): leave a slot out; skip(slot): these of its solves."""
         self._fresh()
         for sid in self.first_pos:
             p = self.work.place(sid)
@@ -688,16 +688,33 @@ class Ranking:
                     continue
                 x = pend & pl.tiers[t]
                 x = x & pl.parked if parked else x & ~pl.parked
+                if x and skip is not None:
+                    x &= ~skip(slot)
                 if x and (ok is None or ok(slot)):
                     for n in bits.ones(x):
                         yield t + 1, slot, n
 
-    def run(self, ok=None):
-        """(tier, attempt, slot) of what a runner is to run, best first."""
-        for tier, slot, n in self._walk(False, ok):
+    def run(self, ok=None, skip=None):
+        """(tier, attempt, slot, configuration) of what a runner is to run, best first."""
+        for tier, slot, n in self._walk(False, ok, skip):
             for r in sorted(slot.rounds_of(n), key=lambda r: r.name) if len(slot.rounds) > 1 else slot.rounds:
                 if not r.is_done(n):
-                    yield tier, f"{self.work.sid(slot, n)}@{r.name}", slot
+                    yield tier, f"{self.work.sid(slot, n)}@{r.name}", slot, n
+
+    def left_in(self, tier: int, enough: int, ok=None) -> int:
+        """How many solves of a tier (as run() numbers them) are to run; counting stops at `enough`."""
+        self._fresh()
+        if tier == 0:
+            return min(enough, len(self.first_pos))
+        n = 0
+        for slot in self.slots():
+            x = slot.pend()
+            if x and (ok is None or ok(slot)):
+                pl = self.place(slot)
+                n += bits.count(x & pl.tiers[tier - 1] & ~pl.parked)
+                if n >= enough:
+                    break
+        return n
 
     def queue(self):
         """The Queue's solves, in order (ids)."""

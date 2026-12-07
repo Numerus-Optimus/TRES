@@ -26,9 +26,11 @@ from tres.core.pool import Pool, write_atomic
 
 
 class World:
-    def __init__(self, pool: Pool, n: int, rng: random.Random):
-        self.pool, self.rng, self.now = pool, rng, time.time()
-        self.order = [f"{i:016x}@r1" for i in range(n)]
+    """wide: ids as in pools of format 2, of which a runner holds ranges (tidy: it says where others lie in between)."""
+
+    def __init__(self, pool: Pool, n: int, rng: random.Random, wide: bool = False, tidy: bool = True):
+        self.pool, self.rng, self.now, self.tidy = pool, rng, time.time(), tidy
+        self.order = [f"{i // 25:012x}{i * 3:012x}@r{1 + i // 40}" for i in range(n)] if wide else [f"{i:016x}@r1" for i in range(n)]
         self.done: set = set()                  # solves with a result (the truth)
         self.surely: set = set()                # ... by a runner nobody can have taken for gone
         self.sims: list = []
@@ -75,8 +77,8 @@ class Sim:
         self.known = set(self.w.done)
         self.c.results_read()
 
-    def publish(self, holds, ready, based_on) -> bool:
-        ok = self.c.publish(holds, ready, based_on)
+    def publish(self, holds, ready, based_on, cuts=()) -> bool:
+        ok = self.c.publish(holds, ready, based_on, cuts)
         if ok:
             os.utime(self.c.path(self.c.version), (self.w.now, self.w.now))     # on the check's clock
         return ok
@@ -95,11 +97,23 @@ class Sim:
             if self.c.recheck:
                 continue
             have = set(self.running) | set(self.ready)
-            picks = [a for a in self.w.order if a not in self.known and a not in others and a not in have][:k]
+            picks, cuts, between = [], set(), False
+            for a in self.w.order:
+                if a in self.known:
+                    continue
+                if a in others or a in have:
+                    between = True
+                    continue
+                if between and self.w.tidy:
+                    cuts.add(a)
+                between = False
+                picks.append(a)
+                if len(picks) == k:
+                    break
             if not picks:
                 return
             yield
-            if self.publish(self.running + self.ready + picks, len(self.ready) + len(picks), v):
+            if self.publish(self.running + self.ready + picks, len(self.ready) + len(picks), v, cuts):
                 self.ready += picks
                 yield
                 for _ in range(self.w.rng.randint(1, k)):
@@ -146,14 +160,19 @@ def agrees(w: World) -> list:
     """Runners that are there whose solves the newest table does not list."""
     r = SolveClaims(w.pool, "reader", "x", pid=1, clock=w.clock)
     r.look()
-    return [s.name for s in w.sims if s.good and not set(s.running + s.ready) <= set((r.table.get(s.c.lease) or {}).get("holds", []))]
+    out = []
+    for s in w.sims:
+        has = cm.Held([r.table.get(s.c.lease) or {}])
+        if s.good and not all(a in has for a in s.running + s.ready):
+            out.append(s.name)
+    return out
 
 
 def one_run(root: Path, seed: int, steps: int = 220, solves: int = 60) -> tuple[list, int]:
     """One random history; returns what went wrong, and how many files were left."""
     rng = random.Random(seed)
     pool = Pool.init(root, seed=1)
-    w = World(pool, solves, rng)
+    w = World(pool, solves, rng, wide=seed % 3 > 0, tidy=seed % 3 < 2)
     for _ in range(3):
         w.join()
     for _ in range(steps):
@@ -244,7 +263,7 @@ def interleavings(tmp: Path, seeds: range, sabotage: dict | None = None) -> tupl
 # --------------------------------------------------------------------------- #
 # A kill before every file operation in turn
 # --------------------------------------------------------------------------- #
-def _doomed(root: str, t0: float, n: int) -> None:
+def _doomed(root: str, t0: float, n: int, wide: bool) -> None:
     """In a child: a runner that takes, starts, finishes, hands back, takes again and leaves, killed
     (no clean-up) before its n-th file operation."""
     left = [n]
@@ -256,7 +275,7 @@ def _doomed(root: str, t0: float, n: int) -> None:
                 os._exit(9)
             return f(*a, **kw)
         return g
-    w = World(Pool(root), 12, random.Random(0))
+    w = World(Pool(root), 12, random.Random(0), wide)
     w.now, w.count = t0, 500
     s = w.join()
     for mod, names in ((os, ("link", "unlink", "replace", "rename", "chmod")), (tempfile, ("mkstemp",))):
@@ -279,18 +298,18 @@ def _doomed(root: str, t0: float, n: int) -> None:
     os._exit(0)
 
 
-def crashes(tmp: Path) -> tuple[int, list]:
+def crashes(tmp: Path, wide: bool = False) -> tuple[int, list]:
     """(how many kills were tried, what went wrong)."""
     ctx, wrong, n = mp.get_context("fork"), [], 0
     while n < 80:
         n += 1
         with tempfile.TemporaryDirectory(dir=tmp) as d:
             root = Path(d) / "pool"
-            w = World(Pool.init(root, seed=1), 12, random.Random(0))
+            w = World(Pool.init(root, seed=1), 12, random.Random(0), wide)
             by = w.join()                       # a bystander, there throughout
             for _ in by.take(3):
                 pass
-            p = ctx.Process(target=_doomed, args=(str(root), w.now, n))
+            p = ctx.Process(target=_doomed, args=(str(root), w.now, n, wide))
             p.start()
             p.join(30)
             f = root / "done.txt"
@@ -318,11 +337,11 @@ def crashes(tmp: Path) -> tuple[int, list]:
 # --------------------------------------------------------------------------- #
 # Several processes taking from one pool until it is empty
 # --------------------------------------------------------------------------- #
-def _taker(root: str, i: int, n: int, barrier, out) -> None:
+def _taker(root: str, i: int, n: int, barrier, out, wide: bool) -> None:
     pool = Pool(root)
     c = SolveClaims(pool, f"t{i}", "race")
     write_atomic(pool.path("status.d", f"{c.runner}.json"), json.dumps({"lease": c.lease, "state": "running"}))
-    ids = [f"{k:016x}@r1" for k in range(n)]
+    ids = World(pool, n, random.Random(0), wide).order
     got: list = []
     barrier.wait()
     while True:
@@ -345,7 +364,7 @@ def race(tmp: Path, trials: int = 30, procs: int = 4, n: int = 150) -> list:
             root = Path(d) / "pool"
             Pool.init(root, seed=1)
             barrier, q = ctx.Barrier(procs), ctx.Queue()
-            ps = [ctx.Process(target=_taker, args=(str(root), i, n, barrier, q)) for i in range(procs)]
+            ps = [ctx.Process(target=_taker, args=(str(root), i, n, barrier, q, bool(t % 2))) for i in range(procs)]
             for p in ps:
                 p.start()
             got = [q.get(timeout=60) for _ in ps]
