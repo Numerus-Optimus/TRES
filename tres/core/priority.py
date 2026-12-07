@@ -49,6 +49,7 @@ import hashlib
 import io
 import json
 import os
+import random
 import re
 import time
 from pathlib import Path
@@ -168,44 +169,40 @@ class Priority:
     def __init__(self, pool: Pool):
         self.pool = pool
         self.dir = pool.path("priority.d")
-        self._current = None              # (stamp of priority.d, version, errors)
+        self._current = None              # (number of the newest version there is, the one that is valid)
         self._history: dict = {}          # version number -> its history entry (files never change)
 
     def version_files(self) -> list[tuple[int, Path]]:
-        out = []
-        for f in self.dir.glob("*.json"):
-            if f.stem.isdigit():
-                out.append((int(f.stem), f))
-        return sorted(out)
+        try:
+            with os.scandir(self.dir) as it:
+                return sorted((int(e.name[:-5]), self.dir / e.name) for e in it if e.name.endswith(".json") and e.name[:-5].isdigit())
+        except OSError:
+            return []
 
     def load(self, n: int) -> dict:
         return json.loads(self.dir.joinpath(f"{n:06d}.json").read_text())
 
-    def _stamp(self):
-        try:
-            st = os.stat(self.dir)
-            return (st.st_mtime_ns, st.st_size, st.st_nlink)
-        except OSError:
-            return None
-
     def current(self, errors: list | None = None) -> dict:
         """The highest-numbered valid version (EMPTY if none). Invalid ones are skipped and
-        reported in `errors`. Remembered until priority.d/ changes (a new version is a new file
-        there), since validating may read problem sets."""
-        stamp = self._stamp()
-        if self._current is not None and stamp is not None and self._current[0] == stamp:
-            if errors is not None:
-                errors.extend(self._current[2])
-            return copy.deepcopy(self._current[1])
-        errs: list = []
-        v = self._read_current(errs)
-        self._current = (stamp, v, errs)
-        if errors is not None:
-            errors.extend(errs)
-        return copy.deepcopy(v)
+        reported in `errors`."""
+        return self._newest(self.version_files(), errors)
 
-    def _read_current(self, errors: list) -> dict:
-        for n, f in reversed(self.version_files()):
+    def _newest(self, files: list, errors: list | None = None) -> dict:
+        """The newest valid one of these versions. Remembered until there is a newer one, since validating
+        may read problem sets. (Not until the folder's time changes: some kernels set it only every
+        millisecond or more, so two versions can share one time, and the second was never seen.)"""
+        at = files[-1][0] if files else 0
+        have = self._current
+        if have is None or have[0] != at:
+            errs: list = []
+            have = (at, self._read_current(files, errs))
+            if errors is not None:
+                errors.extend(errs)
+            self._current = None if errs else have
+        return copy.deepcopy(have[1])
+
+    def _read_current(self, files: list, errors: list) -> dict:
+        for n, f in reversed(files):
             try:
                 v = json.loads(f.read_text())
             except (OSError, ValueError) as exc:
@@ -236,12 +233,13 @@ class Priority:
     def apply(self, op, *, via: str, change: str, tries: int = 20) -> dict:
         """Apply an operation (current dict -> new dict) as the next version; on a conflict
         re-read and re-apply. Returns the version written."""
-        for _ in range(tries):
-            base_n = self.latest_number()
-            cur = self.current()
-            new = op(copy.deepcopy(cur))
+        for k in range(tries):
+            files = self.version_files()             # (one look: the version this is built on is the newest of them)
+            base_n = files[-1][0] if files else 0
+            new = op(self._newest(files))
             if self._publish(new, base_n, via, change):
                 return self.load(base_n + 1)
+            time.sleep(random.uniform(0, min(.25, .005 * 2 ** k)))
         raise PoolError("could not write a new version of the order (too many concurrent writers)")
 
     def replace(self, new: dict, *, based_on: int | None = None, via: str, change: str,

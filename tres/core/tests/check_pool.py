@@ -183,6 +183,20 @@ def run(ctx) -> Checks:
         v = prio.current(e2)
         c("an invalid version is skipped, the error reported", v["version"] == nums[-1] and e2)
         bad.unlink()
+        # (a kernel may change a folder's time only every few milliseconds: here, not at all)
+        real, st, mine, other = os.stat, os.stat(prio.dir), Priority(pool2), Priority(pool2)
+        os.stat = lambda p, *a, **k: st if str(p) == str(prio.dir) else real(p, *a, **k)
+        try:
+            n0 = mine.current()["version"]
+            other.apply(op_first({"tags": ["theirs"]}), via="check", change="theirs")
+            seen = mine.current()["version"]
+            for _ in range(2):
+                other.apply(op_first({"tags": ["theirs2"]}), via="check", change="theirs2")
+            mine.apply(op_first({"tags": ["mine"]}), via="check", change="mine")
+        finally:
+            os.stat = real
+        got = [t["tags"][0] for t in other.current()["tiers"][:3] if "tags" in t]
+        c("a change of the order is seen, and kept, though the folder's time did not change", seen == n0 + 1 and got == ["mine", "theirs2", "theirs"], (n0, seen, got))
 
         # ---- live output, SIGUSR1, pause, stop, SIGTERM ----
         pool3 = Pool.init(tmp / "p3", uno_bin=binp, seed=9)
@@ -233,16 +247,19 @@ def run(ctx) -> Checks:
           and len({x["attempt"] for x in rs3}) == 18, (len(rs3), r.stderr[-300:]))
         Priority(pool3).apply(op_stop, via="check", change="stop")
         pool3.add_request(make_problems(tmp / "probs3b", ["t0"]), CFGS, tags=["more"])
-        r = cli("run", pool3.root, "--poll", 0.2, "--quiet")
-        c("stop: a runner exits without starting anything",
-          read_events(pool3)[-1].get("reason") == "stop" and len(rows(pool3)) == 18)
+
+        def left(*args) -> str:
+            """Run one; why it left. (Its event is the new one: the last by time may be another's of the same second.)"""
+            old = read_events(pool3)
+            cli("run", pool3.root, "--poll", 0.2, "--quiet", *args)
+            return " ".join(e.get("reason", "") for e in read_events(pool3) if e not in old and e["event"] == "exited")
+        reason = left()
+        c("stop: a runner exits without starting anything", reason == "stop" and len(rows(pool3)) == 18, reason)
         Priority(pool3).apply(op_unpause, via="check", change="unpause")
-        r = cli("run", pool3.root, "--max-solves", 1, "--poll", 0.2, "--quiet")
-        c("--max-solves stops after N solves", len(rows(pool3)) == 19
-          and read_events(pool3)[-1].get("reason") == "max-solves")
+        reason = left("--max-solves", 1)
+        c("--max-solves stops after N solves", len(rows(pool3)) == 19 and reason == "max-solves", reason)
         Priority(pool3).apply(op_park({"tags": ["more"]}), via="check", change="park more")
-        r = cli("run", pool3.root, "--poll", 0.2, "--quiet")
-        reason = read_events(pool3)[-1].get("reason", "")
+        reason = left()
         c("nothing runnable: exits at once, saying only parked solves are left",
           "only parked" in reason, reason)
         t0 = time.time()
