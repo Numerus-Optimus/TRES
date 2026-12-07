@@ -24,6 +24,7 @@ import getpass
 import json
 import os
 import random
+import resource
 import signal
 import sys
 import threading
@@ -608,7 +609,8 @@ class Runner:
                     leave()                              # gone from view (the file kept as the record): what it held is free
                 except Exception:
                     pass
-            self.event("exited", reason=self.exit_reason, solves_started=self.started, claims=self.claims.status())
+            self.event("exited", reason=self.exit_reason, solves_started=self.started, claims=self.claims.status(),
+                       mb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
         return code
 
     def _tidy(self) -> None:
