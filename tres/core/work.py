@@ -1,0 +1,541 @@
+"""A pool's work: every solve asked for, and which are done. No solve has a record (plans/database.md).
+
+A solve = a problem (content hash) x a configuration x settings (UNO build, time limit, threads) x a repeat.
+A request asks for whole products of these, so the work is kept as
+
+  Slot   a problem with settings and a repeat. In it, a configuration is one solve.
+  Round  in a slot, one time its solves were asked for (a normal request joins a solve's earlier round;
+         `--again` starts one, named by its date and time): the configurations asked, and those done, as bits.
+
+An attempt is a solve in a round, "<solve id>@<round>"; it is done when a results row names it. Rows are placed
+by what they say (problem, settings, repeat, configuration, round), not by looking their id up.
+
+`solves` and `attempts` give every solve as a record in a dict, as the engine before this one kept them: for
+small pools, and for the checks. Above BY_HAND solves they refuse. Stdlib only.
+"""
+from __future__ import annotations
+
+import csv
+import json
+import sys
+from collections.abc import Mapping
+
+from . import bits
+from .bits import NONE, Mask
+from .configs import Configs
+from .pool import Done, Pool, PoolError, _complete_lines, _num, solve_id
+
+BY_HAND = 300_000             # more solves than this are never made into records
+FIND_MAX = 1_000_000          # an id of a pool of format 1 is found by making them all, up to this many
+ORPHANS_MAX = 1_000_000       # rows no request names yet, kept to look again when one arrives
+
+
+class Round:
+    __slots__ = ("slot", "name", "again", "asked", "_done", "n_done", "_pend")
+
+    def __init__(self, slot: "Slot", name: str, again: bool):
+        self.slot, self.name, self.again = slot, name, again
+        self.asked, self._done, self.n_done, self._pend = NONE, None, 0, None
+
+    def ask(self, part: Mask) -> None:
+        self.asked = part if not self.asked.count else Mask(self.asked.value | part.value)
+        self._pend = None
+        if isinstance(self._done, set) and not self.asked.few:
+            was, self._done = self._done, None
+            for n in was:
+                self._set(n)
+
+    def _set(self, n: int) -> None:
+        if self._done is None:
+            self._done = set() if self.asked.few else bytearray((self.asked.width + 7) >> 3)
+        if isinstance(self._done, set):
+            self._done.add(n)
+            return
+        i = n >> 3
+        if i >= len(self._done):
+            self._done.extend(bytes((self.asked.width + 7 >> 3) - len(self._done)))
+        self._done[i] |= 1 << (n & 7)
+
+    def is_done(self, n: int) -> bool:
+        d = self._done
+        if d is None:
+            return False
+        if isinstance(d, set):
+            return n in d
+        i = n >> 3
+        return i < len(d) and bool(d[i] >> (n & 7) & 1)
+
+    def mark(self, n: int) -> bool:
+        """Configuration n is done; False if it was already."""
+        if self.is_done(n):
+            return False
+        self._set(n)
+        self.n_done += 1
+        self._pend = None
+        return True
+
+    def done(self) -> int:
+        d = self._done
+        return 0 if d is None else bits.pack(d) if isinstance(d, set) else int.from_bytes(d, "little")
+
+    def pend(self) -> int:
+        """What was asked and is not done."""
+        if self._pend is None:
+            self._pend = self.asked.value & ~self.done()
+        return self._pend
+
+
+class Slot:
+    __slots__ = ("sha", "skey", "repeat", "rounds", "named", "all", "ids")
+
+    def __init__(self, sha: str, skey: str, repeat: int):
+        self.sha, self.skey, self.repeat = sha, skey, repeat
+        self.rounds: list[Round] = []        # in the order requests were read
+        self.named: list = []                # (the request's place in Work.requests, its configurations)
+        self.all = NONE                      # every configuration asked for, in any round
+        self.ids: dict = {}                  # number -> solve id (pools of format 1: a hash, made once)
+
+    def round(self, name: str) -> Round | None:
+        return next((r for r in self.rounds if r.name == name), None)
+
+    def find(self, name: str, n: int) -> Round | None:
+        """The round a row or an attempt means. A request with an older date that arrives late (an import)
+        can rename the round others have worked in: then the first one not started by `--again`, the
+        first not done before others."""
+        hit = None
+        for r in self.rounds:
+            if n in r.asked:
+                if r.name == name:
+                    return r
+                if not r.again and (hit is None or hit.is_done(n)):
+                    hit = r
+        return hit
+
+    def rounds_of(self, n: int) -> list:
+        return [r for r in self.rounds if n in r.asked]
+
+    def latest(self) -> list:
+        """Its rounds, the newest first (by name: their date and time)."""
+        return sorted(self.rounds, key=lambda r: r.name, reverse=True)
+
+    def pend(self) -> int:
+        """The solves with something left to run."""
+        rs = self.rounds
+        if len(rs) == 1:
+            return rs[0].pend()
+        out = 0
+        for r in rs:
+            out |= r.pend()
+        return out
+
+
+class Request:
+    """What the engine keeps of a request."""
+
+    __slots__ = ("id", "round", "again", "tags", "skey", "solves")
+
+    def __init__(self, rid, req: dict, skey: str):
+        self.id, self.round, self.again, self.skey = rid, req["round"], bool(req.get("again")), skey
+        self.tags = frozenset(req.get("tags", []))
+        self.solves = 0                      # how many it names
+
+
+class _Done(Mapping):
+    """The attempts that are done: is one, how many, and what is kept of each."""
+
+    def __init__(self, work: "Work"):
+        self._w = work
+
+    def __contains__(self, attempt) -> bool:
+        return attempt in self._w._records or self._w.is_done(attempt)
+
+    def __len__(self) -> int:
+        return self._w.n_done
+
+    def __getitem__(self, attempt):
+        return self._w._records[attempt]
+
+    def __iter__(self):
+        return iter(self._w._records)
+
+
+class Work:
+    """slim: of each done attempt keep a Done record (Mission Control); bits: keep none (runners); else its
+    whole row (reports)."""
+
+    def __init__(self, pool: Pool, *, read_results: bool = True, slim: bool = False, bits: bool = False):
+        self.pool, self.slim, self.bits = pool, slim or bits, bits
+        self._bindings = pool.uno_bindings()
+        self._mine: set = set()              # attempts this process recorded (mark_done): not duplicates when read back
+        self._reset()
+        self.load_requests()
+        if read_results:
+            self.read_results()
+
+    def _reset(self) -> None:
+        self.problems: dict = {}             # sha -> {"sha", "name", "paths": [..], "names": set()}
+        self.configs = Configs()             # id -> {"label", "options", "preset_match"}
+        self.settings: dict = {}             # key -> {"uno", "build", "time_limit", "threads"}
+        self.slots: dict = {}                # (sha, settings key, repeat) -> Slot
+        self.requests: list[Request] = []
+        self.request_ids: list = []
+        self._request_seen: set = set()      # the same ids, for membership (a list was quadratic)
+        self.rounds: set = set()             # every round named by a request
+        self.errors: list = []
+        self.n_solves = self.n_attempts = self.n_done = 0
+        self.duplicates: dict = {}           # attempt -> extra row count
+        self.version = 0                     # +1 whenever requests or results change it
+        self._records: dict = {}             # attempt -> what is kept of its first row
+        self._orphans: dict = {}             # attempt -> (what its row says, what to keep): no request names it (yet)
+        self._offsets: dict = {}
+        self._headers: dict = {}
+        self._unlinked: set = set()          # UNO labels of requests that no uno.d file links
+        self._where: dict = {}               # a row's own words for its slot -> Slot
+        self._ids: dict = {}                 # solve id -> (Slot, number), as far as asked for
+        self._ids_at = -1
+        self._dicts = (-1, {}, {})
+        self.done = _Done(self)
+
+    # ---- requests ----
+    def load_requests(self) -> int:
+        """Read request files not seen yet; return how many were new."""
+        if self._unlinked and self._unlinked & set(self.pool.uno_bindings()):
+            self._bindings = self.pool.uno_bindings()         # an UNO they name is linked now: their solves have other ids
+            self._reset()
+            self._mine = set()
+            n = self.load_requests()
+            self.read_results()
+            return max(1, n)
+        new = 0
+        for f in self.pool.request_files():
+            if f.stem in self._request_seen:
+                continue
+            try:
+                req = json.loads(f.read_text())
+            except (OSError, ValueError) as exc:
+                self.errors.append(f"unreadable request {f.name}: {exc}")
+                continue
+            self.request_ids.append(f.stem)
+            self._request_seen.add(f.stem)
+            self._add(req, f.stem)
+            new += 1
+        if new:
+            self.version += 1
+            self._where = {}
+            self._adopt()
+        return new
+
+    def skey(self, st: dict) -> str:
+        binding = self._bindings.get(st["uno"])
+        if binding is None:
+            self._bindings = self.pool.uno_bindings()
+            binding = self._bindings.get(st["uno"])
+        build = binding["build"] if binding else f"unlinked:{st['uno']}"
+        return f"{build}|{float(st['time_limit']):g}|{int(st['threads'])}"
+
+    @staticmethod
+    def _items(req: dict):
+        """(problem, config id, config, repeat) for every solve a request names: problems x configs
+        x repeats, or exactly the `solves` it lists (a re-run: "repeats": 0, so older TRES, which
+        knows no `solves`, expands nothing)."""
+        if req.get("solves"):
+            probs = {p["sha1"]: p for p in req["problems"]}
+            for x in req["solves"]:
+                p, c = probs.get(x["problem"]), req["configs"].get(x["config"])
+                if p is not None and c is not None:
+                    yield p, x["config"], c, int(x["repeat"])
+            return
+        for p in req["problems"]:
+            for cid, c in req["configs"].items():
+                for r in range(int(req.get("repeats", 1))):
+                    yield p, cid, c, r
+
+    def _parts(self, req: dict, mask_of):
+        """(problem, repeat, configurations) for what a request names; each (problem, repeat) once."""
+        if req.get("solves"):
+            lists: dict = {}
+            for p, cid, _, r in self._items(req):
+                lists.setdefault((p["sha1"], r), []).append(cid)
+            for (sha, r), cids in lists.items():
+                yield sha, r, mask_of(cids)
+            return
+        mask = mask_of(req["configs"])
+        for sha in dict.fromkeys(p["sha1"] for p in req["problems"]):
+            for r in range(int(req.get("repeats", 1))):
+                yield sha, r, mask
+
+    @staticmethod
+    def _asks(slot: Slot | None, req: dict, mask: Mask, memo: dict) -> Mask:
+        """What a request asks anew in a slot: solves nobody asked for, or with `again` all it names."""
+        if slot is None:
+            return mask
+        if req.get("again"):
+            rd = slot.round(req["round"])
+            had = NONE if rd is None else rd.asked
+        else:
+            had = slot.all
+        if not had.count:
+            return mask
+        k = (id(mask), id(had))              # the problems of a request mostly have the same history
+        if k not in memo:
+            both = mask.value & had.value
+            memo[k] = (mask if not both else Mask(mask.value & ~both), mask, had)
+        return memo[k][0]
+
+    def _add(self, req: dict, stem: str) -> None:
+        st = req["settings"]
+        skey = self.skey(st)
+        build = skey.split("|", 1)[0]
+        if build.startswith("unlinked:"):
+            self._unlinked.add(st["uno"])
+        self.settings.setdefault(skey, {"uno": st["uno"], "build": build, "time_limit": float(st["time_limit"]),
+                                        "threads": int(st["threads"])})
+        self.configs.add(req["configs"])
+        for p in req["problems"]:
+            rec = self.problems.setdefault(p["sha1"], {"sha": p["sha1"], "name": p["name"], "paths": [], "names": set()})
+            if p["path"] not in rec["paths"]:
+                rec["paths"].append(p["path"])
+            rec["names"].add(p["name"])
+        self.rounds.add(req["round"])
+        no, me = len(self.requests), Request(req["id"], req, skey)
+        self.requests.append(me)
+        memo: dict = {}
+        unions: dict = {}
+        for sha, repeat, mask in self._parts(req, self.configs.known):
+            if not mask.count:
+                continue
+            key = (sha, skey, repeat)
+            slot = self.slots.get(key)
+            part = self._asks(slot, req, mask, memo)
+            if slot is None:
+                slot = self.slots[key] = Slot(sha, skey, repeat)
+            slot.named.append((no, mask))
+            me.solves += mask.count
+            if not part.count:
+                continue
+            rd = slot.round(req["round"])
+            if rd is None:
+                rd = Round(slot, req["round"], me.again)
+                slot.rounds.append(rd)
+            rd.ask(part)
+            self.n_attempts += part.count
+            if not slot.all.count:
+                slot.all = part
+                self.n_solves += part.count
+            else:
+                k = (id(slot.all), id(part))
+                if k not in unions:
+                    unions[k] = (Mask(slot.all.value | part.value), slot.all, part)
+                self.n_solves += unions[k][0].count - slot.all.count
+                slot.all = unions[k][0]
+
+    def new_count(self, req: dict) -> int:
+        """How many solves a request would give a new attempt (nothing is changed)."""
+        skey, memo, n = self.skey(req["settings"]), {}, 0
+        sizes: dict = {}
+
+        def known(cids):
+            m = self.configs.known(cids)
+            sizes[id(m)] = (len(set(cids)), m)
+            return m
+        for sha, repeat, mask in self._parts(req, known):
+            n += sizes[id(mask)][0] - mask.count + self._asks(self.slots.get((sha, skey, repeat)), req, mask, memo).count
+        return n
+
+    def new_solves(self, req: dict) -> list[str]:
+        """Their ids."""
+        skey, out, seen = self.skey(req["settings"]), [], set()
+        for p, cid, c, r in self._items(req):
+            if (p["sha1"], cid, r) in seen:
+                continue
+            seen.add((p["sha1"], cid, r))
+            slot, n = self.slots.get((p["sha1"], skey, r)), self.configs.number(cid)
+            if slot is not None and n is not None and n in slot.all:
+                rd = slot.round(req["round"])
+                if not req.get("again") or (rd is not None and n in rd.asked):
+                    continue
+            out.append(solve_id(p["sha1"], c["options"], skey, r))
+        return out
+
+    # ---- solves and their ids ----
+    def sid(self, slot: Slot, n: int) -> str:
+        s = slot.ids.get(n)
+        if s is None:
+            s = slot.ids[n] = sys.intern(solve_id(slot.sha, self.configs.at(n)["options"], slot.skey, slot.repeat))
+        return s
+
+    def place(self, sid: str):
+        """(Slot, configuration number) of a solve, or None if the pool has no such solve."""
+        hit = self._ids.get(sid)
+        if hit is None and self._ids_at != len(self.requests) and self.n_solves <= FIND_MAX:
+            self._ids = {self.sid(s, n): (s, n) for s in self.slots.values() for n in s.all}
+            self._ids_at = len(self.requests)
+            hit = self._ids.get(sid)
+        return hit
+
+    def locate(self, attempt: str):
+        """(Round, configuration number) of an attempt, or None."""
+        sid, _, name = attempt.partition("@")
+        p = self.place(sid)
+        if p is None:
+            return None
+        rd = p[0].find(name, p[1])
+        return None if rd is None else (rd, p[1])
+
+    def is_done(self, attempt: str) -> bool:
+        p = self.locate(attempt)
+        return p is not None and p[0].is_done(p[1])
+
+    def record(self, slot: Slot, n: int) -> dict:
+        """A solve as a record."""
+        named = [self.requests[no] for no, mask in slot.named if n in mask]
+        return {"id": self.sid(slot, n), "problem": slot.sha, "config": self.configs.cid(n), "settings": slot.skey,
+                "repeat": slot.repeat, "tags": set().union(*(r.tags for r in named)),
+                "rounds": [r.name for r in slot.rounds_of(n)], "requests": [r.id for r in named]}
+
+    def is_pending(self, sid: str) -> bool:
+        """Whether a solve has an attempt left to run."""
+        p = self.place(sid)
+        return p is not None and any(not r.is_done(p[1]) for r in p[0].rounds_of(p[1]))
+
+    def solve(self, sid: str) -> dict | None:
+        p = self.place(sid)
+        return None if p is None else self.record(*p)
+
+    def _by_hand(self) -> tuple[dict, dict]:
+        if self._dicts[0] != len(self.requests):
+            if self.n_solves > BY_HAND:
+                raise PoolError(f"{self.n_solves:,} solves are too many to list one by one (at most {BY_HAND:,})")
+            solves, attempts = {}, {}
+            for slot in self.slots.values():
+                for n in slot.all:
+                    r = self.record(slot, n)
+                    solves[r["id"]] = r
+                    for name in r["rounds"]:
+                        attempts[sys.intern(f"{r['id']}@{name}")] = (r["id"], name)
+            self._dicts = (len(self.requests), solves, attempts)
+        return self._dicts[1:]
+
+    @property
+    def solves(self) -> dict:
+        return self._by_hand()[0]
+
+    @property
+    def attempts(self) -> dict:
+        return self._by_hand()[1]
+
+    def pending(self) -> list[str]:
+        """Every attempt to run."""
+        if self.n_attempts - self.n_done > BY_HAND:
+            raise PoolError(f"{self.n_attempts - self.n_done:,} solves are too many to list one by one (at most {BY_HAND:,})")
+        return [f"{self.sid(rd.slot, n)}@{rd.name}" for s in self.slots.values() for rd in s.rounds for n in bits.ones(rd.pend())]
+
+    # ---- results ----
+    def _record(self, row: dict):
+        if not self.slim:
+            return row
+        g = row.get
+        return Done(sys.intern(g("category") or ""), g("rewritten") == "True", _num(g("cpu_time")),
+                    _num(g("solve_time")), _num(g("wall_time")), _num(g("proc_cpu_time")), g("finished") or "",
+                    sys.intern(g("node") or ""), sys.intern(g("job") or ""))
+
+    def _row_place(self, said: tuple):
+        """(Round, number) for what a row says of itself: problem, UNO build, time limit, threads,
+        repeat, configuration, round."""
+        key = said[:5]
+        slot = self._where.get(key)
+        if slot is None:
+            try:
+                slot = self.slots.get((key[0], f"{key[1]}|{float(key[2]):g}|{int(float(key[3]))}", int(float(key[4]))))
+            except (TypeError, ValueError):
+                slot = None
+            if slot is None:
+                return None
+            self._where[key] = slot
+        n = self.configs.number(said[5])
+        rd = None if n is None else slot.find(said[6], n)
+        return None if rd is None else (rd, n)
+
+    def _adopt(self) -> None:
+        """Requests arrived: rows read before the request that names them."""
+        for a, (said, rec) in list(self._orphans.items()):
+            p = self._row_place(said) if said else self.locate(a)
+            if p is not None:
+                del self._orphans[a]
+                if p[0].mark(p[1]):
+                    self.n_done += 1
+                    if not self.bits:
+                        self._records[a] = rec
+
+    def mark_done(self, attempt: str, row: dict) -> bool:
+        """A row this process wrote itself (a runner's finished solve); False if already done."""
+        p = self.locate(attempt)
+        if p is None or not p[0].mark(p[1]):
+            return False
+        self.n_done += 1
+        self.version += 1
+        if not self.bits:
+            self._records[attempt] = self._record(row)
+        self._mine.add(attempt)
+        return True
+
+    def read_results(self, on_row=None) -> list:
+        """Read rows added to any results file since the last call. Returns the new rows (slim:
+        the attempts that became done, without duplicates); `on_row(row)` is called with each
+        new row as a dict, so callers can aggregate without keeping them."""
+        new_rows, before = [], self.n_done
+        for f in self.pool.results_files():
+            off = self._offsets.get(f, 0)
+            try:
+                size = f.stat().st_size
+            except OSError:
+                continue
+            if size <= off:
+                continue
+            state = {"tail": size - off}
+            rows = csv.reader(_complete_lines(f, off, size, state))   # streamed, a block at a time
+            if f not in self._headers:
+                first = next(rows, None)
+                if first is None:
+                    continue
+                self._headers[f] = (first, self._columns(first))
+            header, (ia, say) = self._headers[f]
+            width = len(header)
+            for vals in rows:
+                if len(vals) != width or ia is None or not vals[ia]:
+                    continue
+                a = vals[ia]
+                row = None if self.bits and on_row is None else dict(zip(header, vals))
+                if a in self._mine:               # this process's own row, read back from its file
+                    self._mine.discard(a)
+                    if on_row is not None:
+                        on_row(row)
+                    continue
+                said = tuple(vals[i] for i in say) if say else None
+                p = self._row_place(said) if say else self.locate(a)
+                if p is None:                     # no request names it (yet)
+                    if a not in self._orphans and len(self._orphans) < ORPHANS_MAX:
+                        self._orphans[sys.intern(a)] = (said, None if self.bits else self._record(row))
+                elif p[0].mark(p[1]):
+                    self.n_done += 1
+                    a = sys.intern(a) if not self.bits else a
+                    if not self.bits:
+                        self._records[a] = self._record(row)
+                    new_rows.append(a if self.slim else row)
+                else:
+                    self.duplicates[a] = self.duplicates.get(a, 0) + 1
+                    if not self.slim:
+                        new_rows.append(row)
+                if on_row is not None:
+                    on_row(row)
+            self._offsets[f] = size - state["tail"]    # up to the last complete line
+        if self.n_done != before:
+            self.version += 1
+        return new_rows
+
+    @staticmethod
+    def _columns(header: list):
+        """Where a results file says its attempts, and what places them."""
+        at = {k: i for i, k in enumerate(header)}
+        keys = ("problem_sha", "uno_build", "time_limit", "threads", "repeat", "config_id", "round")
+        return at.get("attempt"), tuple(at[k] for k in keys) if all(k in at for k in keys) else None

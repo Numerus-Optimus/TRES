@@ -46,6 +46,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import bits
 from .problem_sets import load_problem_set, problem_hash
 from .search_space import deferred_relation, match_preset, short_label
 from .solving import RESULT_FIELDS, config_errors
@@ -502,13 +503,13 @@ class Pool:
             work = self.work(read_results=False)     # the requests so far; results don't matter here
         else:
             work.load_requests()
-        new = work.new_solves(req)
+        new = work.new_count(req)
         if before_write is not None:
-            before_write(req, new)
+            before_write(req, work.new_solves(req))
         write_atomic(self.path("requests.d", f"{rid}.json"), json.dumps(req, indent=1) + "\n")
         work.load_requests()
         return {"id": rid, "round": rnd, "solves": len(probs) * len(entries) * int(repeats),
-                "new_attempts": len(new), "skipped_deferred": skipped, "warnings": warnings}
+                "new_attempts": new, "skipped_deferred": skipped, "warnings": warnings}
 
     def rerun(self, sids, *, work=None, via: str = "cli", by: str | None = None, before_write=None) -> dict:
         """Run these finished solves again, each exactly (problem x config x settings x repeat),
@@ -519,17 +520,16 @@ class Pool:
             work = self.work()
         else:
             work.load_requests()                  # its results: the caller keeps them read (the helper feeds Results)
-        pending = {work.attempts[a][0] for a in work.attempts if a not in work.done}
         refused = {"not_done": [], "unknown": [], "uno": [], "problem": []}
         groups: dict = {}
         for sid in dict.fromkeys(sids):
-            s = work.solves.get(sid)
-            if s is None:
+            at = work.place(sid)
+            if at is None:
                 refused["unknown"].append(sid)
-            elif sid in pending:
+            elif work.is_pending(sid):
                 refused["not_done"].append(sid)
             else:
-                groups.setdefault(s["settings"], []).append(sid)
+                groups.setdefault(at[0].skey, []).append(sid)
         bindings = self.uno_bindings()
         out = {"requests": [], "rounds": [], "solves": 0, "refused": refused}
         made: set = set()
@@ -541,14 +541,13 @@ class Pool:
                 continue
             probs, ok = {}, []
             for sid in group:
-                s = work.solves[sid]
-                rec = work.problems[s["problem"]]
-                if s["problem"] not in probs:
+                sha = work.place(sid)[0].sha
+                rec = work.problems[sha]
+                if sha not in probs:
                     f = REPO_ROOT / rec["paths"][0] if rec["paths"] else None
-                    probs[s["problem"]] = (f is not None and f.is_file() and problem_hash(f) == s["problem"],
-                                           {"path": rec["paths"][0] if rec["paths"] else "", "name": rec["name"],
-                                            "sha1": s["problem"]})
-                (ok if probs[s["problem"]][0] else refused["problem"]).append(sid)
+                    probs[sha] = (f is not None and f.is_file() and problem_hash(f) == sha,
+                                  {"path": rec["paths"][0] if rec["paths"] else "", "name": rec["name"], "sha1": sha})
+                (ok if probs[sha][0] else refused["problem"]).append(sid)
             if not ok:
                 continue
             now = utc_now()
@@ -556,7 +555,7 @@ class Pool:
             while rnd in work.rounds or rnd in made:
                 rnd, n = f"{round_stamp(now)}_{n}", n + 1
             made.add(rnd)
-            sol = [work.solves[sid] for sid in ok]
+            sol = [work.solve(sid) for sid in ok]
             req = {"format": POOL_FORMAT, "kind": "rerun", "created": iso(now), "round": rnd, "again": True,
                    "tags": [], "by": by or getpass.getuser(), "via": via,
                    "problems": [probs[x][1] for x in dict.fromkeys(s["problem"] for s in sol)],
@@ -568,14 +567,14 @@ class Pool:
             while self.path("requests.d", f"{rid}.json").exists():
                 rid += "x"
             req["id"] = rid
-            new = work.new_solves(req)
             if before_write is not None:
-                before_write(req, new)
+                before_write(req, work.new_solves(req))
+            n = work.new_count(req)
             write_atomic(self.path("requests.d", f"{rid}.json"), json.dumps(req, indent=1) + "\n")
             work.load_requests()
             out["requests"].append(rid)
             out["rounds"].append(rnd)
-            out["solves"] += len(new)
+            out["solves"] += n
         return out
 
     @staticmethod
@@ -599,7 +598,7 @@ class Pool:
 
     def preview_request(self, problems, configs, *, uno_label=None, time_limit=DEFAULT_TIME_LIMIT,
                         threads=1, repeats=1, again=False, include_deferred=False, fixed_options=None,
-                        work: "Work | None" = None) -> dict:
+                        work=None) -> dict:
         """What add_request would do, without writing anything: problems missing here, solves in
         all, how many would be new and how many are already done or pending in this pool."""
         self.require()
@@ -621,16 +620,16 @@ class Pool:
         skey = f"{binding['build']}|{float(time_limit):g}|{int(threads)}"
         new = done = pending = 0
         if not errors:
+            mine = work.configs.known(e["id"] for e in entries)
             for sha in shas:
-                for e in entries:
-                    for r in range(int(repeats)):
-                        s = work.solves.get(solve_id(sha, e["options"], skey, r))
-                        if s is None or again:
-                            new += 1
-                        elif f"{s['id']}@{s['rounds'][-1]}" in work.done:
-                            done += 1
-                        else:
-                            pending += 1
+                for r in range(int(repeats)):
+                    slot = work.slots.get((sha, skey, r))
+                    have = 0 if slot is None or again else slot.all.value & mine.value
+                    new += len(entries) - bits.count(have)
+                    for rd in slot.latest() if have else ():       # each solve's newest round says
+                        part = have & rd.asked.value
+                        left = bits.count(part & rd.pend())
+                        pending, done, have = pending + left, done + bits.count(part) - left, have & ~part
         return {"problems": len(here) + len(missing), "missing": [p.stem for p in missing],
                 "configs": len(entries), "deferred": len(skipped), "errors": errors,
                 "solves": len(here) * len(entries) * int(repeats), "new": new, "already_done": done,
@@ -657,7 +656,8 @@ class Pool:
                            f"{p['path']} will not count for the current file")
         return out, rounds
 
-    def work(self, **kw) -> "Work":
+    def work(self, **kw):
+        from .work import Work
         return Work(self, **kw)
 
     # ---- results ----
@@ -824,21 +824,19 @@ class Pool:
                                    time_limit=meta["time_limit"], threads=1, repeats=1,
                                    tags=[run_dir.name], fixed_options=fixed,
                                    by=f"pool import {run_dir}")
-        work = self.work()
-        by_key = {}
-        for a, (sid, rnd) in work.attempts.items():
-            s = work.solves[sid]
-            by_key[(work.problems[s["problem"]]["name"], s["config_orig"])] = (a, sid, rnd, s)
+        work = self.work(bits=True)
+        st = {"uno": label, "time_limit": meta["time_limit"], "threads": 1}
+        slots = {work.problems[x.sha]["name"]: x for x in work.slots.values() if x.skey == work.skey(st) and x.repeat == 0}
+        options = {c["id"]: c["options"] for c in meta["configs"]}
         writer = ResultWriter(self, node="import", job=re.sub(r"[^A-Za-z0-9_.-]", "_", run_dir.name))
         n = 0
         with open(run_dir / "solves.csv", newline="") as fh:
             for r in csv.DictReader(fh):
-                cid_new = config_id({**next(c["options"] for c in meta["configs"]
-                                          if c["id"] == r["config_id"]), **fixed})
-                hit = by_key.get((r["problem"], cid_new))
-                if not hit:
+                slot, c = slots.get(r["problem"]), work.configs.number(config_id({**options[r["config_id"]], **fixed}))
+                rounds = [] if slot is None or c is None else slot.rounds_of(c)
+                if not rounds:
                     continue
-                a, sid, rnd, s = hit
+                a = f"{work.sid(slot, c)}@{rounds[-1].name}"
                 row = {k: r.get(k, "") for k in RESULT_FIELDS}
                 row.update(self._id_fields(work, a, node="import", job=writer.job,
                                            started="", finished=meta.get("updated", ""),
@@ -850,12 +848,11 @@ class Pool:
         return summary
 
     def _id_fields(self, work, attempt, *, node, job, started, finished, cpu, commit) -> dict:
-        sid, rnd = work.attempts[attempt]
-        s = work.solves[sid]
-        st = work.settings[s["settings"]]
-        return {"attempt": attempt, "solve": sid, "round": rnd, "repeat": s["repeat"],
-                "problem": work.problems[s["problem"]]["name"], "problem_sha": s["problem"],
-                "config_id": s["config"], "uno_build": st["build"],
+        slot, n = work.place(attempt.partition("@")[0])
+        st = work.settings[slot.skey]
+        return {"attempt": attempt, "solve": attempt.partition("@")[0], "round": attempt.partition("@")[2], "repeat": slot.repeat,
+                "problem": work.problems[slot.sha]["name"], "problem_sha": slot.sha,
+                "config_id": work.configs.cid(n), "uno_build": st["build"],
                 "time_limit": st["time_limit"], "threads": st["threads"],
                 "cpu_model": cpu[0], "core_kind": cpu[1], "node": node, "job": job,
                 "started": started, "finished": finished,
@@ -863,7 +860,7 @@ class Pool:
 
 
 # --------------------------------------------------------------------------- #
-# The expanded view: requests -> solves -> attempts; results -> done
+# A solve's id, and reading results (the work itself: tres/core/work.py)
 # --------------------------------------------------------------------------- #
 # What a slim Work keeps of a done attempt (runners and Mission Control): about 300 bytes against
 # about 2.3 KB for the whole row; reports read whole rows (Work(slim=False), the default).
@@ -910,198 +907,11 @@ def _complete_lines(f: Path, off: int, size: int, state: dict, block: int = 4 <<
         state["tail"] = size - off
 
 
-class Work:
-    """Every solve requested in a pool, its rounds and attempts, and which are done.
-
-    A solve = problem (content hash) x config (options) x settings (UNO build, time limit,
-    threads) x repeat index. A round is the date-time stamp of the request that started it;
-    a normal request joins a solve's latest round, `--again` starts a new one. An attempt is a
-    (solve, round) pair; it is done when a results row names it."""
-
-    def __init__(self, pool: Pool, *, read_results: bool = True, slim: bool = False):
-        self.pool = pool
-        self.slim = slim
-        self.problems: dict = {}      # sha -> {"sha", "name", "paths": [..], "names": set()}
-        self.configs: dict = {}       # cid -> {"label", "options", "preset_match"}
-        self.settings: dict = {}      # key -> {"uno", "build", "time_limit", "threads"}
-        self.solves: dict = {}        # sid -> {...}
-        self.attempts: dict = {}      # "sid@round" -> (sid, round)
-        self.done: dict = {}          # attempt -> first row (slim: a Done record)
-        self._mine: set = set()       # attempts this process recorded (mark_done): not duplicates when read back
-        self.duplicates: dict = {}    # attempt -> extra row count
-        self.request_ids: list = []
-        self._request_seen: set = set()  # the same ids, for membership (a list was quadratic)
-        self.rounds: set = set()         # every round named by a request
-        self.errors: list = []
-        self._offsets: dict = {}
-        self._headers: dict = {}
-        self._bindings = pool.uno_bindings()
-        self.load_requests()
-        if read_results:
-            self.read_results()
-
-    # ---- requests ----
-    def load_requests(self) -> int:
-        """Read request files not seen yet; return how many were new."""
-        new = 0
-        for f in self.pool.request_files():
-            if f.stem in self._request_seen:
-                continue
-            try:
-                req = json.loads(f.read_text())
-            except (OSError, ValueError) as exc:
-                self.errors.append(f"unreadable request {f.name}: {exc}")
-                continue
-            self.request_ids.append(f.stem)
-            self._request_seen.add(f.stem)
-            self._expand(req)
-            new += 1
-        return new
-
-    def new_solves(self, req: dict) -> list[str]:
-        """The solves a request would give a new attempt (nothing is changed)."""
-        return self._expand(req, apply=False)
-
-    def _skey(self, st: dict) -> str:
-        binding = self._bindings.get(st["uno"])
-        if binding is None:
-            self._bindings = self.pool.uno_bindings()
-            binding = self._bindings.get(st["uno"])
-        build = binding["build"] if binding else f"unlinked:{st['uno']}"
-        return f"{build}|{float(st['time_limit']):g}|{int(st['threads'])}"
-
-    @staticmethod
-    def _items(req: dict):
-        """(problem, config id, config, repeat) for every solve a request names: problems x configs
-        x repeats, or exactly the `solves` it lists (a re-run: "repeats": 0, so older TRES, which
-        knows no `solves`, expands nothing)."""
-        if req.get("solves"):
-            probs = {p["sha1"]: p for p in req["problems"]}
-            for x in req["solves"]:
-                p, c = probs.get(x["problem"]), req["configs"].get(x["config"])
-                if p is not None and c is not None:
-                    yield p, x["config"], c, int(x["repeat"])
-            return
-        for p in req["problems"]:
-            for cid, c in req["configs"].items():
-                for r in range(int(req.get("repeats", 1))):
-                    yield p, cid, c, r
-
-    def _expand(self, req: dict, apply: bool = True) -> list[str]:
-        """Give the request's solves their attempts: a new solve, or a new round with `again`.
-        Returns the solves that got (apply=False: would get) a new attempt."""
-        skey = self._skey(req["settings"])
-        new = []
-        if apply:
-            st = req["settings"]
-            build = skey.split("|", 1)[0]
-            self.settings.setdefault(skey, {"uno": st["uno"], "build": build,
-                                            "time_limit": float(st["time_limit"]),
-                                            "threads": int(st["threads"])})
-            for cid, c in req["configs"].items():
-                self.configs.setdefault(cid, c)
-            for p in req["problems"]:
-                rec = self.problems.setdefault(p["sha1"], {"sha": p["sha1"], "name": p["name"],
-                                                           "paths": [], "names": set()})
-                if p["path"] not in rec["paths"]:
-                    rec["paths"].append(p["path"])
-                rec["names"].add(p["name"])
-            self.rounds.add(req["round"])
-        tags = set(req.get("tags", []))
-        seen = set()
-        for p, cid, c, r in self._items(req):
-            sid = solve_id(p["sha1"], c["options"], skey, r)
-            if sid in seen:
-                continue
-            seen.add(sid)
-            s = self.solves.get(sid)
-            if s is None:
-                new.append(sid)
-                if not apply:
-                    continue
-                s = self.solves[sid] = {"id": sid, "problem": p["sha1"], "config": cid,
-                                        "config_orig": cid, "settings": skey,
-                                        "repeat": r, "tags": set(), "rounds": [],
-                                        "requests": []}
-                s["rounds"].append(req["round"])
-                self.attempts[sys.intern(f"{sid}@{req['round']}")] = (sid, req["round"])
-            elif req.get("again") and req["round"] not in s["rounds"]:
-                new.append(sid)
-                if not apply:
-                    continue
-                s["rounds"].append(req["round"])
-                self.attempts[sys.intern(f"{sid}@{req['round']}")] = (sid, req["round"])
-            if apply:
-                s["tags"] |= tags
-                s["requests"].append(req["id"])
-        return new
-
-    # ---- results ----
-    def _record(self, row: dict):
-        if not self.slim:
-            return row
-        g = row.get
-        return Done(sys.intern(g("category") or ""), g("rewritten") == "True", _num(g("cpu_time")),
-                    _num(g("solve_time")), _num(g("wall_time")), _num(g("proc_cpu_time")), g("finished") or "",
-                    sys.intern(g("node") or ""), sys.intern(g("job") or ""))
-
-    def mark_done(self, attempt: str, row: dict) -> bool:
-        """A row this process wrote itself (a runner's finished solve); False if already done."""
-        if attempt in self.done:
-            return False
-        attempt = sys.intern(attempt)
-        self.done[attempt] = self._record(row)
-        self._mine.add(attempt)
-        return True
-
-    def read_results(self, on_row=None) -> list:
-        """Read rows added to any results file since the last call. Returns the new rows (slim:
-        the attempts that became done, without duplicates); `on_row(row)` is called with each
-        new row as a dict, so callers can aggregate without keeping them."""
-        new_rows = []
-        for f in self.pool.results_files():
-            off = self._offsets.get(f, 0)
-            try:
-                size = f.stat().st_size
-            except OSError:
-                continue
-            if size <= off:
-                continue
-            state = {"tail": size - off}
-            rows = csv.reader(_complete_lines(f, off, size, state))   # streamed, a block at a time
-            if f not in self._headers:
-                first = next(rows, None)
-                if first is None:
-                    continue
-                self._headers[f] = first
-            header = self._headers[f]
-            for vals in rows:
-                if len(vals) != len(header):
-                    continue
-                row = dict(zip(header, vals))
-                a = row.get("attempt")
-                if not a:
-                    continue
-                a = sys.intern(a)
-                if a in self._mine:               # this process's own row, read back from its file
-                    self._mine.discard(a)
-                    if on_row is not None:
-                        on_row(row)
-                    continue
-                if a in self.done:
-                    self.duplicates[a] = self.duplicates.get(a, 0) + 1
-                    if not self.slim:
-                        new_rows.append(row)
-                else:
-                    self.done[a] = self._record(row)
-                    new_rows.append(a if self.slim else row)
-                if on_row is not None:
-                    on_row(row)
-            self._offsets[f] = size - state["tail"]    # up to the last complete line
-        return new_rows
-
-    def pending(self) -> list[str]:
-        return [a for a in self.attempts if a not in self.done]
+def __getattr__(name: str):                 # tres.core.pool.Work: in its own module, which imports this one
+    if name == "Work":
+        from .work import Work
+        return Work
+    raise AttributeError(name)
 
 
 # --------------------------------------------------------------------------- #

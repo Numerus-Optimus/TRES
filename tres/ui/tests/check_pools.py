@@ -104,7 +104,7 @@ def tally_checks(c: Checks, tmp: Path) -> None:
         wr = csv.DictWriter(fh, fieldnames=RESULT_COLUMNS)
         wr.writeheader()
         for rnd in rnds:
-            wr.writerow({**line, "attempt": f"{solve}@{rnd}", "solve": solve, "round": rnd, "category": "crash"})
+            wr.writerow({**line, **pool._id_fields(w, f"{solve}@{rnd}", node="n", job="1", started="", finished="", cpu=("x", "x"), commit=("", "")), "category": "crash"})
     same(c, "rows written twice (the first counts)", pool, t)
     with open(g, "a", newline="") as fh:
         fh.write(",".join(["0123456789abcdef@x"] + [""] * 3))              # no newline yet
@@ -124,7 +124,7 @@ def tally_checks(c: Checks, tmp: Path) -> None:
         with open(two.path("results.d", name), "w", newline="") as fh:
             wr = csv.DictWriter(fh, fieldnames=RESULT_COLUMNS)
             wr.writeheader()
-            wr.writerow({**line, "attempt": f"{s}@{rnd}", "solve": s, "round": rnd, "category": cat})
+            wr.writerow({**line, **two._id_fields(w, f"{s}@{rnd}", node="n", job="1", started="", finished="", cpu=("x", "x"), commit=("", "")), "category": cat})
     got = same(c, "two rounds of one solve, the newer read first", two, Tally(two))
     c("…the newest round's outcome counts", got["outcomes"].get("solved") == 1 and not got["outcomes"].get("timeout"), got)
 

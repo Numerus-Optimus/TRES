@@ -15,7 +15,7 @@ import random
 import tempfile
 from pathlib import Path
 
-from tres.core import board, priority
+from tres.core import bits, board, priority
 from tres.core import pool as pool_mod
 from tres.core.pool import RESULT_COLUMNS, Pool
 from tres.core.priority import Priority
@@ -209,8 +209,90 @@ def run(ctx) -> Checks:
     with tempfile.TemporaryDirectory(prefix="tres-engine-") as tmp:
         tmp = Path(tmp)
         probs = [(p, p.stem, problem_hash(p)) for p in make_problems(tmp / "pr", [f"p{i}" for i in range(5)])]
+        small_sets(c)
         random_pools(c, tmp, probs)
+        by_design(c, tmp, probs)
     return c
+
+
+def small_sets(c) -> None:
+    """tres/core/bits.py, against sets."""
+    rng, bad = random.Random(7), []
+    for _ in range(300):
+        ns = rng.sample(range(rng.choice([10, 300, 60_000])), rng.randint(0, 9))
+        x, m = bits.pack(ns), bits.Mask.of(ns)
+        if (list(bits.ones(x)), bits.count(x), list(m), m.value, m.count) != (sorted(ns), len(ns), sorted(ns), x, len(ns)):
+            bad.append(ns)
+        if [bits.nth(x, k) for k in range(len(ns))] != sorted(ns) or any(bits.rank(x, n) != sorted(ns).index(n) for n in ns):
+            bad.append(ns)
+        if any((n in m) != (n in ns) for n in [*ns, 0, 5, 59_999, 10 ** 6]):
+            bad.append(ns)
+    c("sets of numbers as bits: in, how many, in order, the k-th, how many before", not bad, bad[:2])
+
+
+def by_design(c, tmp: Path, probs: list) -> None:
+    """What the new engine does that the old one did not."""
+    rp = RandomPool(tmp / "late", probs, 5)
+    pool = rp.pool
+    e = rp.entries[0]
+    req = {"format": 1, "created": "x", "by": "x", "tags": ["t"], "problems": [{"path": str(probs[0][0]), "name": "p0", "sha1": probs[0][2]}],
+           "configs": {e["id"]: {k: e[k] for k in ("label", "options", "preset_match")}}, "repeats": 1,
+           "settings": {"uno": "2.9.3", "time_limit": 5.0, "threads": 1}}
+
+    def write(stamp, **kw):
+        rid = f"{stamp}000000Z-h-1"
+        pool.path("requests.d", f"{rid}.json").write_text(json.dumps({**req, "round": stamp[:8] + "_" + stamp[9:], "id": rid, **kw}))
+
+    def row(attempt, rnd):
+        f = pool.path("results.d", "n.1.csv")
+        new = not f.exists()
+        with open(f, "a", newline="") as fh:
+            out = csv.DictWriter(fh, fieldnames=RESULT_COLUMNS, restval="")
+            if new:
+                out.writeheader()
+            out.writerow({"attempt": attempt, "round": rnd, "repeat": 0, "problem": "p0", "problem_sha": probs[0][2], "config_id": e["id"],
+                          "uno_build": BUILD, "time_limit": 5.0, "threads": 1, "category": "solved"})
+    sid = pool_mod.solve_id(probs[0][2], e["options"], f"{BUILD}|5|1", 0)
+    w = pool_mod.Work(pool, bits=True)
+    row(f"{sid}@20261202_000000", "20261202_000000")
+    w.read_results()
+    before = (w.n_done, w.n_attempts)
+    write("20261202T000000")
+    w.load_requests()
+    c("a row read before its request (a quick solve of work just added): done once the request is there", before == (0, 0) and (w.n_done, w.n_attempts) == (1, 1)
+      and not w.pending(), (before, w.n_done, w.n_attempts))
+    write("20261201T000000")                          # an import, with an older date
+    w.load_requests()
+    n = pool_mod.Work(pool)
+    c("an older request that arrives late does not make finished solves run again", not w.pending() and not n.pending() and n.n_done == 1
+      and n.is_done(f"{sid}@20261202_000000") and n.is_done(f"{sid}@20261201_000000"), (w.pending(), n.pending()))
+    write("20261203T000000", again=True)
+    n = pool_mod.Work(pool)
+    c("... but asked again, they do", n.pending() == [f"{sid}@20261203_000000"], n.pending())
+    row("ffffffffffffffff@20261202_000000", "20261202_000000")
+    with open(pool.path("results.d", "n.1.csv"), "a") as fh:
+        fh.write("0123456789abcdef@20261202_000000,0123456789abcdef,20261202_000000,0,px," + "0" * 40 + ",000000000000,x,5,1," + "," * 21 + "\n")
+    n = pool_mod.Work(pool)
+    c("rows no request names are no done solves", n.n_done == 1 and len(n.done) == 1 and n.n_attempts - n.n_done == len(n.pending()) == 1 and len(n._orphans) == 1, (n.n_done, n._orphans))
+
+    link = pool.path("uno.d", "2.9.3.json")
+    text = link.read_text()
+    link.unlink()
+    w = pool_mod.Work(pool)
+    gone = w.n_done
+    link.write_text(text)
+    w.load_requests()
+    c("an UNO linked after its requests were read: their solves are found again", gone == 0 and w.n_done == 1 and w.n_solves == 1 and not w._unlinked, (gone, w.n_done))
+
+    w = pool_mod.Work(pool, bits=True)
+    w.n_solves = 400_000
+    try:
+        w._dicts = (-1, {}, {})
+        w.solves
+        ok = False
+    except pool_mod.PoolError as ex:
+        ok = "too many" in str(ex)
+    c("solves are not made into records when there are very many", ok)
 
 
 def random_pools(c, tmp: Path, probs: list, pools: int = POOLS) -> None:
