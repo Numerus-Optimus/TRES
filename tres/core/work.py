@@ -18,12 +18,13 @@ from __future__ import annotations
 import csv
 import itertools
 import json
+import sqlite3
 import sys
 from collections.abc import Mapping
 
 from . import bits
 from .bits import NONE, Mask
-from .configs import Configs
+from .configs import ConfigFile, Configs
 from .pool import Done, Pool, PoolError, _complete_lines, _num, slot_id, solve_id
 
 BY_HAND = 300_000             # more solves than this are never made into records
@@ -221,9 +222,16 @@ class Work:
             except (OSError, ValueError) as exc:
                 self.errors.append(f"unreadable request {f.name}: {exc}")
                 continue
+            large = None
+            if req.get("configs_file"):
+                try:
+                    large = ConfigFile(self.pool.path("requests.d", req["configs_file"]))
+                except (sqlite3.Error, OSError, TypeError) as exc:      # tried again at the next look
+                    self.errors = [*self.errors[-20:], f"request {f.name}: its configurations cannot be read: {exc}"]
+                    continue
             self.request_ids.append(f.stem)
             self._request_seen.add(f.stem)
-            self._add(req, f.stem)
+            self._add(req, large)
             new += 1
         if new:
             self.version += 1
@@ -256,8 +264,9 @@ class Work:
                 for r in range(int(req.get("repeats", 1))):
                     yield p, cid, c, r
 
-    def _parts(self, req: dict, mask_of):
-        """(problem, repeat, configurations) for what a request names; each (problem, repeat) once."""
+    def _parts(self, req: dict, mask_of, mask: Mask | None = None):
+        """(problem, repeat, configurations) for what a request names; each (problem, repeat) once.
+        mask: its configurations, when they are not in it (a large request)."""
         if req.get("solves"):
             lists: dict = {}
             for p, cid, _, r in self._items(req):
@@ -265,7 +274,7 @@ class Work:
             for (sha, r), cids in lists.items():
                 yield sha, r, mask_of(cids)
             return
-        mask = mask_of(req["configs"])
+        mask = mask_of(req["configs"]) if mask is None else mask
         for sha in dict.fromkeys(p["sha1"] for p in req["problems"]):
             for r in range(int(req.get("repeats", 1))):
                 yield sha, r, mask
@@ -288,7 +297,7 @@ class Work:
             memo[k] = (mask if not both else Mask(mask.value & ~both), mask, had)
         return memo[k][0]
 
-    def _add(self, req: dict, stem: str) -> None:
+    def _add(self, req: dict, large: ConfigFile | None) -> None:
         st = req["settings"]
         skey = self.skey(st)
         build = skey.split("|", 1)[0]
@@ -296,7 +305,7 @@ class Work:
             self._unlinked.add(st["uno"])
         self.settings.setdefault(skey, {"uno": st["uno"], "build": build, "time_limit": float(st["time_limit"]),
                                         "threads": int(st["threads"])})
-        self.configs.add(req["configs"])
+        mask = self.configs.add_file(large) if large is not None else self.configs.add(req["configs"])
         for p in req["problems"]:
             rec = self.problems.setdefault(p["sha1"], {"sha": p["sha1"], "name": p["name"], "paths": [], "names": set()})
             if p["path"] not in rec["paths"]:
@@ -307,7 +316,7 @@ class Work:
         self.requests.append(me)
         memo: dict = {}
         unions: dict = {}
-        for sha, repeat, mask in self._parts(req, self.configs.known):
+        for sha, repeat, mask in self._parts(req, self.configs.known, mask):
             if not mask.count:
                 continue
             key = (sha, skey, repeat)
@@ -339,8 +348,9 @@ class Work:
                 self.n_solves += unions[k][0].count - slot.all.count
                 slot.all = unions[k][0]
 
-    def new_count(self, req: dict) -> int:
-        """How many solves a request would give a new attempt (nothing is changed)."""
+    def new_count(self, req: dict, configs_file=None) -> int:
+        """How many solves a request would give a new attempt (nothing is changed). configs_file: the
+        configurations of a large one."""
         skey, memo, n = self.skey(req["settings"]), {}, 0
         sizes: dict = {}
 
@@ -348,7 +358,13 @@ class Work:
             m = self.configs.known(cids)
             sizes[id(m)] = (len(set(cids)), m)
             return m
-        for sha, repeat, mask in self._parts(req, known):
+        mask = None
+        if configs_file is not None:
+            f = ConfigFile(configs_file)
+            mask = self.configs.known_file(f)
+            sizes[id(mask)] = (len(f), mask)
+            f.close()
+        for sha, repeat, mask in self._parts(req, known, mask):
             n += sizes[id(mask)][0] - mask.count + self._asks(self.slots.get((sha, skey, repeat)), req, mask, memo).count
         return n
 

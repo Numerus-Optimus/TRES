@@ -7,7 +7,8 @@ A pool is a directory (see plans/run_queue.md, "The pool on disk"):
                                (rewritten only by `pool share`)
   uno.d/<label>.json           UNO version label -> binary and build id (one file per label)
   cpu.json                     the CPU model, fixed by the first runner (created exclusively)
-  requests.d/<stamp>-<host>-<pid>.json   one file per `pool add`, never changed
+  requests.d/<stamp>-<host>-<pid>.json   one file per `pool add`, never changed; the configurations of a
+                               large one are in .db beside it (tres.core.configs)
   priority.d/NNNNNN.json       the order, one numbered file per version (tres.core.priority)
   claims/held-<n>.json         which runner holds which solves; only the newest counts (tres.core.claims)
   results.d/<node>.<job>.csv   one row per finished solve, one file per runner
@@ -36,6 +37,7 @@ import json
 import os
 import random
 import re
+import shutil
 import socket
 import stat
 import sys
@@ -47,8 +49,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import bits
+from .configs import LARGE, ConfigWriter
 from .problem_sets import load_problem_set, problem_hash
-from .search_space import deferred_relation, match_preset, short_label
+from .search_space import deferred_relation, match_preset, short_label, validate_config
 from .solving import RESULT_FIELDS, config_errors
 from .uno_runner import DEFAULT_TIME_LIMIT, uno_build_id, uno_version
 from .utils import REPO_ROOT, project_path
@@ -454,14 +457,15 @@ class Pool:
     def add_request(self, problems, configs, *, uno_label=None, time_limit=DEFAULT_TIME_LIMIT,
                     threads=1, repeats=1, tags=(), again=False, include_deferred=False,
                     fixed_options=None, by=None, via=None, check_only=False, work=None,
-                    before_write=None) -> dict:
+                    before_write=None, check_new=None) -> dict:
         """Write one request: problems x configs with one set of settings.
 
-        `problems` are .nl paths (or a problem-set JSON path), `configs` a list of
-        (label | None, options). Fixed options are merged into every config. Returns a summary
-        with the request id, counts and warnings. `work`: the caller's Work, brought up to date
-        (else one is read); `before_write(req, new_solves)` runs before the request file is
-        written (e.g. to hold its solves in Stage first, so no runner starts them meanwhile)."""
+        `problems` are .nl paths (or a problem-set JSON path), `configs` gives (label | None, options)
+        pairs: any number, taken one by one (a large request's go straight into a file: tres.core.configs).
+        Fixed options are merged into every config. Returns a summary with the request id, counts and
+        warnings. `work`: the caller's Work, brought up to date (else one is read). Before the request file
+        is written, `check_new(how many solves are new)` may raise to add nothing, and
+        `before_write(req, new_solves)` may hold them in Stage, so no runner starts them meanwhile."""
         self.require()
         bindings = self.uno_bindings()
         if not bindings:
@@ -473,12 +477,6 @@ class Pool:
         binding = self.uno(uno_label)
         if isinstance(problems, (str, Path)):
             problems = load_problem_set(problems)
-        entries, skipped = self._config_entries(configs, fixed_options, include_deferred)
-        errors = config_errors(entries, {}, binding["version"])
-        if errors:
-            raise PoolError("invalid configuration(s):\n  " + "\n  ".join(errors))
-        if not entries:
-            raise PoolError("no configuration left to run (all deferred?)")
         if int(threads) < 1 or int(repeats) < 1 or float(time_limit) <= 0:
             raise PoolError("threads and repeats must be >= 1 and the time limit > 0")
         probs = []
@@ -495,28 +493,80 @@ class Pool:
         req = {"format": REQUEST_FORMAT, "created": iso(now), "round": rnd,
                "again": bool(again), "tags": sorted(set(tags)), "by": by or getpass.getuser(),
                "via": via or "cli",
-               "problems": probs,
-               "configs": {e["id"]: {k: e[k] for k in ("label", "options", "preset_match")}
-                           for e in entries},
+               "problems": probs, "configs": {},
                "settings": {"uno": uno_label, "time_limit": float(time_limit),
                             "threads": int(threads)},
                "repeats": int(repeats)}
         rid = f"{now.strftime('%Y%m%dT%H%M%S%fZ')}-{node_name()}-{os.getpid()}"
         req["id"] = rid
-        if check_only:
-            return {"id": None, "solves": len(probs) * len(entries) * int(repeats),
-                    "skipped_deferred": skipped, "warnings": warnings}
-        if work is None:
-            work = self.work(read_results=False)     # the requests so far; results don't matter here
-        else:
-            work.load_requests()
-        new = work.new_count(req)
-        if before_write is not None:
-            before_write(req, work.new_solves(req))
-        write_atomic(self.path("requests.d", f"{rid}.json"), json.dumps(req, indent=1) + "\n")
+        tmp = self.path("requests.d", f".{rid}.db")
+        try:
+            n, skipped, large = self._gather(req, configs, fixed_options, include_deferred, binding["version"], tmp)
+            if check_only:
+                return {"id": None, "solves": len(probs) * n * int(repeats),
+                        "skipped_deferred": skipped, "warnings": warnings}
+            if work is None:
+                work = self.work(read_results=False)     # the requests so far; results don't matter here
+            else:
+                work.load_requests()
+            new = work.new_count(req, tmp if large else None)
+            if check_new is not None:
+                check_new(new)
+            if before_write is not None:
+                before_write(req, work.new_solves(req) if not large else None)
+            if large:                                    # its configurations first: the request's file makes it count
+                os.chmod(tmp, SHARED_FILE_MODE if self.shared else 0o600)
+                os.rename(tmp, self.path("requests.d", req["configs_file"]))
+            write_atomic(self.path("requests.d", f"{rid}.json"), json.dumps(req, indent=1) + "\n")
+        finally:
+            tmp.unlink(missing_ok=True)
         work.load_requests()
-        return {"id": rid, "round": rnd, "solves": len(probs) * len(entries) * int(repeats),
+        return {"id": rid, "round": rnd, "solves": len(probs) * n * int(repeats),
                 "new_attempts": new, "skipped_deferred": skipped, "warnings": warnings}
+
+    @staticmethod
+    def _gather(req: dict, configs, fixed_options, include_deferred: bool, version: str, tmp: Path) -> tuple[int, list, bool]:
+        """A request's configurations, checked, into req["configs"], or (more than LARGE of them) into the
+        file `tmp`, which req["configs_file"] then names. -> how many, labels left out as deferred, large?"""
+        fixed, small, skipped, errors, writer = dict(fixed_options or {}), req["configs"], [], [], None
+        try:
+            for label, opts in configs:
+                opts = {**opts, **fixed}
+                if not include_deferred and deferred_relation(opts):
+                    skipped.append(config_label(opts, label))
+                    continue
+                errs = validate_config(opts, version)
+                if errs:
+                    errors += [f"config {config_label(opts, label)}: {msg}" for msg in errs]
+                    if len(errors) >= 20:
+                        break
+                    continue
+                cid = config_id(opts)
+                if writer is None:
+                    small.setdefault(cid, {"label": config_label(opts, label), "options": opts, "preset_match": match_preset(opts)})
+                    if len(small) > LARGE:
+                        writer = ConfigWriter(tmp)
+                        for k, c in small.items():
+                            writer.add(k, c["options"], c["label"], c["preset_match"])
+                        small.clear()
+                else:
+                    writer.add(cid, opts, label, match_preset(opts))
+            if errors:
+                raise PoolError("invalid configuration(s):\n  " + "\n  ".join(errors))
+            if writer is None:
+                if not small:
+                    raise PoolError("no configuration left to run (all deferred?)")
+                return len(small), skipped, False
+            try:
+                n = writer.close()
+            except ValueError as e:
+                raise PoolError(str(e))
+            writer = None
+            req["configs_file"], req["n_configs"] = f"{req['id']}.db", n
+            return n, skipped, True
+        finally:
+            if writer is not None:
+                writer.abandon()
 
     def rerun(self, sids, *, work=None, via: str = "cli", by: str | None = None, before_write=None) -> dict:
         """Run these finished solves again, each exactly (problem x config x settings x repeat),
@@ -688,6 +738,8 @@ class Pool:
             tar.addfile(ti, io.BytesIO(data))
             for f in self.request_files():
                 tar.add(f, arcname=f"requests.d/{f.name}")
+                if f.with_suffix(".db").is_file():               # a large request's configurations
+                    tar.add(f.with_suffix(".db"), arcname=f"requests.d/{f.stem}.db")
             for rel in (cur.get("first"), stage_ref(cur)):       # only the lists the order names
                 if rel and self.path("priority.d", rel).is_file():
                     tar.add(self.path("priority.d", rel), arcname=rel)
@@ -738,7 +790,9 @@ class Pool:
                                     f"(`pool uno --add PATH --label {label}`)")
                 errs = config_errors([{"label": c["label"], "options": c["options"]}
                                       for c in req["configs"].values()], {},
-                                     bindings[label]["version"])
+                                     bindings[label]["version"])      # (a large request's were checked when it was made)
+                if req.get("configs_file") and f"requests.d/{req['id']}.db" not in names:
+                    raise PoolError(f"the bundle lacks the configurations of request {req['id']}")
                 if errs:
                     if check:
                         report["errors"] += errs
@@ -759,7 +813,7 @@ class Pool:
                     report["already"] += 1
                 else:
                     report["requests"] += 1
-                    report["solves"] += (len(req.get("problems", [])) * len(req.get("configs", {}))
+                    report["solves"] += (len(req.get("problems", [])) * (req.get("n_configs") or len(req.get("configs", {})))
                                          * int(req.get("repeats", 1)))
             if check:
                 return report
@@ -770,6 +824,8 @@ class Pool:
             for fname, req in reqs:
                 target = self.path("requests.d", fname)
                 if not target.exists():
+                    if req.get("configs_file"):
+                        self._put_file(tar.extractfile(f"requests.d/{req['id']}.db"), self.path("requests.d", f"{req['id']}.db"))
                     write_atomic(target, json.dumps(req, indent=1) + "\n")
             for n in names:
                 for sub in ("first", "stage"):
@@ -788,6 +844,18 @@ class Pool:
             self._record("received.d", {"from": source, "requests": report["requests"], "already": report["already"],
                                         "solves": report["solves"], "order": report["order"], "via": via})
         return report
+
+    def _put_file(self, src, target: Path) -> None:
+        """A file copied into the pool whole or not at all."""
+        fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                shutil.copyfileobj(src, fh)
+            os.chmod(tmp, SHARED_FILE_MODE if self.shared else 0o600)
+            os.rename(tmp, target)
+        except BaseException:
+            os.unlink(tmp)
+            raise
 
     # ---- where a pool's work was sent, and where it came from ----
     def _record(self, folder: str, rec: dict) -> dict:

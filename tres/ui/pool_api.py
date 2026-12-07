@@ -48,7 +48,8 @@ def via_of(body) -> str:
     return v
 
 
-QUICK_SOLVES = 1_000_000      # a dry run of more than this counts the configurations without making them
+QUICK_SOLVES = 1_000_000      # a dry run of more solves than this,
+QUICK_CONFIGS = 20_000        # or more configurations, counts them without making them
 
 
 class ApiFail(Exception):
@@ -431,7 +432,7 @@ class PoolApi:
                 m = self._req_meta[rid] = {
                     "id": rid, "round": r.get("round"), "again": bool(r.get("again")), "tags": r.get("tags", []),
                     "by": r.get("by"), "via": r.get("via"), "created": r.get("created"),
-                    "problems": len(r.get("problems", [])), "configs": len(r.get("configs", {})),
+                    "problems": len(r.get("problems", [])), "configs": r.get("n_configs") or len(r.get("configs", {})),
                     "repeats": int(r.get("repeats", 1)), "uno": st.get("uno"),
                     "time_limit": st.get("time_limit"), "threads": st.get("threads"),
                     "kind": r.get("kind") or "add", "solves_listed": len(r.get("solves") or [])}
@@ -1135,9 +1136,9 @@ class PoolApi:
             return self._dry_run(body)
         return self._idempotent(body, lambda: self._add(body))
 
-    def _work_args(self, body, quick: int | None = None) -> dict:
-        """The problems, configurations and settings a request body names (checked). quick: with more
-        solves than this, the configurations are only counted ("ex" is None)."""
+    def _work_args(self, body, most: int | None = None, solves: int | None = None) -> dict:
+        """The problems, configurations and settings a request body names (checked). With more than `most`
+        configurations (or `solves` solves) they are only counted ("ex" is None)."""
         from tres.ui import library
         if "problems" in body:
             pspec = body["problems"]
@@ -1160,7 +1161,7 @@ class PoolApi:
         if st["time_limit"] <= 0 or st["threads"] < 1 or st["repeats"] < 1:
             raise ApiFail(400, "time_limit > 0, threads >= 1, repeats >= 1")
         ex = None
-        if quick is None or len(files) * count * st["repeats"] <= quick:
+        if (most is None or count <= most) and (solves is None or len(files) * count * st["repeats"] <= solves):
             try:
                 ex = library.expand_configs(body.get("configs", "all"), version)
             except library.LibraryError as e:
@@ -1173,10 +1174,10 @@ class PoolApi:
                 inset = set()
             if not all(library.repo_rel(f) in inset for f in files):
                 set_rel = None
-        return {"files": files, "ex": ex, "count": count, "settings": st, "set": set_rel}
+        return {"files": files, "ex": ex, "count": count, "settings": st, "set": set_rel, "version": version}
 
     def _dry_run(self, body) -> dict:
-        a = self._work_args(body, quick=QUICK_SOLVES)
+        a = self._work_args(body, QUICK_CONFIGS, QUICK_SOLVES)
         st = a["settings"]
         if a["ex"] is None:                   # very many: counted from the rows, not one by one
             self.work()
@@ -1211,14 +1212,9 @@ class PoolApi:
                 "over": over, "ask": hours > over,
                 "caps": {"pool": lim["node_hour_cap"], "all": lim["total_cap"]} if lim else None}
 
-    def _check_accepted(self, body, a: dict) -> None:
+    def _check_accepted(self, body, new: int, st: dict) -> None:
         """Work that could take very many node hours is added only once a person has seen the figure
         and accepted it (accept_node_hours); the chat's agent cannot."""
-        st = a["settings"]
-        new = len(a["files"]) * len(a["ex"]["configs"]) * st["repeats"]
-        if self._worst(new, st)["ask"]:       # counted exactly: what is done or waiting is not run again
-            new = self.pool.preview_request(a["files"], [(None, c) for c in a["ex"]["configs"]], include_deferred=True,
-                                            work=self.work(), **st)["new"]
         w = self._worst(new, st)
         if not w["ask"]:
             return
@@ -1253,7 +1249,9 @@ class PoolApi:
         return out
 
     def _add(self, body):
-        a = self._work_args(body)
+        from tres.core.configs import LARGE
+        from tres.ui import library
+        a = self._work_args(body, LARGE)
         tag = body.get("tag") or default_tag()              # none given: named by the date and time
         if not isinstance(tag, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", tag):
             raise ApiFail(400, "a tag is letters, digits, . _ - (at most 64); or give none: the work is tagged build-<date>-<time>")
@@ -1261,22 +1259,26 @@ class PoolApi:
         if missing:
             raise ApiFail(409, f"{len(missing)} problem file(s) are not on this machine ({', '.join(missing[:8])}"
                                f"{', ...' if len(missing) > 8 else ''}): push them first")
-        if not a["ex"]["configs"]:
+        if a["ex"] is None:                                  # very many: made one by one, as they are written
+            configs = ((None, c) for c in library.stream_configs(body.get("configs", "all"), a["version"]))
+        else:
+            configs = [(None, c) for c in a["ex"]["configs"]]
+        if a["ex"] is not None and not configs:
             raise ApiFail(400, "no configuration left (all deferred or refused): " + "; ".join(a["ex"]["errors"][:3]))
         st = a["settings"]
         to = body.get("to") or "queue"
         if to not in ("queue", "stage"):
             raise ApiFail(400, "to: queue or stage")
-        self._check_accepted(body, a)
         staged: list = []
 
         def hold(req, new):                   # held before the request exists: no runner starts them meanwhile
             from tres.core import board
+            if new is None:
+                raise ApiFail(400, "this work is too large to hold in Stage: add it to the Queue (pause the pool first, if it should wait)")
             if new:
                 board.hold(self.pool, new, via=via_of(body), change=f"add {tag} to Stage ({len(new)} solves)")
             staged.extend(new)
-        out = self.pool.add_request(a["files"], [(None, c) for c in a["ex"]["configs"]], include_deferred=True,
-                                    tags=[tag], via=via_of(body), work=self.work(),
-                                    before_write=hold if to == "stage" else None, **st)
+        out = self.pool.add_request(a["files"], configs, include_deferred=True, tags=[tag], via=via_of(body), work=self.work(),
+                                    check_new=lambda new: self._check_accepted(body, new, st), before_write=hold if to == "stage" else None, **st)
         self._after_write()
         return {**out, "to": to, "staged": len(staged), "tag": tag}

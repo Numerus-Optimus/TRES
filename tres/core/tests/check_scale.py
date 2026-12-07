@@ -13,7 +13,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+from tres.core import pool as pool_mod
 from tres.core.pool import Pool, config_id
+from tres.core.tests.check_pool import fake_bin, make_problems
 from tres.ui.tests.common import Checks, main_for
 
 REPO = Path(__file__).resolve().parents[3]
@@ -79,11 +81,62 @@ R["first"] = take(1)[0].startswith(last)
 """
 
 
+ADD = """
+from pathlib import Path
+from tres.core.pool import Pool
+from tres.ui import library
+pool = Pool(sys.argv[1]); files = sorted(Path(sys.argv[2]).glob("*.nl"))
+spec = {"options": {"hessian_model": "all", "TR_radius": {"range": [1, 100], "n": 100}, "LS_backtracking_ratio": {"range": [0.1, 0.9], "n": 100}}}
+R["out"] = ms("add", lambda: pool.add_request(files, ((None, o) for o in library.stream_configs(spec, "2.9.3")), tags=["huge"]))
+"""
+RUN = """
+import os
+from tres.core.dispatch import Runner
+from tres.core.pool import Pool
+r = Runner(Pool(sys.argv[1]), cores=4, pin=False, verbose=False, max_solves=60)
+R["code"] = ms("run", r.run)
+R["done"] = r.work.n_done
+"""
+
+
 def run(ctx) -> Checks:
     c = Checks("scale")
     with tempfile.TemporaryDirectory(prefix="tres-scale-") as tmp:
-        engine(c, Path(tmp))
+        tmp = Path(tmp)
+        engine(c, tmp)
+        added(c, tmp)
     return c
+
+
+def added(c, tmp: Path) -> None:
+    """10 million solves added as Build adds them (200 problems x 50,000 configurations), and run."""
+    pool = Pool.init(tmp / "added", uno_bin=fake_bin(tmp / "bin"), seed=1)
+    make_problems(tmp / "pr", [f"q{i}" for i in range(200)])
+    r = measure(ADD, pool.root, tmp / "pr")
+    size = sum(f.stat().st_size for f in pool.path("requests.d").iterdir()) / 1e6
+    c("10 million solves added in under 8 s and 150 MB; the request takes under 20 MB of disk", (r.get("out") or {}).get("new_attempts") == 10_000_000 and r["add"] < 8000 and r["mb"] < 150
+      and size < 20 and len(list(pool.path("requests.d").iterdir())) == 2, (r, size))
+    r = measure(RUN, pool.root)
+    rows = [x for f in pool.path("results.d").glob("*.csv") for x in f.read_text().splitlines()[1:]]
+    c("... a runner starts on them and runs 60 in under 5 s and 100 MB", r.get("code") == 0 and r["done"] == 60 == len(rows) and r["run"] < 5000 and r["mb"] < 100, r)
+    r = measure(RUN, pool.root)
+    w = pool.work(bits=True)
+    c("... the next one goes on from there", r.get("done") == 120 == w.n_done and w.n_attempts == 10_000_000, r)
+    before = pool_mod.write_atomic
+
+    def crash(path, *a, **k):
+        raise OSError("no more disk") if path.parent.name == "requests.d" else before(path, *a, **k)
+    pool_mod.write_atomic = crash
+    try:
+        pool.add_request(sorted((tmp / "pr").glob("*.nl"))[:2], ((None, {"hessian_model": "exact", "TR_radius": i / 10}) for i in range(1, 6000)), tags=["x"])
+        ok = False
+    except OSError:
+        ok = True
+    finally:
+        pool_mod.write_atomic = before
+    w = pool.work(bits=True)
+    c("... a crash before a large request is complete: it does not count, and the pool goes on", ok and w.n_attempts == 10_000_000 and not w.errors
+      and not list(pool.path("requests.d").glob(".*")), list(pool.path("requests.d").iterdir()))
 
 
 def engine(c, tmp: Path) -> None:

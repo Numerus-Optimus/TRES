@@ -461,6 +461,57 @@ def count_configs(spec, uno_version: str | None = None) -> int:
     return (math.prod(len(v) for _, v in axes) if axes else 0) + len(s["list"])
 
 
+def _combinations(s: dict, axes: list):
+    """Every configuration of a normalized spec, one by one: its rows multiplied, then its list."""
+    listed = []
+    for c in s["list"]:
+        if not isinstance(c, dict) or not c:
+            raise LibraryError("each configuration in the list is an object of options")
+        if "preset" in c:
+            raise LibraryError(NO_PRESETS)
+        listed.append({str(k): v for k, v in c.items()})
+    if not axes and not listed:
+        raise LibraryError("choose at least one configuration (option values or a list)")
+    names = [n for n, _ in axes]
+    product = (dict(zip(names, combo)) for combo in itertools.product(*(v for _, v in axes))) if axes else ()
+    return itertools.chain(product, listed)
+
+
+def stream_configs(spec, uno_version: str | None = None):
+    """The configurations expand_configs gives, one by one (some twice: whoever writes them drops
+    duplicates), for a spec that gives very many."""
+    from tres.core.activity import Activity
+    s = normalize_configs(spec)
+    cat = load_catalog()
+    version = uno_version or cat.get("uno_version")
+    axes = _axes(s, version, [])
+    act = Activity(cat, version)
+    rows = [n for n, _ in axes]
+    cons = [c for c in act.constraints if c.options & set(rows) and c.enforced]
+    merge = [n for n in rows if s["inactive"].get(n) == "merge"]
+    kept: set = set()                                # groups of which one configuration was kept
+    for c in _combinations(s, axes):
+        if not s["include_deferred"] and deferred_relation(c):
+            continue
+        if uno_version and validate_config(c, uno_version):
+            continue
+        if any(act.check(k, c) == (False, True) for k in cons):
+            continue
+        drop = False
+        for name in merge:
+            if name in c and act.status(name, c)[0] is False:
+                if act.self_ref(name):
+                    key = hash(json.dumps({**c, name: "*"}, sort_keys=True, default=str))
+                    if key in kept:
+                        drop = True
+                        break
+                    kept.add(key)
+                else:
+                    c = {k: v for k, v in c.items() if k != name}
+        if not drop:
+            yield c
+
+
 def expand_configs(spec, uno_version: str | None = None) -> dict:
     """A Build configuration spec -> the option sets to request, and what was left out.
 
@@ -475,18 +526,7 @@ def expand_configs(spec, uno_version: str | None = None) -> dict:
     version = uno_version or cat.get("uno_version")
     notes: list = []
     axes = _axes(s, version, notes)
-    out: list[dict] = []
-    if axes:
-        names = [n for n, _ in axes]
-        out += [dict(zip(names, combo)) for combo in itertools.product(*(v for _, v in axes))]
-    for c in s["list"]:
-        if not isinstance(c, dict) or not c:
-            raise LibraryError("each configuration in the list is an object of options")
-        if "preset" in c:
-            raise LibraryError(NO_PRESETS)
-        out.append({str(k): v for k, v in c.items()})
-    if not out:
-        raise LibraryError("choose at least one configuration (option values or a list)")
+    out = _combinations(s, axes)
     act = Activity(cat, version)
     rows = [n for n, _ in axes]
     cons = [c for c in act.constraints if c.options & set(rows)]

@@ -8,6 +8,7 @@ skipped.
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 import stat
@@ -306,6 +307,16 @@ def options_checks(c: Checks) -> None:
             c(f"refused: {why}", False)
         except library.LibraryError as ex:
             c(f"refused: {why}", why in str(ex), str(ex))
+    specs = [{"options": {**ings, "hessian_model": ["exact", "LBFGS"], "TR_radius": {"range": [1, 100], "n": 3, "scale": "log"}}, "inactive": inactive,
+              "list": [{"hessian_model": "exact"}, {"hessian_model": "exact"}], "include_deferred": dfr}
+             for inactive in ({}, {"TR_radius": "merge"}) for dfr in (True, False)] + [{"options": {"globalization_mechanism": "all", "TR_radius": [-1, 1]}}]
+    specs += [{"options": {"inertia_correction_strategy": "all", "hessian_model": "all", n: [1, 2, 3]}, "inactive": {n: "merge"}}
+              for n in ("regularization_initial_value", "quasi_newton_memory_size") if n in library.space()["options"]]
+
+    def ids_of(cs):
+        return sorted({json.dumps(x, sort_keys=True) for x in cs})
+    diff = [x for x in specs if ids_of(library.expand_configs(x, "2.9.3")["configs"]) != ids_of(library.stream_configs(x, "2.9.3"))]
+    c("configurations made one by one (very large work) are those made all at once", not diff and len(specs) > 4, diff[:1])
     e = library.expand_configs({"options": {"globalization_mechanism": "all", "TR_radius": [-1]}}, "2.9.3")
     c("TR_radius = -1: refused with a trust region (UNO's rule), kept with a line search", len(e["configs"]) == 1
       and e["configs"][0]["globalization_mechanism"] == "LS" and any("TR_radius=-1" in x and "refused" in x for x in e["errors"]),

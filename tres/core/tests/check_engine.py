@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 
 from tres.core import bits, board, priority
+from tres.core.configs import ConfigFile, Configs, ConfigWriter
 from tres.core import pool as pool_mod
 from tres.core.pool import RESULT_COLUMNS, Pool
 from tres.core.priority import Priority
@@ -27,7 +28,7 @@ from tres.ui.tests.common import Checks, main_for
 BUILD = "2.9.3-aaaaaaaa"
 POOLS = 300
 INGS = {"hessian_model": ["exact", "LBFGS", "identity"], "globalization_mechanism": ["LS", "TR"],
-        "constraint_relaxation_strategy": ["l1_relaxation", "feasibility_restoration"]}
+        "inertia_correction_strategy": ["primal", "none"]}
 TAGS = ["a", "b", "c"]
 CATS = ["solved", "solved", "unsolved", "timeout", "crash"]
 
@@ -230,6 +231,8 @@ def run(ctx) -> Checks:
         tmp = Path(tmp)
         probs = [(p, p.stem, problem_hash(p)) for p in make_problems(tmp / "pr", [f"p{i}" for i in range(5)])]
         small_sets(c)
+        config_files(c, tmp)
+        large_requests(c, tmp, probs)
         random_pools(c, tmp, probs)
         for seed in (5, 6):                          # format 2, format 1
             by_design(c, tmp, probs, seed)
@@ -249,6 +252,70 @@ def small_sets(c) -> None:
         if any((n in m) != (n in ns) for n in [*ns, 0, 5, 59_999, 10 ** 6]):
             bad.append(ns)
     c("sets of numbers as bits: in, how many, in order, the k-th, how many before", not bad, bad[:2])
+
+
+def config_files(c, tmp: Path) -> None:
+    """tres/core/configs.py: numbers for configurations, some in files, against dicts."""
+    rng, bad = random.Random(1), []
+
+    def opts(k):
+        return {"hessian_model": ["exact", "LBFGS"][k % 2], "TR_radius": k / 7}
+    for trial in range(80):
+        have, want = Configs(), {}
+        for q in range(rng.randint(1, 5)):
+            ks = rng.sample(range(60), rng.randint(1, 40))
+            cfg = {pool_mod.config_id(opts(k)): {"label": pool_mod.config_label(opts(k)), "options": opts(k), "preset_match": f"p{k % 3}"} for k in ks}
+            f = tmp / f"cfg-{trial}-{q}.db"
+            if rng.random() < .5:
+                w = ConfigWriter(f)
+                for k in ks + ks[:3]:
+                    w.add(pool_mod.config_id(opts(k)), opts(k), None, f"p{k % 3}")
+                ok = w.close() == len(ks)
+                f = ConfigFile(f)
+                ok &= {have.cid(n) for n in have.known_file(f)} == set(cfg) & set(want)
+                m = have.add_file(f)
+            else:
+                ok, m = True, have.add(cfg)
+            for k, r in cfg.items():
+                want.setdefault(k, r)
+            ok &= {have.cid(n) for n in m} == set(cfg) and m.count == len(cfg) and len(have) == len(want) and set(have) == set(want)
+            ok &= all(have[k] == r and have.at(have.number(k)) == r and have.cid(have.number(k)) == k for k, r in want.items())
+            ok &= {have.cid(n) for n in bits.ones(have.matching("x", lambda k, r: r["preset_match"] == "p1"))} == {k for k, r in want.items() if r["preset_match"] == "p1"}
+            if not ok:
+                bad.append((trial, q))
+    c("configurations numbered, some requests' in files, overlapping at random", not bad and "nope" not in have and have.number("0" * 12) is None, bad[:3])
+
+
+def large_requests(c, tmp: Path, probs: list) -> None:
+    """A request whose configurations are in a file is, to everyone, the same as one that has them."""
+    pools = []
+    for k, most in ((1, 10 ** 9), (2, 3)):
+        pool_mod.LARGE, saved = most, pool_mod.LARGE
+        try:
+            rp = RandomPool(tmp / f"large{k}", probs, 8)
+            rp.pool.path("pool.json").write_text(json.dumps({**rp.pool.meta(), "format": 2}))
+            for es, kw in ((rp.entries[:6], {}), (rp.entries[2:9], {"tags": ["b"]}), (rp.entries[:6], {"again": True}), (rp.entries[:2], {"repeats": 2})):
+                rp.pool.add_request([p for p, _, _ in probs[:3]], [(e["label"], e["options"]) for e in es], include_deferred=True, **kw)
+            pools.append(rp.pool)
+        finally:
+            pool_mod.LARGE = saved
+    a, b = (p.work() for p in pools)
+    dbs = [len(list(p.path("requests.d").glob("*.db"))) for p in pools]
+    sol = [sorted((s["problem"], s["config"], s["repeat"], len(s["rounds"]), len(s["requests"]), sorted(s["tags"])) for s in w.solves.values()) for w in (a, b)]
+    c("a large request's configurations in a file: the same work as with them in the request", dbs == [0, 3] and sol[0] == sol[1] and a.n_attempts == b.n_attempts
+      and {k: (v["label"], v["options"], v["preset_match"]) for k, v in a.configs.items()} == {k: (v["label"], v["options"], v["preset_match"]) for k, v in b.configs.items()}, dbs)
+    pools[1].export_work(tmp / "large.tar.gz")
+    third = Pool.init(tmp / "large3", seed=3, share="private")
+    third.path("uno.d", "2.9.3.json").write_text(pools[1].path("uno.d", "2.9.3.json").read_text())
+    rep = third.import_work(tmp / "large.tar.gz")
+    w = third.work()
+    c("... sent to another pool", rep["requests"] == 4 and set(w.attempts) == set(b.attempts) and len(list(third.path("requests.d").glob("*.db"))) == 3, rep)
+    next(iter(third.path("requests.d").glob("*.db"))).rename(tmp / "away.db")
+    w = pool_mod.Work(third)
+    part = w.n_attempts
+    (tmp / "away.db").rename(next(f for f in (third.path("requests.d", r["configs_file"]) for r in (json.loads(x.read_text()) for x in third.request_files()) if r.get("configs_file")) if not f.exists()))
+    w.load_requests()
+    c("... a file that cannot be read is tried again", 0 < part < w.n_attempts == b.n_attempts and w.errors, (part, w.n_attempts))
 
 
 def by_design(c, tmp: Path, probs: list, seed: int) -> None:
