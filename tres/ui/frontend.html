@@ -128,6 +128,14 @@ header.app-bar {
 .mc-status.s-paused::before, .mc-status.s-stopping::before { background: #d9822b; }
 .mc-status.s-completed::before { background: var(--o-solved); }
 .mc-status.s-unreachable::before { background: #c0392b; }
+/* a cat beside the status (logos/), in Mission Control's boxes only; it takes the room of the two lines there */
+.mc-pools .mc-status:is(.s-running, .s-paused, .s-stopped) { position: relative; padding-left: 64px; }
+.mc-pools .mc-top:has(.s-running, .s-paused, .s-stopped) + .mc-where { padding-right: 150px; }
+.mc-pools .mc-status:is(.s-running, .s-paused, .s-stopped)::after { content: ""; position: absolute; left: 0; top: -9px; width: 56px; height: 56px;
+  background: center / contain no-repeat; }
+.mc-pools .mc-status.s-running::after { background-image: url("__SVG:logos/cat-running.svg__"); }
+.mc-pools .mc-status.s-paused::after { background-image: url("__SVG:logos/cat-pause-logo.svg__"); }
+.mc-pools .mc-status.s-stopped::after { background-image: url("__SVG:logos/cat-stop-logo.svg__"); }
 .mc-where { color: var(--ink-2); margin: 1px 0 7px; }
 .mc-meter { display: flex; gap: 2px; height: 10px; border-radius: 4px; overflow: hidden; }     /* the gaps show the box */
 .mc-meter span { min-width: 2px; }

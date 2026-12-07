@@ -7,8 +7,8 @@ catalogue stays the single source of truth, and fills the template ``tres/ui/fro
 (the graph data goes where ``tres/ui/js/option_graph.js`` says ``/*__GRAPH_DATA__*/null``). Each ``<script src="…"></script>`` naming a
 file in ``tres/ui/js/`` or ``agents/`` is replaced by that file's text, and each
 ``/*__PROMPT:<path>__*/null`` by that file (an agent's instructions) as a string, and each
-``/*__SKILLS:<folder>__*/null`` by the agent's skills (agents/core/skills.py), so the page stays
-one file. It loads D3 from ``docs/vendor/d3.min.js`` and needs no server. Run from the repo root:
+``/*__SKILLS:<folder>__*/null`` by the agent's skills (agents/core/skills.py), and each
+``__SVG:<path>__`` by that picture as a data URI, so the page stays one file. It loads D3 from ``docs/vendor/d3.min.js`` and needs no server. Run from the repo root:
 
     python -m tres.ui.build_frontend
 
@@ -36,6 +36,7 @@ import re
 import sys
 from collections import defaultdict
 from pathlib import Path
+from urllib.parse import quote
 
 from agents.core.skills import load_skills
 from tres.core.build_option_docs import render
@@ -51,6 +52,8 @@ PLACEHOLDER = "/*__GRAPH_DATA__*/null"
 SCRIPT_TAG = re.compile(r'<script src="((?:js/|\.\./\.\./agents/)[\w./-]+\.js)"></script>')
 PROMPT_TAG = re.compile(r"/\*__PROMPT:([\w./-]+)__\*/null")      # an agent's instructions, by repo path
 SKILLS_TAG = re.compile(r"/\*__SKILLS:([\w./-]+)__\*/null")      # an agent's skills folder, by repo path
+SVG_TAG = re.compile(r"__SVG:([\w./-]+\.svg)__")                  # a picture, by repo path
+LOGOS_DIR = REPO_ROOT / "logos"
 UNO_GITHUB = "https://github.com/cvanaret/Uno"
 
 # Option kind -> colour class. A node-link graph puts any two nodes side by side, so node colour
@@ -291,11 +294,17 @@ def inline_prompts(page: str) -> str:
     return SKILLS_TAG.sub(skills, PROMPT_TAG.sub(prompt, page))
 
 
+def inline_pictures(page: str) -> str:
+    """Replace each __SVG:<repo path>__ with that picture as a data URI (its < > " # % encoded, so it
+    can stand in quotes in the page's style sheet)."""
+    return SVG_TAG.sub(lambda m: "data:image/svg+xml," + quote(_repo_file(REPO_ROOT / m.group(1)).read_text(), safe=" !$&()*+,-./:;=?@_~"), page)
+
+
 def main() -> int:
     graph = build_graph(load_catalog())
     data = json.dumps(graph, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     try:
-        page = inline_prompts(inline_scripts(TEMPLATE.read_text()))
+        page = inline_pictures(inline_prompts(inline_scripts(TEMPLATE.read_text())))
     except (OSError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

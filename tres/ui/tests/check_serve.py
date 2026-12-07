@@ -17,10 +17,11 @@ import os
 import subprocess
 import tempfile
 import threading
+import urllib.parse
 from pathlib import Path
 
 from tres.core.search_space import load_catalog
-from tres.ui import serve, settings
+from tres.ui import build_frontend, serve, settings
 from tres.ui.build_frontend import uno_commit
 from tres.ui.tests.common import Checks, free_port, main_for
 from tres.ui.tests.mock_llm import MockLLM
@@ -89,6 +90,7 @@ def run(ctx) -> Checks:
         finally:
             settings.LOCAL_FILE = real_local
     _settings_checks(c)
+    _picture_checks(c)
     return c
 
 
@@ -268,6 +270,21 @@ def _run(c: Checks) -> None:
             httpd.shutdown()
             httpd.server_close()
             llm.stop()
+
+def _picture_checks(c: Checks) -> None:
+    """Pictures built into the page (tres/ui/build_frontend.py)."""
+    def made(path):
+        try:
+            return build_frontend.inline_pictures(f'url("__SVG:{path}__")')
+        except (OSError, ValueError) as e:
+            return type(e).__name__
+    uri = made("logos/cat-running.svg")[len('url("'):-len('")')]
+    c("a picture is built into the page, whole, with nothing in it that could end a style sheet", uri.startswith("data:image/svg+xml,") and not set('<>"#\n') & set(uri)
+      and urllib.parse.unquote(uri.partition(",")[2]) == (build_frontend.LOGOS_DIR / "cat-running.svg").read_text(), uri[:80])
+    c("... one that is not there stops the build", made("logos/no-such-cat.svg") == made("../x.svg") == "ValueError", made("logos/no-such-cat.svg"))
+    page = build_frontend.OUT.read_text()
+    c("... the built page has every picture", "__SVG:" not in page and page.count("data:image/svg+xml,") == build_frontend.TEMPLATE.read_text().count("__SVG:") == 3)
+
 
 def _settings_checks(c: Checks) -> None:
     # --- where pools are found and where Build's new pools go: the first folder listed ----------------

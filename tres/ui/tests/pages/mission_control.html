@@ -43,9 +43,25 @@ T.main(async () => {
   const events = t => w.tresPage.eventLog.items.filter(e => e.type === t && e.actor === "user");
   const view = id => !d.querySelector(`[data-tab-view="${id}"]`).hidden;
 
+  // the cat beside a status (logos/): what its picture says of itself, once it has loaded
+  const cat = async e => {
+    const st = w.getComputedStyle(e, "::after"), src = (/^url\("(data:image\/svg\+xml,.*)"\)$/.exec(st.backgroundImage) || [])[1];
+    if (st.content === "none" || !src) return null;
+    const i = new w.Image();
+    const ok = await new Promise(r => { i.onload = () => r(i.naturalWidth > 0); i.onerror = () => r(false); i.src = src; });
+    return ok && st.width === st.height && parseFloat(st.width) > 40 ? (/aria-label="([^"]*)"/.exec(decodeURIComponent(src)) || [])[1] : "broken";
+  };
+
   // ---- a box ----
   T.check("the drop-down is called Current Pool", d.querySelector('label[for="pool-select"]').textContent === "Current Pool");
   T.check("a box: its status", status("fixture") === "Running" && box("fixture").status.classList.contains("s-running"), status("fixture"));
+  T.check("…and a cat that runs", await cat(box("fixture").status) === "Process running", await cat(box("fixture").status));
+  const top = box("fixture").el.getBoundingClientRect().top, word = box("fixture").status.getBoundingClientRect();
+  T.check("…in the room the status has anyway (the box is no taller for it)", box("fixture").meter.getBoundingClientRect().top - top < 80 && word.height < 30, word.height);
+  const q = $("q-run-status"), was = q.className;
+  q.className = "mc-status s-running";
+  T.check("…not on the Queue tab", await cat(q) === null);
+  q.className = was;
   T.check("…its progress: unique solves, how many finished", box("fixture").count.textContent === "5 of 9 solves finished (55%) · 3 problems, 3 configurations",
     box("fixture").count.textContent);
   T.check("…and how: each outcome, and what is left", /solved 5.*unsolved 0.*timeout 0.*invalid 0.*crash 0.*to go 4/.test(box("fixture").outcomes.textContent),
@@ -67,6 +83,7 @@ T.main(async () => {
   // ---- pause, resume; a question survives a refresh; delete refused while a runner is there ----
   button("fixture", "pause").click();
   T.check("Pause: the box says so", await until(() => status("fixture") === "Paused" && buttons("fixture") === "resume stop delete"), [status("fixture"), buttons("fixture")]);
+  T.check("…its cat grooms itself", await cat(box("fixture").status) === "Process paused", await cat(box("fixture").status));
   T.check("…logged as the user's", events("order").some(e => e.value === "pause"));
   T.check("…on the tab still (a button does not open the pool)", view("home"));
   button("fixture", "resume").click();
@@ -116,6 +133,7 @@ T.main(async () => {
   w.tresShell.show("home");
   T.check("its box: no work yet", status("zz-fresh") === "No work yet" && buttons("zz-fresh") === "work delete" && !seen(box("zz-fresh").meter)
     && seen(box("zz-fresh").cur) && !seen($("mc-add-form")), [status("zz-fresh"), buttons("zz-fresh")]);
+  T.check("…and no cat", await cat(box("zz-fresh").status) === null);
   $("mc-add-open").click();
   $("mc-add-name").value = "zz-fresh";
   submit();
@@ -191,6 +209,7 @@ T.main(async () => {
   await tick();
   T.check("…once it has left: stopped, with Run and how many cores", await until(() => status("fixture") === "Stopped" && buttons("fixture") === "run delete"
     && box("fixture").el.querySelector("[data-cores]").value === "4"), [status("fixture"), buttons("fixture")]);
+  T.check("…its cat sleeps", await cat(box("fixture").status) === "Process stopped", await cat(box("fixture").status));
   const nc = box("fixture").el.querySelector("[data-cores]");
   nc.value = "1";
   nc.dispatchEvent(new w.Event("change"));
