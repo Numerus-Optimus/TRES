@@ -45,6 +45,7 @@ class RandomPool:
         self.pool.path("uno.d", "2.9.3.json").write_text(json.dumps(
             {"label": "2.9.3", "version": "2.9.3", "bin": "/bin/true", "build": BUILD, "added": "x"}))
         self.problems = problems                                    # (path, name, sha)
+        self.cpu = self.rng.choice(["Some, CPU", "Some CPU"])
         opts = [{k: self.rng.choice(v) for k, v in INGS.items()} for _ in range(8)]
         opts = [{**o, **({"TR_radius": self.rng.choice([1, 2.5, 10])} if self.rng.random() < .5 else {})} for o in opts]
         opts += [{"preset": "ipopt"}, {"preset": "filtersqp", "linear_solver": "MA57"}]
@@ -101,7 +102,7 @@ class RandomPool:
                 self.t += 1
                 row = {"attempt": a, "solve": sid, "round": rnd, "repeat": s["repeat"], "problem": w.problems[s["problem"]]["name"],
                        "problem_sha": s["problem"], "config_id": s["config"], "uno_build": st["build"], "time_limit": st["time_limit"], "threads": st["threads"],
-                       "cpu_model": self.rng.choice(["Some, CPU", "Some CPU"]), "core_kind": "uniform", "node": f"n{self.node}", "job": str(self.node),
+                       "cpu_model": self.cpu, "core_kind": "uniform", "node": f"n{self.node}", "job": str(self.node),
                        "started": "x", "finished": f"2026-12-06T00:{self.t // 60 % 60:02d}:{self.t % 60:02d}Z", "category": r.choice(CATS),
                        "detail": "two\nlines" if r.random() < .02 else "", "wall_time": round(r.random(), 4), "solve_time": round(r.random(), 4),
                        "proc_cpu_time": round(r.random(), 4), "timed_out": "False", "optimization_status": "Success"}
@@ -269,7 +270,7 @@ def config_files(c, tmp: Path) -> None:
             if rng.random() < .5:
                 w = ConfigWriter(f)
                 for k in ks + ks[:3]:
-                    w.add(pool_mod.config_id(opts(k)), opts(k), None, f"p{k % 3}")
+                    w.add(pool_mod.config_id(opts(k)), opts(k), pool_mod.config_label(opts(k)), f"p{k % 3}")
                 ok = w.close() == len(ks)
                 f = ConfigFile(f)
                 ok &= {have.cid(n) for n in have.known_file(f)} == set(cfg) & set(want)
@@ -281,6 +282,8 @@ def config_files(c, tmp: Path) -> None:
             ok &= {have.cid(n) for n in m} == set(cfg) and m.count == len(cfg) and len(have) == len(want) and set(have) == set(want)
             ok &= all(have[k] == r and have.at(have.number(k)) == r and have.cid(have.number(k)) == k for k, r in want.items())
             ok &= {have.cid(n) for n in bits.ones(have.matching("x", lambda k, r: r["preset_match"] == "p1"))} == {k for k, r in want.items() if r["preset_match"] == "p1"}
+            for word in ("exact", "radius=1", pool_mod.config_label(opts(3)).lower()[:9], "zzz"):
+                ok &= {have.cid(n) for n in bits.ones(have.labelled(word))} == {k for k, r in want.items() if word in r["label"].lower()}
             if not ok:
                 bad.append((trial, q))
     c("configurations numbered, some requests' in files, overlapping at random", not bad and "nope" not in have and have.number("0" * 12) is None, bad[:3])

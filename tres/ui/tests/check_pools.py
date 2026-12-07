@@ -104,7 +104,7 @@ def tally_checks(c: Checks, tmp: Path) -> None:
         wr = csv.DictWriter(fh, fieldnames=RESULT_COLUMNS)
         wr.writeheader()
         for rnd in rnds:
-            wr.writerow({**line, **pool._id_fields(w, f"{solve}@{rnd}", node="n", job="1", started="", finished="", cpu=("x", "x"), commit=("", "")), "category": "crash"})
+            wr.writerow({**line, **pool._id_fields(w, f"{solve}@{rnd}", node="n", job="1", started="", finished="", cpu=(line["cpu_model"], line["core_kind"]), commit=("", "")), "category": "crash"})
     same(c, "rows written twice (the first counts)", pool, t)
     with open(g, "a", newline="") as fh:
         fh.write(",".join(["0123456789abcdef@x"] + [""] * 3))              # no newline yet

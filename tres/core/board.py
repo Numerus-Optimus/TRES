@@ -22,7 +22,7 @@ import itertools
 
 from . import bits
 from .pool import Pool, PoolError, read_statuses, shown
-from .priority import Priority, Ranking, read_stage_file, stage_ref, with_stage
+from .priority import Priority, Ranking, is_stage_entry, is_stage_rule, read_stage_file, stage_ref, with_stage
 from .work import BY_HAND
 
 POSITIONS = ("top", "bottom", "natural")
@@ -53,18 +53,9 @@ def pending_solves(work) -> set:
     return {work.sid(slot, n) for slot in work.slots.values() for n in bits.ones(slot.pend())}
 
 
-def completed(work) -> list[tuple[str, str]]:
-    """(finished, solve) for every solve with no attempt left to run, oldest first."""
-    pend = pending_solves(work)
-    last: dict = {}
-    for a, d in work.done.items():
-        sid = a.partition("@")[0]
-        if sid in pend:
-            continue
-        t = (d.finished if hasattr(d, "finished") else d.get("finished")) or ""
-        if t > last.get(sid, ""):
-            last[sid] = t
-    return sorted((t, sid) for sid, t in last.items())
+def completed(work):
+    """Every solve with no attempt left to run."""
+    return (work.sid(slot, n) for slot in work.slots.values() for n in bits.ones(slot.all.value & ~slot.pend()))
 
 
 def running_solves(pool: Pool) -> dict:
@@ -139,6 +130,14 @@ def op_move(pool: Pool, work, xs: list[str], *, to: str, position: str | None = 
         if len(new_first) > HAND_MAX:
             raise PoolError(f"{len(new_first):,} solves would be placed by hand, at most {HAND_MAX:,}: {BY_RULE}")
         released = {s for s in released if s in xset or work.is_pending(s)}     # forget releases of solves that are done
+        if to == "queue":                                # a request held in Stage of which nothing is left there
+            rules = [p for p in cur.get("park") or [] if is_stage_rule(p) and set(p["rounds"]) <= work.rounds]
+            free = rk.matcher.placed("now released", released)
+            gone = [p for p in rules if not any(rk.matcher.mask(p, slot) & slot.pend() & ~free.get(slot, 0) for slot in work.slots.values())]
+            if gone:
+                cur["park"] = [p for p in cur["park"] if p not in gone]
+                left = [p for p in cur["park"] if not is_stage_entry(p)]
+                released = {s for s in released if any(rk.matcher.matches(p, s) for p in left)}
         cur["first"] = prio.store_first(new_first) if new_first else None
         with_stage(cur, prio.store_stage(held, released))
         if info is not None:
@@ -213,6 +212,25 @@ def rerun(pool: Pool, work, xs: list[str], *, to: str = "queue", position: str |
     return {**out, "version": version, "change": change}
 
 
+def hold_round(pool: Pool, rnd: str, *, tag: str, via: str, change: str) -> dict:
+    """Hold in Stage what a request about to be written asks for first (its round)."""
+    def op(cur):
+        rule, ref = {"name": f"stage: {tag}", "rounds": [rnd]}, stage_ref(cur)
+        cur["park"] = [*(p for p in cur.get("park") or [] if not is_stage_entry(p)), rule]
+        return with_stage(cur, ref)
+    return Priority(pool).apply(op, via=via, change=change)
+
+
+def release_all(pool: Pool, *, via: str) -> dict:
+    """Everything held in Stage goes into the Queue, however much it is. (What a park rule of the command
+    line holds back stays.)"""
+    def op(cur):
+        cur["park"] = [p for p in cur.get("park") or [] if not is_stage_rule(p)]
+        _, released = read_stage_file(pool, stage_ref(cur))
+        return with_stage(cur, Priority(pool).store_stage((), released))
+    return Priority(pool).apply(op, via=via, change="move everything in Stage to the Queue")
+
+
 def hold(pool: Pool, sids, *, via: str, change: str) -> dict:
     """Hold solves in Stage (they may not exist yet: a request about to be written)."""
     sids = set(sids)
@@ -238,7 +256,7 @@ def select(pool: Pool, work, sel: dict, column: str | None = None) -> list[str]:
     if column in ("queue", "stage"):
         ids = matching((slot, n) for _, slot, n in rk._walk(column == "stage"))
     elif column == "completed":
-        ids = (sid for _, sid in reversed(completed(work)) if rk.matcher.matches(sel, sid))
+        ids = matching((slot, n) for slot in work.slots.values() for n in bits.ones(slot.all.value & ~slot.pend()))
     else:
         ids = matching((slot, n) for slot in work.slots.values() for n in slot.all)
     out = list(itertools.islice(ids, HAND_MAX + 1))

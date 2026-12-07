@@ -465,7 +465,7 @@ class Pool:
         Fixed options are merged into every config. Returns a summary with the request id, counts and
         warnings. `work`: the caller's Work, brought up to date (else one is read). Before the request file
         is written, `check_new(how many solves are new)` may raise to add nothing, and
-        `before_write(req, new_solves)` may hold them in Stage, so no runner starts them meanwhile."""
+        `before_write(req, how many are new)` may hold them in Stage, so no runner starts them meanwhile."""
         self.require()
         bindings = self.uno_bindings()
         if not bindings:
@@ -513,7 +513,7 @@ class Pool:
             if check_new is not None:
                 check_new(new)
             if before_write is not None:
-                before_write(req, work.new_solves(req) if not large else None)
+                before_write(req, new)
             if large:                                    # its configurations first: the request's file makes it count
                 os.chmod(tmp, SHARED_FILE_MODE if self.shared else 0o600)
                 os.rename(tmp, self.path("requests.d", req["configs_file"]))
@@ -550,7 +550,7 @@ class Pool:
                             writer.add(k, c["options"], c["label"], c["preset_match"])
                         small.clear()
                 else:
-                    writer.add(cid, opts, label, match_preset(opts))
+                    writer.add(cid, opts, config_label(opts, label), match_preset(opts))
             if errors:
                 raise PoolError("invalid configuration(s):\n  " + "\n  ".join(errors))
             if writer is None:

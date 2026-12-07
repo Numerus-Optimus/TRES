@@ -133,6 +133,11 @@ class ConfigFile:
                 self._kept.popitem(last=False)
         return r
 
+    def labelled(self, text: str) -> list:
+        """Those whose label contains a text (in lower case)."""
+        hit = {q for q, in self._db.execute("SELECT seq FROM config WHERE instr(lower(label), ?)", (text,))}
+        return [i for i, s in enumerate(self._seq) if s in hit] if hit else []
+
     def records(self):
         """(i, record) of them all, in the order they were written (which is quick)."""
         at = array("I", bytes(4 * (max(self._seq, default=-1) + 1)))
@@ -262,6 +267,20 @@ class Configs(Mapping):
             return self._rec[c]
         f, i = self._in_file(n)
         return f.record(i)
+
+    def labelled(self, text: str) -> int:
+        """The configurations whose label contains a text (in lower case), as bits."""
+        key = ("label", text)
+        done, files, mask = self._tested.get(key, (0, 0, 0))
+        if done < len(self._small) or files < len(self._files):
+            new = [n for k, (n, c) in enumerate(self._small.items()) if k >= done and text in self._rec[c]["label"].lower()]
+            for start, f, known, _ in self._files[files:]:
+                new += [start + i for i in f.labelled(text) if i not in known]
+            mask |= bits.pack(new)
+            for old in [k for k in self._tested if k[0] == "label"][:-20]:
+                del self._tested[old]
+            self._tested[key] = (len(self._small), len(self._files), mask)
+        return mask
 
     def matching(self, key, test) -> int:
         """The configurations for which test(id, record) holds, as bits; remembered under `key`, so only

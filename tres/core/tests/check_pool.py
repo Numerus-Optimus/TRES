@@ -535,18 +535,18 @@ def board_checks(c: Checks, tmp: Path) -> None:
     c("a solve with two rounds to run is one card", len(qa) == 9 and len(w.pending()) == 10, (len(qa), len(w.pending())))
     cli("run", pool.root, "--cores", 2, "--poll", 0.2, "--quiet")
     w = pool.work()
-    done = [sid for _, sid in board.completed(w)]
+    done = list(board.completed(w))
     c("(all done: Completed holds the 9 solves, newest last)", len(done) == 9 and not qlist()[0], len(done))
     out = board.rerun(pool, w, [done[0]], to="queue", position="top", via="check")
     q7, _ = qlist()
     c("run again: that solve, at the top of the Queue, in a new round", out["solves"] == 1 and q7 == [done[0]]
-      and done[0] not in [sid for _, sid in board.completed(w)], (out, q7))
+      and done[0] not in board.completed(w), (out, q7))
     out = board.rerun(pool, w, [done[1]], to="stage", via="check")
     q8, st8 = qlist()
     c("run again into Stage: held", out["solves"] == 1 and st8 == [done[1]] and q8 == [done[0]], (q8, st8))
     probs2 = make_problems(tmp / "probs-board2", ["b4"])
     pool.add_request(probs2, CFGS[:2], tags=["new"], work=w,
-                     before_write=lambda req, new: board.hold(pool, new, via="check", change="add to Stage"))
+                     before_write=lambda req, new: board.hold_round(pool, req["round"], tag="x", via="check", change="add to Stage"))
     q9, st9 = qlist()
     c("added to Stage: the new solves are held from the start", len(st9) == 3 and q9 == [done[0]], (len(st9), q9))
     r1 = cli("unstage", pool.root, "--all")

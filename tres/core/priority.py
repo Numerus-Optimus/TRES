@@ -19,6 +19,7 @@ Selectors (AND between keys, OR inside a list):
   problems: {names, set (problem-set JSON), min_vars, max_vars, min_cons, max_cons}
   configs:  {ids, labels, preset, where: {option: value | [values]}}
   settings: {uno, time_limit, threads, repeat}
+  rounds: [rounds]          the solves a request asked for first (its round)
 
 Ranking key of a pending attempt: (0, position) if its solve is in `first`; else (1 + i, base)
 for the first tier i it matches; else (1 + len(tiers), base). The base rank goes problem by
@@ -35,8 +36,9 @@ Stage (the Queue board's held-back solves, plans/queue_board.md) is one entry of
 state `held` (not run until released) or `released` (run although a park rule matches it). Kept
 in `park` so a version stays valid to older TRES, whose Matcher reads it as a list of one id that
 matches nothing: older runners ignore Stage but keep obeying the rest. A parked solve:
-held, or (not released and a park rule matches). `clear` and `unpark --all` keep Stage. Stdlib
-only.
+held, or (not released and a park rule matches). `clear` and `unpark --all` keep Stage. A whole request
+added to Stage is a park rule of Stage's own, {"name": "stage: <tag>", "rounds": [its round]}, so that no
+list of its solves is needed. Stdlib only.
 """
 from __future__ import annotations
 
@@ -59,7 +61,7 @@ from .search_space import effective_ingredients
 FORMAT = 1
 EMPTY = {"format": FORMAT, "version": 0, "based_on": None, "by": None, "pause": False,
          "stop": False, "pause_since": None, "first": None, "tiers": [], "park": []}
-SELECTOR_KEYS = {"name", "solves", "tags", "problems", "configs", "settings"}
+SELECTOR_KEYS = {"name", "solves", "tags", "problems", "configs", "settings", "rounds"}
 PROBLEM_KEYS = {"names", "set", "min_vars", "max_vars", "min_cons", "max_cons"}
 CONFIG_KEYS = {"ids", "labels", "preset", "where"}
 SETTING_KEYS = {"uno", "time_limit", "threads", "repeat"}
@@ -72,6 +74,11 @@ def is_stage_entry(sel) -> bool:
     """The park entry that holds Stage: exactly {"name": "stage", "solves": "stage/<sha1>.csv"}."""
     return (isinstance(sel, dict) and set(sel) == {"name", "solves"} and sel.get("name") == STAGE_NAME
             and isinstance(sel.get("solves"), str))
+
+
+def is_stage_rule(sel) -> bool:
+    """A park rule that holds a whole request in Stage."""
+    return isinstance(sel, dict) and set(sel) == {"name", "rounds"} and str(sel["name"]).startswith(f"{STAGE_NAME}: ")
 
 
 def stage_ref(version: dict) -> str | None:
@@ -534,6 +541,12 @@ class Matcher:
                 if self.work.requests[no].tags & want:
                     named |= mask.value
             m &= named
+        if "rounds" in sel:
+            want, asked = set(_as_list(sel["rounds"])), 0
+            for r in slot.rounds:
+                if r.name in want:
+                    asked |= r.asked.value
+            m &= asked
         if "solves" in sel and m:
             m &= self.placed(("solves", id(sel)), self.solve_set(sel)).get(slot, 0)
         return m
@@ -546,6 +559,8 @@ class Matcher:
         if "solves" in sel and sid not in self.solve_set(sel):
             return False
         if "tags" in sel and not (s["tags"] & set(_as_list(sel["tags"]))):
+            return False
+        if "rounds" in sel and not set(s["rounds"]) & set(_as_list(sel["rounds"])):
             return False
         pr = sel.get("problems")
         if pr:
@@ -628,16 +643,20 @@ class Ranking:
             m, full = self.matcher, slot.all.value
             first = m.placed("first", self.first_pos).get(slot, 0)
             held = m.placed("held", self.held).get(slot, 0)
-            ruled = 0
+            ruled = staged = 0
             for x in self.park:
-                ruled |= m.mask(x, slot)
-            parked = full & (held | (ruled & ~m.placed("released", self.released).get(slot, 0)))
+                got = m.mask(x, slot)
+                ruled |= got
+                if is_stage_rule(x):
+                    staged |= got
+            free = ~m.placed("released", self.released).get(slot, 0)
+            parked, held = full & (held | (ruled & free)), held | (staged & free)
             left, tiers = full & ~first, []
             for t in self.tiers:
                 got = left & m.mask(t, slot)
                 tiers.append(got)
                 left &= ~got
-            pl = self._places[slot] = _Place(first, parked, held, [*tiers, left])
+            pl = self._places[slot] = _Place(first, parked, held & parked, [*tiers, left])
         return pl
 
     def slots(self) -> list:
@@ -692,6 +711,95 @@ class Ranking:
         for _, slot, n in self._walk(True):
             yield self.work.sid(slot, n)
 
+    # ---- pages of it ----
+    def _solves(self, parked: bool):
+        """(tier, slot, its solves waiting there, as bits) in order, but for the hand-placed ones."""
+        for t in range(len(self.tiers) + 1):
+            for slot in self.slots():
+                x = slot.pend()
+                if x:
+                    pl = self.place(slot)
+                    x &= pl.tiers[t]
+                    x = x & pl.parked if parked else x & ~pl.parked
+                    if x:
+                        yield t + 1, slot, x
+
+    def _by_hand(self, parked: bool):
+        for sid in self.first_pos:
+            p = self.work.place(sid)
+            if p is not None and any(not r.is_done(p[1]) for r in p[0].rounds_of(p[1])) and bool(self.place(p[0]).parked >> p[1] & 1) == parked:
+                yield p
+
+    def total(self, parked: bool, only=None) -> int:
+        """How many solves the Queue has (or Stage: parked). only(slot): count these configurations."""
+        self._fresh()
+        n = 0
+        for slot in self.slots():
+            x = slot.pend()
+            if x:
+                pl = self.place(slot)
+                x = x & pl.parked if parked else x & ~pl.parked
+                n += bits.count(x if only is None else x & only(slot))
+        return n
+
+    def page(self, parked: bool, offset: int, n: int, only=None, skip: dict | None = None) -> list:
+        """n solves of the Queue (or of Stage: parked) from the offset-th on, in order, as (slot,
+        configuration). only(slot): just these configurations; skip: slot -> those to leave out."""
+        self._fresh()
+        out: list = []
+        for slot, k in self._by_hand(parked):
+            if (only is None or only(slot) >> k & 1) and not (skip and skip.get(slot, 0) >> k & 1):
+                if offset:
+                    offset -= 1
+                elif len(out) < n:
+                    out.append((slot, k))
+        for _, slot, x in self._solves(parked):
+            if len(out) >= n:
+                break
+            x = x if only is None else x & only(slot)
+            x = x & ~skip[slot] if skip and slot in skip else x
+            c = bits.count(x)
+            if offset >= c:
+                offset -= c
+                continue
+            if offset:
+                k = bits.nth(x, offset)
+                x, offset = x >> k << k, 0
+            for k in bits.ones(x):
+                out.append((slot, k))
+                if len(out) >= n:
+                    break
+        return out
+
+    def words(self, text: str):
+        """What a search for these words matches: slot -> configurations (each word must be in a solve's
+        problem, configuration or tags, or be its id); None for no words."""
+        ws = [w for w in text.lower().split() if w]
+        if not ws:
+            return None
+        ids = {w: self.work.place(w) for w in ws}
+
+        def only(slot) -> int:
+            m = -1
+            for w in ws:
+                if w in self.work.problems[slot.sha]["name"].lower():
+                    continue
+                got = self.work.configs.labelled(w)
+                for no, mask in slot.named:
+                    if any(w in t.lower() for t in self.work.requests[no].tags):
+                        got |= mask.value
+                if ids[w] is not None and ids[w][0] is slot:
+                    got |= 1 << ids[w][1]
+                m &= got
+            return m
+        memo: dict = {}
+
+        def kept(slot) -> int:
+            if slot not in memo:
+                memo[slot] = only(slot)
+            return memo[slot]
+        return kept
+
     def counts(self) -> dict:
         """Attempts left to run: pending (not held back) and by tier, parked (held back), and those of
         them held in Stage by hand."""
@@ -738,9 +846,12 @@ class Ranking:
         """Why a solve is held back: "held" (Stage), "rule: <name or selector>", or None."""
         if sid in self.held:
             return "held"
-        if not self.parked(sid):
+        pl, n = self._one(sid)
+        if not pl.parked >> n & 1:
             return None
-        slot, n = self.work.place(sid)
+        if pl.held >> n & 1:
+            return "held"
+        slot = self.work.place(sid)[0]
         for x in self.park:
             if self.matcher.mask(x, slot) >> n & 1:
                 return "rule: " + (x.get("name") or json.dumps(x, sort_keys=True))

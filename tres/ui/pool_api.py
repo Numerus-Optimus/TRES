@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import collections
 import getpass
+import itertools
 import json
 import math
 import os
@@ -19,12 +20,14 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
+from tres.core import bits
+from tres.core.index import CATS
 from tres.core.jobs import Jobs, job_number
 from tres.core.pool import (LogArchive, Pool, PoolError, iso, node_name, pool_key, read_statuses,
                             registered_pools, shown)
 from tres.core.priority import (Priority, Ranking, op_clear, op_first, op_park, op_pause, op_stop,
                                 op_unpark, op_unpause, validate_selector)
-from tres.core.tally import Tally
+from tres.core.tally import tally
 from tres.core.trash import in_trash, restore_pool, trash_pool, trashed_pools
 from tres.core.utils import REPO_ROOT
 
@@ -33,7 +36,7 @@ FEATURES_UI = ("board", "stage", "rerun-solves", "send", "config-options", "pool
 JOBS_EVERY = 60.0         # seconds between looks at whether a pool's PBS jobs have ended (qstat)
 LIVE_RE = re.compile(r"^[A-Za-z0-9_.\[\]-]+/slot-\d{3}$")
 READ_MAX = 256 * 1024
-KEEP_POOLS = 3            # pools held in memory at once (each ~200 MB at 130,000 attempts)
+KEEP_POOLS = 64               # pools kept open (the work of each as bits: tres.core.work)
 KEEP_EVENTS = 2000
 OPS = {"first", "park", "unpark", "pause", "unpause", "stop", "clear"}
 VIA_RE = re.compile(r"[a-z][a-z-]{0,19}")
@@ -48,6 +51,8 @@ def via_of(body) -> str:
     return v
 
 
+READ_S = 0.4                  # seconds a request may read new results for; a thread reads on
+SCAN, SCAN_MAX = 2_000, 200_000     # finished solves looked at for a search in Completed: at a time, and at most
 QUICK_SOLVES = 1_000_000      # a dry run of more solves than this,
 QUICK_CONFIGS = 20_000        # or more configurations, counts them without making them
 
@@ -109,7 +114,7 @@ class PoolIndex:
         self.create_dir = Path(create_dir) if create_dir else None    # where new pools go
         self._apis: collections.OrderedDict[str, PoolApi] = collections.OrderedDict()
         self._lock = threading.Lock()
-        self._tallies: dict = {}                         # key -> (which pool, its Tally)
+        self._which: dict = {}                           # key -> which pool it was when last listed
         self._jobs_at: dict = {}                         # key -> when its PBS jobs were last looked at
 
     def paths(self) -> dict[str, str]:
@@ -174,12 +179,8 @@ class PoolIndex:
         """The pools (running first, then the most recently active) and the one to show first: the
         helper's own pool, else the most recently active running one, else the most recent."""
         pools = [self.describe(self.summary(k, p)) for k, p in self.paths().items()]
-        for k in set(self._tallies) - {x["key"] for x in pools}:
+        for k in set(self._which) - {x["key"] for x in pools}:
             self.forget(k)                    # gone since the last look
-        for x in pools:                       # a pool this helper has read: its live counts, not a runner's last snapshot
-            api = self._apis.get(x["key"])
-            if api is not None and api._work is not None:
-                x.update(api.counts(), counts="live", counts_stale=False)
         pools.sort(key=lambda x: x["last"] or "", reverse=True)
         pools.sort(key=lambda x: x["state"] != "running")
         for x in pools:
@@ -192,15 +193,16 @@ class PoolIndex:
                               "label": machine_label(self.pbs), "pbs": bool(self.pbs), "features": list(FEATURES_UI)}]}
 
     def describe(self, x: dict) -> dict:
-        """A list entry with what its box shows: its tally (tres.core.tally: counted from its files,
-        cheap for every pool on every refresh), its status, and when it last changed."""
+        """A list entry with what its box shows: its tally (tres.core.tally: cheap for every pool on every
+        refresh), its status, and when it last changed."""
         which = (x["path"], x["created"])
-        hit = self._tallies.get(x["key"])
-        if hit is None or hit[0] != which:               # new, or made again in the same place
-            hit = self._tallies[x["key"]] = (which, Tally(Pool(x["path"])))
-        api = self._apis.get(x["key"])
+        if self._which.setdefault(x["key"], which) != which:
+            self.forget(x["key"])                        # made again in the same place
+            self._which[x["key"]] = which
         try:
-            t = hit[1].read(api._work if api is not None else None)
+            api = self._get(x["key"], x["path"])
+            t = api.tally()
+            x.update(api.counts(), counts="live", counts_stale=False)
         except Exception:                                # one pool that cannot be read never hides the others
             t = None
         times = (t or {}).pop("times", None) or {}
@@ -225,9 +227,24 @@ class PoolIndex:
     def forget(self, key: str) -> None:
         """Drop what is kept of a pool that went (or is made again in the same place)."""
         with self._lock:
-            self._apis.pop(key, None)
-            self._tallies.pop(key, None)
+            api = self._apis.pop(key, None)
+            self._which.pop(key, None)
             self._jobs_at.pop(key, None)
+        if api is not None:
+            api.close()
+
+    def _get(self, key: str, path: str) -> "PoolApi":
+        gone = []
+        with self._lock:
+            if key not in self._apis:
+                self._apis[key] = PoolApi(path, self.pbs)
+                while len(self._apis) > KEEP_POOLS:          # the least recently used goes
+                    gone.append(self._apis.popitem(last=False)[1])
+            self._apis.move_to_end(key)
+            out = self._apis[key]
+        for api in gone:
+            api.close()
+        return out
 
     def api(self, key: str | None) -> "PoolApi":
         """The pool's API, by key; no key = the default pool. Unknown keys are refused."""
@@ -243,13 +260,7 @@ class PoolIndex:
                     raise ApiFail(404, "no pool found yet")
         if key not in paths:
             raise ApiFail(404, f"no pool {key!r} here (Mission Control lists the pools it can show at /api/pools)")
-        with self._lock:
-            if key not in self._apis:
-                self._apis[key] = PoolApi(paths[key], self.pbs)
-                while len(self._apis) > KEEP_POOLS:          # the least recently used goes
-                    self._apis.popitem(last=False)
-            self._apis.move_to_end(key)
-            return self._apis[key]
+        return self._get(key, paths[key])
 
     def create(self, body) -> dict:
         """A new pool (Mission Control's "Add pool"), in create_dir, linked to this machine's UNO; shared with
@@ -346,10 +357,10 @@ def default_tag() -> str:
 
 
 class PoolApi:
-    """One pool's endpoints. Light enough for a login node (plans/frontend.md): a slim Work read
-    incrementally; the order of every attempt computed once per (requests, order version, first
-    list) and walked past the done ones; events read from where the last call stopped; one
-    request at a time per pool (the server is threaded)."""
+    """One pool's endpoints. Light enough for a login node (plans/frontend.md, plans/database.md): the
+    work as bits (tres.core.work), what finished in a database (tres.core.index), both read from where
+    the last look stopped; the order as a way to walk the work (priority.Ranking); events read from where
+    the last call stopped; one request at a time per pool (the server is threaded)."""
 
     def __init__(self, root, pbs=None):
         self.pool = Pool(root)
@@ -357,43 +368,59 @@ class PoolApi:
         self.prio = Priority(self.pool)
         self.pbs = pbs
         self._work = None
+        self._seen = False                  # whether this request has looked for new work and results
         self._view = None
-        self._tags = (None, [])
         self._events: list = []
         self._ev_off: dict = {}
-        self._outcomes = None               # Counter of done categories, kept as results arrive
-        self._req = None                    # per request: solves named, solves done (latest round)
+        self._req = (None, {})              # (the work's version, request id -> solves done)
         self._req_meta: dict = {}           # request id -> what its file says (read once)
         self._keys: collections.OrderedDict = collections.OrderedDict()
-        self._mean = None                   # (done count, (mean seconds per solve, n) | None)
-        self._index = None                  # the database of finished solves (tres.core.index), and
-        self._results = None                # the Results tab's questions to it
-        self._board = None                  # the Queue board's columns, per view (see _board_state)
-        self._board_new: set = set()        # solves with an attempt done since the board was cut
-        self._completed = None              # (requests seen, [(finished, solve)] oldest first)
-        self._hay: dict = {}                # solve -> the text a filter searches
-        self._filtered: dict = {}           # (column, filter, stamp) -> filtered solves (paging)
+        self._index = None                  # the database of finished solves,
+        self._reader = None                 # the thread that reads many new results into it,
+        self._results = None                # and the Results tab's questions to it
         self._pruned_at = 0.0
         self._lock = threading.RLock()
+
+    def close(self) -> None:
+        if self._index is not None:
+            self._index.close()
 
     def work(self):
         with self._lock:
             if self._work is None:
-                self._work = self.pool.work(slim=True)
-            else:
-                if self._work.load_requests():
-                    self._req = None          # new requests: progress counted again
-                self._absorb(self._work.read_results())
+                self._work = self.pool.work(bits=True)
+            elif not self._seen:
+                self._work.load_requests()
+                self._work.read_results()
+            self._seen = True
             return self._work
 
     @property
     def index(self):
-        """The pool's database of finished solves, with the rows that have come since the last look."""
+        """The pool's database of finished solves, with the rows that have come since the last look: very
+        many are read by a thread, meanwhile it knows those it has."""
         if self._index is None:
             from tres.core.index import Index
             self._index = Index(self.pool)
-        self._index.sync()
+        if (self._reader is None or not self._reader.is_alive()) and not self._index.sync(READ_S):
+            self._reader = threading.Thread(target=self._read_on, args=(self._index,), daemon=True)
+            self._reader.start()
         return self._index
+
+    @staticmethod
+    def _read_on(index) -> None:
+        try:
+            while not index.sync(5.0):
+                pass
+        except Exception:                                # closed meanwhile, or the disk not answering: at the next look
+            pass
+
+    def reading(self) -> float | None:
+        """How much of the results the database has read, while it is far behind (0 to 1)."""
+        if self._reader is None or not self._reader.is_alive():
+            return None
+        have, there = self._index.behind()
+        return round(have / there, 3) if there else None
 
     @property
     def results(self):
@@ -403,41 +430,41 @@ class PoolApi:
             self._results = Results(index)
         return self._results
 
-    def _absorb(self, newly) -> None:
-        """Attempts that just became done: outcome counts, request progress and the board follow."""
-        w = self._work
-        self._board_new.update(w.attempts[a][0] for a in newly if a in w.attempts)
-        for a in newly:
-            if self._outcomes is not None:
-                self._outcomes[w.done[a].category] += 1
-            if self._req is not None and a in w.attempts:
-                sid, rnd = w.attempts[a]
-                s = w.solves[sid]
-                if rnd == s["rounds"][-1]:
-                    for rid in set(s["requests"]):
-                        self._req["done"][rid] += 1
-
     def outcomes(self) -> dict:
+        return self.index.outcomes()
+
+    def tally(self) -> dict:
+        """What Mission Control's box shows (tres.core.tally)."""
+        with self._lock:
+            self._seen = False
+            v = self.view()
+            return tally(self.pool, self._work, v["rk"], self.index, v["cur"])
+
+    def _done_of(self) -> dict:
+        """Request id -> how many of the solves it names are done (their newest round is)."""
         w = self.work()
-        if self._outcomes is None:
-            self._outcomes = collections.Counter(d.category for d in w.done.values())
-        return dict(self._outcomes)
+        if self._req[0] != w.version:
+            done = collections.Counter()
+            for slot in w.slots.values():
+                if len(slot.rounds) == 1 and len(slot.named) == 1:
+                    done[w.requests[slot.named[0][0]].id] += slot.rounds[0].n_done
+                    continue
+                left, ended = slot.all.value, 0
+                for r in slot.latest():
+                    part = left & r.asked.value
+                    ended, left = ended | (part & r.done()), left & ~part
+                for no, mask in slot.named:
+                    done[w.requests[no].id] += bits.count(mask.value & ended)
+            self._req = (w.version, done)
+        return self._req[1]
 
     def requests(self) -> list:
         """Every request: what its file says and its progress (solves named, and those whose
         latest round is done)."""
         w = self.work()
-        if self._req is None:
-            total, done = collections.Counter(), collections.Counter()
-            for sid, s in w.solves.items():
-                latest_done = f"{sid}@{s['rounds'][-1]}" in w.done
-                for rid in set(s["requests"]):
-                    total[rid] += 1
-                    if latest_done:
-                        done[rid] += 1
-            self._req = {"total": total, "done": done}
+        done = self._done_of()
         out = []
-        for rid in w.request_ids:
+        for me, rid in zip(w.requests, w.request_ids):
             m = self._req_meta.get(rid)
             if m is None:
                 try:
@@ -452,23 +479,19 @@ class PoolApi:
                     "repeats": int(r.get("repeats", 1)), "uno": st.get("uno"),
                     "time_limit": st.get("time_limit"), "threads": st.get("threads"),
                     "kind": r.get("kind") or "add", "solves_listed": len(r.get("solves") or [])}
-            out.append({**m, "solves": self._req["total"][rid], "done": self._req["done"][rid]})
+            out.append({**m, "solves": me.solves, "done": done[me.id]})
         return out
 
     def view(self):
-        """The ranking and the order of every attempt, for the current requests and order."""
+        """The work, and the order of what is left of it, as they are now."""
         w = self.work()
         errs: list = []
         cur = self.prio.current(errs)
         key = (len(w.request_ids), cur.get("version"), cur.get("first"))
         v = self._view
-        if v is None or v["key"] != key:
+        if v is None or v["key"] != key or v["rk"].work is not w:
             rk = Ranking(w, cur, self.pool.seed, self.prio.read_first(cur.get("first")))
-            v = self._view = {"key": key, "rk": rk, "order": rk.order(w.attempts), "start": 0}
-        order, done, i = v["order"], w.done, v["start"]
-        while i < len(order) and order[i] in done:    # everything before `start` is done
-            i += 1
-        v["start"] = i
+            v = self._view = {"key": key, "rk": rk}
         v["cur"], v["errors"] = cur, errs
         return v
 
@@ -502,6 +525,7 @@ class PoolApi:
     # ------------------------------------------------------------------ #
     def handle(self, method: str, sub: str, q: dict, body) -> tuple[int, dict]:
         with self._lock:
+            self._seen = False
             try:
                 if not self.pool.exists:
                     raise ApiFail(404, f"{self.root} is not a pool (no pool.json)")
@@ -520,14 +544,8 @@ class PoolApi:
         the cached view; as a runner's own counts say them."""
         with self._lock:
             v = self.view()
-            w, rk = self._work, v["rk"]
-            if "parked" not in v:                 # once per view (requests and order version)
-                v["parked"] = [a for a in v["order"] if rk.parked(w.attempts[a][0])]
-            done = w.done
-            parked = sum(1 for a in v["parked"] if a not in done)
-            staged = sum(1 for a in v["parked"] if a not in done and w.attempts[a][0] in rk.held)
-            return {"done": len(done), "pending": len(w.attempts) - len(done) - parked, "parked": parked,
-                    "staged": staged}
+            k = v["rk"].counts()
+            return {"done": self._work.n_done, "pending": k["pending"], "parked": k["parked"], "staged": k["held"]}
 
     def get_status(self, q):
         v = self.view()
@@ -536,18 +554,13 @@ class PoolApi:
         alive = [s for s in sts if not s.get("silent")]
         from tres.core.priority import FEATURES
         old = [x["runner"] for x in alive if not set(FEATURES) <= set(x.get("features") or [])]
-        return {"pool": self.root, "name": self.pool.meta().get("name"), "attempts": len(w.attempts),
+        return {"pool": self.root, "name": self.pool.meta().get("name"), "attempts": w.n_attempts,
                 **self.counts(), "shared": self.pool.shared, "old_runners": old,
                 "duplicates": sum(w.duplicates.values()), "runners": sts, "alive": len(alive),
                 "priority": {k: cur.get(k) for k in ("version", "pause", "stop", "tiers", "park", "first", "by")},
                 "priority_errors": errs, "cpu": self.pool.cpu(),
                 "uno": {k: {"build": b["build"]} for k, b in self.pool.uno_bindings().items()},
-                "tags": self._tag_list(w), "sent": self.pool.sends()[-10:], "received": self.pool.receipts()[-10:]}
-
-    def _tag_list(self, w) -> list:
-        if self._tags[0] != len(w.request_ids):
-            self._tags = (len(w.request_ids), sorted({t for s in w.solves.values() for t in s["tags"]}))
-        return self._tags[1]
+                "tags": sorted({t for r in w.requests for t in r.tags}), "reading": self.reading(), "sent": self.pool.sends()[-10:], "received": self.pool.receipts()[-10:]}
 
     def get_events(self, q):
         return {"events": self.events(q.get("since"))[-500:]}
@@ -600,22 +613,17 @@ class PoolApi:
         w, rk = self._work, v["rk"]
         limit = min(int(q.get("limit") or 50), 500)
         out = []
-        order, done = v["order"], w.done
-        with_parked = q.get("parked") in ("1", "true")      # by default only what will run (not Stage)
-        for i in range(v["start"], len(order)):
-            a = order[i]
-            if a in done:
-                continue
-            sid = w.attempts[a][0]
-            if not with_parked and rk.parked(sid):
-                continue
-            s = w.solves[sid]
-            out.append({"attempt": a, "problem": w.problems[s["problem"]]["name"],
-                        "config": w.configs[s["config"]]["label"], "tier": rk.tier_name(a),
-                        "parked": rk.parked(sid)})
-            if len(out) >= limit:
-                break
-        return {"pending": out}
+
+        def some(parked: bool):
+            for tier, slot, n in itertools.islice(rk._walk(parked), limit - len(out)):
+                for r in slot.rounds_of(n):
+                    if not r.is_done(n):
+                        out.append({"attempt": f"{w.sid(slot, n)}@{r.name}", "problem": w.problems[slot.sha]["name"],
+                                    "config": w.configs.at(n)["label"], "tier": rk._tier_name(tier), "parked": parked})
+        some(False)
+        if q.get("parked") in ("1", "true"):      # by default only what will run (not Stage)
+            some(True)
+        return {"pending": out[:limit]}
 
     def get_overview(self, q):
         """What the dashboard shows on each refresh, in one request: status, running solves, what
@@ -796,7 +804,7 @@ class PoolApi:
                 raise ApiFail(400, f"not a work bundle ({type(e).__name__})")
         if not check:
             from tres.core.pool import append_event
-            self._req = None
+            self._seen = False
             append_event(self.pool, "received", node=node_name(), job="mc", via=via_of(body), requests=rep["requests"],
                          **({"source": f"{source['machine']}:{source['name']}"} if source else {}))
         return rep
@@ -819,103 +827,83 @@ class PoolApi:
         return {"sent": rec}
 
     # ---- the Queue board (plans/queue_board.md; tres/core/board.py) ----
-    def _board_state(self) -> dict:
-        """Stage and Queue (rank order, one entry per solve), cut once per view and trimmed as
-        solves finish; Completed (finish order), rebuilt when requests change, extended as solves
-        finish."""
-        import bisect
-        from tres.core import board
-        v = self.view()
-        w, rk = self._work, v["rk"]
-        fresh_completed = self._completed is None or self._completed[0] != len(w.request_ids)
-        if fresh_completed:
-            self._completed = (len(w.request_ids), board.completed(w))
-        b = self._board
-        fresh_board = b is None or b["key"] != v["key"]
-        if fresh_board:
-            queue, stage, seen = [], [], set()
-            done = w.done
-            for a in v["order"][v["start"]:]:
-                if a in done:
-                    continue
-                sid = w.attempts[a][0]
-                if sid in seen:
-                    continue
-                seen.add(sid)
-                (stage if rk.parked(sid) else queue).append(sid)
-            b = self._board = {"key": v["key"], "queue": queue, "stage": stage, "stamp": 0}
-        if self._board_new:
-            gone = set()
-            for sid in self._board_new:
-                s = w.solves.get(sid)
-                if s is not None and all(f"{sid}@{r}" in w.done for r in s["rounds"]):
-                    gone.add(sid)
-                    if not fresh_completed:
-                        d = w.done.get(f"{sid}@{s['rounds'][-1]}")
-                        bisect.insort(self._completed[1], ((getattr(d, "finished", None) or ""), sid))
-            if gone and not fresh_board:
-                b["queue"] = [x for x in b["queue"] if x not in gone]
-                b["stage"] = [x for x in b["stage"] if x not in gone]
-            self._board_new = set()
-            b["stamp"] += 1
-        return b
-
-    def _card(self, sid: str, rk, running: dict) -> dict:
+    def _card(self, slot, n: int, rk, runner: str | None, ended=None) -> dict:
+        """A solve as the board shows it. ended: (outcome, when), if it is done."""
         w = self._work
-        s = w.solves[sid]
-        st = w.settings.get(s["settings"]) or {}
-        att = next((f"{sid}@{r}" for r in s["rounds"] if f"{sid}@{r}" not in w.done), f"{sid}@{s['rounds'][-1]}")
-        card = {"solve": sid, "attempt": att, "problem": w.problems[s["problem"]]["name"],
-                "config": w.configs[s["config"]]["label"], "config_id": s["config"],
+        st = w.settings.get(slot.skey) or {}
+        rounds, sid = slot.rounds_of(n), w.sid(slot, n)
+        todo = [r for r in rounds if not r.is_done(n)]
+        att = f"{sid}@{(todo[0] if todo else rounds[-1]).name}"
+        tags = sorted({t for no, mask in slot.named if n in mask for t in w.requests[no].tags})
+        card = {"solve": sid, "attempt": att, "problem": w.problems[slot.sha]["name"], "config": w.configs.at(n)["label"],
+                "config_id": w.configs.cid(n),
                 "settings": f"{st.get('time_limit', 0):g} s · {st.get('threads', 1)} thread{'s' if st.get('threads', 1) != 1 else ''}",
-                "repeat": s["repeat"], "round": att.split("@", 1)[1], "rounds": len(s["rounds"]),
-                "tags": sorted(s["tags"]), "running": running.get(sid), "parked": rk.parked_by(sid),
-                "tier": rk.tier_name(att) if att not in w.done else None, "outcome": None, "finished": None}
-        if att in w.done:
-            d = w.done[att]
-            card.update(outcome=getattr(d, "category", None), finished=getattr(d, "finished", None))
+                "repeat": slot.repeat, "round": att.split("@", 1)[1], "rounds": len(rounds), "tags": tags, "running": runner,
+                "parked": rk.parked_by(sid), "tier": rk.tier_name(att) if todo else None, "outcome": None, "finished": None}
+        if ended and not todo:
+            card.update(outcome=ended[0], finished=iso(datetime.fromtimestamp(ended[1], timezone.utc)) if ended[1] else "")
         return card
 
-    def _hay_of(self, sid: str) -> str:
-        h = self._hay.get(sid)
-        if h is None:
-            w = self._work
-            s = w.solves[sid]
-            h = self._hay[sid] = " ".join([w.problems[s["problem"]]["name"], w.configs[s["config"]]["label"],
-                                           *sorted(s["tags"]), sid]).lower()
-        return h
+    def _running(self) -> dict:
+        """(slot, configuration) -> runner, for the solves running now, in the order's order."""
+        from tres.core import board
+        w, rk = self._work, self._view["rk"]
+        here = [(sid, w.place(sid), runner) for sid, runner in board.running_solves(self.pool).items()]
+        here = sorted((x for x in here if x[1] is not None and w.is_pending(x[0])), key=lambda x: rk.key(f"{x[0]}@"))
+        return {p: runner for _, p, runner in here}
 
-    def _column(self, name: str, flt: str, running: dict) -> list:
-        b = self._board_state()
-        if name == "completed":
-            ids = [sid for _, sid in reversed(self._completed[1])]
-        elif name == "queue":                    # running solves first (they are not moved), then the order
-            ids = [x for x in b["queue"] if x in running] + [x for x in b["stage"] if x in running] \
-                  + [x for x in b["queue"] if x not in running]
-        else:
-            ids = [x for x in b["stage"] if x not in running]
-        words = [x for x in flt.lower().split() if x]
-        if not words:
-            return ids
-        key = (name, flt, b["key"], b["stamp"], len(self._completed[1]), tuple(sorted(running)))
-        hit = self._filtered.get(name)
-        if hit is None or hit[0] != key:
-            out = []
-            for sid in ids:
-                h = self._hay_of(sid)
-                if name == "completed":
-                    s = self._work.solves[sid]
-                    d = self._work.done.get(f"{sid}@{s['rounds'][-1]}")
-                    h = f"{h} {getattr(d, 'category', '')}"
-                if all(x in h for x in words):
-                    out.append(sid)
-            hit = self._filtered[name] = (key, out)
-        return hit[1]
+    def _waiting(self, name: str, running: dict, only, offset: int, n: int) -> tuple[int, list]:
+        """(how many, n of them from the offset-th on) of the Queue's solves, those running first, or of Stage's."""
+        rk = self._view["rk"]
+        parked = {p for p in running if rk.place(p[0]).parked >> p[1] & 1}
+        now = [p for p in running if only is None or only(p[0]) >> p[1] & 1]
+        skip: dict = {}
+        for slot, k in running:
+            skip[slot] = skip.get(slot, 0) | 1 << k
+        if name == "stage":
+            return rk.total(True, only) - len(parked & set(now)), rk.page(True, offset, n, only, skip)
+        first = [p for p in now if p not in parked] + [p for p in now if p in parked]
+        out = first[offset:offset + n]
+        out += rk.page(False, max(0, offset - len(first)), n - len(out), only, skip)
+        return rk.total(False, only) + len(parked & set(now)), out
+
+    def _ended(self, flt: str, offset: int, n: int) -> tuple[int, list]:
+        """(how many, n of them from the offset-th on) of the solves with nothing left to run, the newest
+        first, each as (slot, configuration, (outcome, when)); a filter's words may also be outcomes."""
+        w, rk, index = self._work, self._view["rk"], self.index
+        words = flt.lower().split()
+
+        def at(row):
+            slot, k = w.slots.get(row[:3]), w.configs.number(row[3])
+            return None if slot is None or k is None or k not in slot.all or slot.pend() >> k & 1 else (slot, k, row[4:])
+        total = w.n_solves - rk.total(False) - rk.total(True)
+        if not words and total == sum(index.outcomes().values()):        # every row stands for one: straight to the page
+            return total, [x for x in map(at, index.newest(n, offset)) if x]
+        text = {x: rk.words(x) for x in words}
+        named = {x: [c for c in CATS if x in c] for x in words}
+        if len(words) == 1 and words[0] in CATS and not any(text[words[0]](s) & s.all.value for s in w.slots.values()) and total == sum(index.outcomes().values()):
+            return index.outcomes().get(words[0], 0), [x for x in map(at, index.newest(n, offset, words[0])) if x]
+        out, hits, seen, met = [], 0, 0, set()
+        counted = words and not any(named.values())                      # the words are about the solves: counted as bits
+        while seen < SCAN_MAX:
+            rows = index.newest(SCAN, seen)
+            for x in map(at, rows):
+                if x is None or x[:2] in met or not all(x[2][0] in named[q] or text[q](x[0]) >> x[1] & 1 for q in words):
+                    continue
+                met.add(x[:2])                                           # (one measured on two kinds of CPU has two rows)
+                if offset <= hits < offset + n:
+                    out.append(x)
+                hits += 1
+            seen += len(rows)
+            if len(rows) < SCAN or (len(out) >= n and (counted or not words)):
+                break
+        if counted:
+            hits = sum(bits.count(s.all.value & ~s.pend() & rk.words(flt)(s)) for s in w.slots.values())
+        return hits if words else total, out
 
     def get_board(self, q):
         """The board: for each column asked (stage, queue, completed), a page of cards and the total;
         counts of every column; the order's state; runners on older code (they ignore Stage)."""
-        from tres.core import board
         cols = [x for x in (q.get("columns") or "stage,queue,completed").split(",") if x]
         if not cols or set(cols) - {"stage", "queue", "completed"}:
             raise ApiFail(400, "columns: stage, queue, completed")
@@ -925,25 +913,26 @@ class PoolApi:
         except ValueError:
             raise ApiFail(400, "limit and offset_<column> are integers")
         flt = str(q.get("filter") or "")[:200]
-        running = board.running_solves(self.pool)
-        b = self._board_state()
-        v = self._view
+        v = self.view()
         rk, cur = v["rk"], v["cur"]
-        out = {}
+        running, only = self._running(), rk.words(flt)
+        out, counts = {}, {}
         for c in cols:
-            ids = self._column(c, flt, running)
-            page = ids[offsets[c]:offsets[c] + limit]
-            out[c] = {"total": len(ids), "offset": offsets[c], "cards": [self._card(x, rk, running) for x in page]}
-        n_run = sum(1 for x in running if x in self._work.solves)
+            if c == "completed":
+                n, page = self._ended(flt, offsets[c], limit)
+                cards = [self._card(slot, k, rk, None, ended) for slot, k, ended in page]
+            else:
+                n, page = self._waiting(c, running, only, offsets[c], limit)
+                cards = [self._card(slot, k, rk, running.get((slot, k))) for slot, k in page]
+            out[c] = {"total": n, "offset": offsets[c], "cards": cards}
+        queue, stage = (out[c]["total"] if c in out and not flt else self._waiting(c, running, None, 0, 0)[0] for c in ("queue", "stage"))
+        counts = {"stage": stage, "queue": queue, "running": len(running), "completed": self._work.n_solves - rk.total(False) - rk.total(True)}
         sts = [x for x in shown(read_statuses(self.pool)) if not x.get("silent")]
         from tres.core.priority import FEATURES
         return {"version": cur.get("version") or 0, "pause": bool(cur.get("pause")), "stop": bool(cur.get("stop")),
                 "errors": v["errors"], "filter": flt, "limit": limit,
                 "old_runners": [x["runner"] for x in sts if not set(FEATURES) <= set(x.get("features") or [])],
-                "counts": {"stage": len([x for x in b["stage"] if x not in running]),
-                           "queue": len(b["queue"]) + len([x for x in b["stage"] if x in running]),
-                           "running": n_run, "completed": len(self._completed[1])},
-                "columns": out}
+                "counts": counts, "columns": out, "reading": self.reading()}
 
     def _board_solves(self, body, column: str) -> list:
         """The solves a board change names: ids, or a selection (a column, a filter, a selector)."""
@@ -961,14 +950,25 @@ class PoolApi:
         col = sel.get("column") or column
         if col not in ("stage", "queue", "completed"):
             raise ApiFail(400, "select.column: stage, queue or completed")
-        ids = self._column(col, str(sel.get("filter") or "")[:200], board.running_solves(self.pool))
-        if sel.get("selector"):
-            errs = validate_selector(sel["selector"])
+        flt = str(sel.get("filter") or "")[:200]
+        v = self.view()
+        w, rk, rule = self._work, v["rk"], sel.get("selector")
+        if rule:
+            errs = validate_selector(rule)
             if errs:
                 raise ApiFail(400, "; ".join(errs))
-            m = self._view["rk"].matcher
-            ids = [x for x in ids if m.matches(sel["selector"], x)]
-        return ids
+        words = rk.words(flt)
+        most = board.HAND_MAX + 1
+
+        def only(slot) -> int:
+            return (rk.matcher.mask(rule, slot) if rule else -1) & (words(slot) if words else -1)
+        if col == "completed":
+            found = [(slot, k) for slot, k, _ in self._ended(flt, 0, most)[1] if not rule or rk.matcher.mask(rule, slot) >> k & 1]
+        else:
+            found = self._waiting(col, self._running(), only, 0, most)[1]
+        if len(found) >= most:
+            raise PoolError(f"over {board.HAND_MAX:,} solves match: too many to choose one by one; {board.BY_RULE}")
+        return [w.sid(slot, k) for slot, k in found]
 
     @staticmethod
     def _where(body) -> dict:
@@ -996,8 +996,7 @@ class PoolApi:
         return out
 
     def _after_write(self) -> None:
-        self._req = None
-        self._filtered = {}
+        self._seen = False
         if time.time() - self._pruned_at > 600:
             self._pruned_at = time.time()
             try:
@@ -1018,6 +1017,16 @@ class PoolApi:
 
         def run():
             w = self.work()
+            sel = body.get("select") or {}
+            if to == "queue" and body.get("solves") is None and (sel.get("column") or "stage") == "stage" and not sel.get("filter") and not sel.get("selector") \
+                    and where["position"] == "natural":
+                rk = self.view()["rk"]
+                n = rk.counts()["held"]
+                if n > board.HAND_MAX:                   # everything in Stage, and that is very much
+                    out = board.release_all(self.pool, via=via_of(body))
+                    self._after_write()
+                    return {"version": out["version"], "moved": n, "skipped": {"running": [], "done": [], "unknown": []},
+                            "change": out["by"]["change"], "first": 0, "held": 0}
             sids = self._board_solves(body, "stage" if to == "queue" else "queue")
             try:
                 out = board.move(self.pool, w, sids, to=to, via=via_of(body), running=board.running_solves(self.pool),
@@ -1245,14 +1254,11 @@ class PoolApi:
         """CPU time the new solves would take: this pool's mean per solve when it has results,
         else build_defaults.json's rough figure for the problem set."""
         from tres.ui import library
-        w = self._work
-        if self._mean is None or self._mean[0] != len(w.done):
-            walls = [d.wall for d in w.done.values() if d.wall]
-            self._mean = (len(w.done), (sum(walls) / len(walls), len(walls)) if walls else None)
+        mean = self.index.mean_wall()
         d = library.defaults()
         sps = d.get("seconds_per_solve", {})
-        if self._mean[1]:
-            per, src = self._mean[1][0], f"this pool's mean over {self._mean[1][1]:,} solves"
+        if mean:
+            per, src = mean[0], f"this pool's mean over {mean[1]:,} solves"
         else:
             per, src = float(sps.get(set_rel) or sps.get("default", 1.0)), "a rough default for this problem set"
         per = min(per, float(time_limit))
@@ -1286,16 +1292,14 @@ class PoolApi:
         to = body.get("to") or "queue"
         if to not in ("queue", "stage"):
             raise ApiFail(400, "to: queue or stage")
-        staged: list = []
+        staged = []
 
         def hold(req, new):                   # held before the request exists: no runner starts them meanwhile
             from tres.core import board
-            if new is None:
-                raise ApiFail(400, "this work is too large to hold in Stage: add it to the Queue (pause the pool first, if it should wait)")
             if new:
-                board.hold(self.pool, new, via=via_of(body), change=f"add {tag} to Stage ({len(new)} solves)")
-            staged.extend(new)
+                board.hold_round(self.pool, req["round"], tag=tag, via=via_of(body), change=f"add {tag} to Stage ({new:,} solves)")
+            staged.append(new)
         out = self.pool.add_request(a["files"], configs, include_deferred=True, tags=[tag], via=via_of(body), work=self.work(),
                                     check_new=lambda new: self._check_accepted(body, new, st), before_write=hold if to == "stage" else None, **st)
         self._after_write()
-        return {**out, "to": to, "staged": len(staged), "tag": tag}
+        return {**out, "to": to, "staged": sum(staged), "tag": tag}
