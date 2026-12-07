@@ -166,8 +166,8 @@ class Gate:
 # In a launcher
 # --------------------------------------------------------------------------- #
 class _Launcher:
-    def __init__(self, sock, pool: Pool, slots: list, node: str, job: str, gate: Gate):
-        self.sock, self.pool, self.gate = sock, pool, gate
+    def __init__(self, sock, pool: Pool, slots: list, node: str, job: str, gate: Gate, xalt=None):
+        self.sock, self.pool, self.gate, self.xalt = sock, pool, gate, xalt
         self.live = {i: LiveSlot(pool, i, node, job) for i in slots}
         self.jobs: queue.SimpleQueue = queue.SimpleQueue()
         self.lock = threading.Lock()
@@ -177,6 +177,8 @@ class _Launcher:
         for s in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1):
             signal.signal(s, lambda *_: None)             # (a handler, not SIG_IGN: UNO would inherit that)
         os.environ.update({**PER_SOLVE_ENV, "OMP_NUM_THREADS": "1"})      # nearly every solve's: so it costs nothing
+        if self.xalt is not None:
+            os.environ["LD_PRELOAD"] = self.xalt.preload  # (a launcher starts nothing but solves)
         for _ in self.live:
             threading.Thread(target=self.work, daemon=True).start()
         frames = _Frames()
@@ -236,6 +238,9 @@ class _Launcher:
         try:
             if self.killed:
                 raise RuntimeError("the runner is leaving")
+            if self.xalt is not None and not all(map(os.path.exists, self.xalt.files)):
+                os.environ["LD_PRELOAD"] = self.xalt.was  # the copy has gone: not without it
+                self.xalt = None
             res = None
             for uno in (job["copy"], job["uno"]):
                 if uno and os.path.exists(uno):           # (run_uno would look for another)
@@ -274,9 +279,9 @@ class _Process:
 class Launchers:
     """A runner's launchers. submit() jobs, flush(), and collect() what came of them."""
 
-    def __init__(self, pool: Pool, cores: int, node: str, job: str, n: int | None = None, folder=None):
-        """folder: of the runner's own, to delete if it is killed (tres.core.local_uno)."""
-        self.pool, self.node, self.job, self.folder = pool, node, job, folder
+    def __init__(self, pool: Pool, cores: int, node: str, job: str, n: int | None = None, folder=None, xalt=None):
+        """folder: of the runner's own, to delete if it is killed; xalt: how solves load XALT (tres.core.local_uno)."""
+        self.pool, self.node, self.job, self.folder, self.xalt = pool, node, job, folder, xalt
         self.n = max(1, min(cores, n or how_many(cores)))
         self.of = [i * self.n // cores for i in range(cores)]         # core slot -> its launcher
         self.procs: list = [None] * self.n
@@ -303,7 +308,7 @@ class Launchers:
                 for p in self.procs:                                  # only the runner may hold the runner's ends
                     if p is not None:
                         p.sock.close()
-                _Launcher(theirs, self.pool, slots, self.node, self.job, self.gate).serve()
+                _Launcher(theirs, self.pool, slots, self.node, self.job, self.gate, self.xalt).serve()
                 kill_running()                                        # the runner has gone
                 if self.folder is not None:
                     shutil.rmtree(self.folder, ignore_errors=True)

@@ -555,7 +555,10 @@ class Runner:
                     self.copies[label], said = local.bring(binary, self.pool.uno_bindings()[label]["build"])
                     if said:
                         self.event("uno-copied" if self.copies[label] else "uno-copy-failed", uno=label, **said)
-            self.launchers = Launchers(self.pool, self.cores, self.node, self.job, self.n_launchers, local.dir)       # before anything large is read: it forks
+            xalt, said = local.bring_xalt()
+            if said:
+                self.event("xalt-copied" if xalt else "xalt-copy-failed", **said)
+            self.launchers = Launchers(self.pool, self.cores, self.node, self.job, self.n_launchers, local.dir, xalt)       # before anything large is read: it forks
             try:
                 return self._run()
             finally:

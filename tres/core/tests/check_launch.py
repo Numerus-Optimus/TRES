@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -30,6 +31,7 @@ def run(ctx) -> Checks:
         dying(c, tmp)
         cost(c, tmp)
         near(c, tmp)
+        tracked(c, tmp)
     return c
 
 
@@ -419,6 +421,118 @@ def near(c, tmp: Path) -> None:
         n = len(had), len(list(here.iterdir()))
         cli("run", pool.root, "--cores", 2, "--quiet", "--pin", "none", "--max-solves", 20)
         c("... what was left when all its processes were killed at once, the next runner deletes; not that of one at work", n == (1, 2) and list(here.iterdir()) == [other], (n, list(here.iterdir())))
+    finally:
+        local_uno.filesystem = disk
+        for k, v in saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+
+SEEN = """if [ $# -eq 0 ]; then echo "Uno 2.9.3"; exit; fi
+[ "${QUICK:-0}" = 0 ] || sleep $QUICK
+x=
+while read -r a b c d e f; do case $f in *libxalt*|*libother*) case " $x " in *" $f "*) ;; *) x="$x $f";; esac;; esac; done < /proc/$$/maps
+echo "loaded$x"
+echo "Optimization status: Success"
+echo "Solution status: Feasible KKT point"
+"""
+
+
+def tracked(c, tmp: Path) -> None:
+    """XALT's library from a copy (tres.core.local_uno.LocalUno.bring_xalt): here another library under its name."""
+    lib = next((f for n, f in sorted(local_uno.libraries(sys.executable).items()) if f and n.startswith(("libm.", "libz.", "libutil.", "libdl."))), None)
+    if lib is None:
+        return
+    keys = ("TRES_LOCAL_XALT", "TRES_LOCAL_UNO", "TRES_LOCAL_DIR", "LD_PRELOAD", "QUICK")
+    saved, disk, here, site = {k: os.environ.get(k) for k in keys}, local_uno.filesystem, tmp / "xhere", tmp / "site"
+    for d in (here, site):
+        d.mkdir()
+    theirs, other = site / "libxalt_init.so", site / "libother.so"
+    for f in (theirs, other):
+        shutil.copy(lib, f)
+    given = saved["LD_PRELOAD"]                              # (on Improv the real one: it stays)
+    was = ":".join([*([given] if given else []), f"{theirs} {other}"])
+    os.environ.update(LD_PRELOAD=was, TRES_LOCAL_DIR=str(here))
+    os.environ.pop("TRES_LOCAL_XALT", None)
+
+    def brought(**env):
+        os.environ.update(env)
+        x = local_uno.LocalUno()
+        try:
+            return x.bring_xalt(), x.dir and x.dir.is_dir(), [f.read_bytes() == theirs.read_bytes() for f in here.rglob("libxalt_init.so")]
+        finally:
+            x.remove()
+            for k in env:
+                os.environ.pop(k)
+
+    def seen(pool):
+        """What each solve loaded."""
+        return {x["attempt"]: next((ln.split()[1:] for ln in LogArchive.find(pool, x["attempt"])[0][2].splitlines() if ln.startswith("loaded")), None) for x in rows(pool)}
+
+    def pool_of(name, n, **kw):
+        p = Pool.init(tmp / name, uno_bin=script(tmp / f"uno-{name}", SEEN), seed=1)
+        p.add_request(make_problems(tmp / f"pr-{name}", ["q"]), [(None, {"preset": "ipopt", "max_iterations": 1000 + i}) for i in range(n)], tags=["t"], **kw)
+        return p
+    try:
+        local_uno.filesystem = lambda p: "gpfs" if str(p).startswith(str(site)) else "xfs"
+        (x, said), there, same = brought()
+        parts = re.split("[: ]", x.preload) if x else []
+        c("XALT's library on a shared disk: solves load a copy of it, byte for byte; whatever else is preloaded stays, in its order", x is not None and there and len(parts) == len(re.split("[: ]", was)) and len(x.files) == 1
+          and parts[-2] == x.files[0] and parts[-2].startswith(str(here)) and os.path.basename(parts[-2]) == "libxalt_init.so" and parts[-1] == str(other) and x.was == was and same == [True] and said["files"] == x.files, (x, said))
+        c("... its own disk, switched off, another library, none: as ever", brought(TRES_LOCAL_XALT="0")[0] == (None, None))
+        local_uno.filesystem = lambda p: "xfs"
+        ok = brought()[0] == (None, None)
+        os.environ["LD_PRELOAD"] = str(other)
+        local_uno.filesystem = lambda p: "gpfs" if str(p).startswith(str(site)) else "xfs"
+        ok = ok and brought()[0] == (None, None)
+        os.environ.pop("LD_PRELOAD")
+        ok = ok and brought()[0] == (None, None)
+        os.environ["LD_PRELOAD"] = f"{site}/libxalt_gone.so libxalt_init.so"
+        ok = ok and brought()[0] == (None, None)
+        os.environ["LD_PRELOAD"] = was
+        c("... (also where it lies on a disk of the machine's own, or is not a file)", ok)
+        copy2, loads = shutil.copy2, local_uno.loads
+        shutil.copy2 = lambda a, b: Path(b).write_bytes(Path(a).read_bytes()[:-9])
+        cut = brought()
+        shutil.copy2 = copy2
+        local_uno.loads = lambda x: loads(x._replace(files=[f"{x.files[0]}.not"]))
+        bad = brought()
+        local_uno.loads = loads
+        theirs.write_text("not a library")
+        junk = brought()
+        shutil.copy(lib, theirs)
+        c("... a copy that is not whole, or cannot be loaded, is not used, nor left there", all(z[0][0] is None and z[0][1]["error"] and not z[1] for z in (cut, bad, junk)) and not list(here.iterdir()), (cut, bad, junk))
+        local_uno.filesystem = disk
+
+        os.environ["TRES_LOCAL_XALT"] = "1"
+        pool = pool_of("xalt", 60)
+        pool.add_request(make_problems(tmp / "pr-xalt2", ["r"]), [(None, {"preset": "ipopt"})], tags=["two"], threads=2)
+        r = cli("run", pool.root, "--cores", 12, "--quiet", "--pin", "none")
+        got, ev = seen(pool), [e for e in read_events(pool) if e["event"].startswith("xalt")]
+        mine = {f for x in got.values() for f in x or () if f.startswith(str(here)) and f.endswith("/libxalt_init.so")}
+        c("a runner's solves all load the copy, those with several threads too; it says so, and deletes it as it leaves", r.returncode == 0 and len(got) == 61 and len(mine) >= 1 and [e["event"] for e in ev] == ["xalt-copied"]
+          and all(x and str(theirs) not in x and str(other) in x and mine & set(x) for x in got.values()) and not list(here.iterdir()), (r.returncode, len(got), list(got.values())[:2], ev))
+
+        pool = pool_of("xgone", 4000)
+        p, kids = started(pool, "--cores", 4, "--pin", "none", env={"QUICK": "0.02"})
+        env = [Path(f"/proc/{k}/environ").read_bytes().decode().split("\0") for k in (p.pid, *kids)]
+        c("... the runner's own processes do not", all(f"LD_PRELOAD={was}" in e for e in env), [[x for x in e if x.startswith("LD_PRELOAD")] for e in env])
+        wait_for(lambda: len(rows(pool)) > 60, 20)
+        shutil.rmtree(next(here.iterdir()))
+        time.sleep(0.3)
+        n = len(rows(pool))
+        wait_for(lambda: len(rows(pool)) > n + 80, 20)
+        p.send_signal(signal.SIGTERM)
+        p.wait(30)
+        ids = [x["attempt"] for x in rows(pool)]
+        got = seen(pool)
+        before, after = [got[a] for a in ids[:40]], [got[a] for a in ids[n + 8:]]
+        c("if the copy disappears, the solves after that load the original: none goes without", len(after) > 40 and all(x and str(theirs) not in x and any("xhere" in f for f in x) for x in before) and all(x and str(theirs) in x for x in after),
+          (len(after), before[:1], [x for x in after if not x or str(theirs) not in x][:2]))
+        os.environ["TRES_LOCAL_XALT"] = "0"
+        pool = pool_of("xoff", 8)
+        cli("run", pool.root, "--cores", 2, "--quiet", "--pin", "none")
+        got = seen(pool)
+        c("TRES_LOCAL_XALT=0 leaves everything as it is", len(got) == 8 and all(x and str(theirs) in x for x in got.values()) and not [e for e in read_events(pool) if e["event"].startswith("xalt")], list(got.values())[:1])
     finally:
         local_uno.filesystem = disk
         for k, v in saved.items():
