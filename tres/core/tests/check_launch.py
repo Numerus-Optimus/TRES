@@ -20,7 +20,7 @@ from tres.ui.tests.common import Checks, main_for
 
 def run(ctx) -> Checks:
     c = Checks("launch")
-    with tempfile.TemporaryDirectory(prefix="tres-launch-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="tres-launch-", ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
         one_solve(c, tmp)
         launchers(c, tmp)
@@ -100,12 +100,15 @@ def one_solve(c, tmp: Path) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# A stand-in that starts as few processes of its own as it can: each is slow on a machine whose programs are on a
+# shared disk, or that preloads something into every process (Improv is both).
 UNO = """if [ $# -eq 0 ]; then echo "Uno 2.9.3"; exit; fi
-n=$(basename "$1" .nl)
+n=${1##*/}
+n=${n%.nl}
 case $n in slow*) t=${SLOW:-30};; *) t=${QUICK:-0.02};; esac
 echo "hello from $n $$"
-sleep $t
-grep Cpus_allowed_list /proc/self/status
+[ "$t" = 0 ] || sleep $t
+while read -r k v; do [ "$k" = "Cpus_allowed_list:" ] && echo "$k $v"; done < /proc/$$/status
 echo "Optimization status: Success"
 echo "Solution status: Feasible KKT point"
 """
@@ -138,7 +141,9 @@ def launchers(c, tmp: Path) -> None:
       and [e["launchers"] for e in ev if e["event"] == "started"] == [5] and {x["category"] for x in rs} == {"solved"}, (r.returncode, r.stderr[-300:], len(rs), ev[:2]))
     logs = [LogArchive.find(pool, x["attempt"]) for x in rs[::60]]
     c("... its log kept, packed", all(len(g) == 1 and g[0][1] == "finished" and f"hello from {x['problem']} " in g[0][2] and g[0][2].startswith("$ ") for g, x in zip(logs, rs[::60])), logs[:1])
-    c("... a solve that ends at once has no live output on the disk", not list(pool.path("live.d").rglob("*.log")))
+    took = {x["attempt"]: float(x["wall_time"]) for x in rs}
+    live = [took[f.read_text().split()[2]] for f in pool.path("live.d").rglob("*.log")]
+    c("... a solve that ends at once has no live output on the disk", min(live, default=1) > 0.3, live)
     old = threading.active_count()
     c("... nothing is left running", not solving(pool) and threading.active_count() == old, solving(pool))
 

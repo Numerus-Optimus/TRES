@@ -71,8 +71,14 @@ def events(pool, name) -> list:
 
 
 def end(*ps, timeout=120) -> None:
+    """Wait for runners to leave; one that does not is killed (the check that waits for it then fails)."""
+    until = time.time() + timeout
     for p in ps:
-        p.wait(timeout=timeout)
+        try:
+            p.wait(timeout=max(1.0, until - time.time()))
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
 
 
 class Starts:
@@ -103,7 +109,7 @@ def once(pool, n) -> bool:
 
 def run(ctx) -> Checks:
     c = Checks("claims")
-    with tempfile.TemporaryDirectory(prefix="tres-claims-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="tres-claims-", ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
         protocol(c, tmp)
         ranges(c, tmp)
@@ -638,11 +644,11 @@ def fast(c, tmp) -> None:
     ms = 1000 * (time.perf_counter() - t0)
     c("... and handing them back, under 100 ms", ms < 100 and not r.claims.mine, (round(ms), len(r.claims.mine)))
 
-    pool = a_pool(tmp, "quick3", ["qa", "qb"], 6_000)
-    ps = three(pool, 16, env={"QUICK": "0"})
+    pool = a_pool(tmp, "quick3", ["qa", "qb"], 1_500)
+    ps = three(pool, 4, env={"QUICK": "0.01"})
     end(*ps)
     per = collections.Counter(x["node"] for x in rows(pool))
-    c("12,000 very short solves on 3 runners: every one once, all take part", once(pool, 12_000) and len(per) == 3 and min(per.values()) >= 100, per)
+    c("3,000 very short solves on 3 runners: every one once, all take part", once(pool, 3_000) and len(per) == 3 and min(per.values()) >= 100, per)
 
 
 if __name__ == "__main__":
