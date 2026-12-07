@@ -8,6 +8,7 @@ for PBS, and the stand-in for UNO writes down when each solve starts (FAKE_UNO_S
 from __future__ import annotations
 
 import collections
+import itertools
 import json
 import os
 import signal
@@ -514,19 +515,20 @@ def speed(c) -> None:
     synth_pool.reset(pool)
     try:
         r = Runner(pool, cores=127, pin=False, verbose=False)
-        r.work = pool.work(slim=True)
+        r.work = pool.work(bits=True)
         r.t_start = time.time() - 100
         r.refresh(force=True)
-        r.reranked, r.runnable = 0.0, lambda a: True              # (the synthetic pool has no problem files)
+        r.reranked, r.runnable = 0.0, lambda slot: True           # (the synthetic pool has no problem files)
+        order = [a for _, a, _ in itertools.islice(r.ranking.run(), 4800)]
         r.done_times.extend(time.time() - i / 90 for i in range(900, 0, -1))      # 90 solves a second
         for i in range(2):
             s = SolveClaims(pool, f"n{i}", "1")
             write_atomic(pool.path("status.d", f"{s.runner}.json"), json.dumps({"lease": s.lease, "state": "running"}))
             s.look()
             s.results_read()
-            s.publish(r.order[i * 2400:(i + 1) * 2400], 0, s.version)
+            s.publish(order[i * 2400:(i + 1) * 2400], 0, s.version)
         r.free_slots = list(range(10))
-        theirs = set(r.order[:4800])
+        theirs = set(order[:4800])
         t0 = time.perf_counter()
         ok = r._take()
         ms = 1000 * (time.perf_counter() - t0)

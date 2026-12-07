@@ -132,9 +132,8 @@ class Runner:
         self.paths: dict = {}            # problem sha -> Path on this machine
         self.version: dict = {}
         self.ranking = None
-        self._tiers, self._parked_n = collections.Counter(), 0
+        self._counted = (0.0, 0.0, {"pending": 0, "parked": 0, "by_tier": {}})     # when, how long it took, the counts
         self._chained = False
-        self.order: list = []            # what is pending here: not running, ready or parked (others may hold some)
         self.errors: list = []
         self.last_state, self.status_at = None, 0.0
         self.exit_reason = None
@@ -168,9 +167,8 @@ class Runner:
 
     # ---- state ----
     def refresh(self, force: bool = False) -> bool:
-        """Read new requests, results and order. New requests or a new order rebuild the ranking;
-        new results only drop finished attempts from it (they change no one's rank, and ranking
-        130,000 attempts takes about a quarter of a second, during which nothing starts)."""
+        """Read new requests, results and order. New requests or a new order mean a new ranking
+        (tres.core.priority.Ranking: a way to walk the work, not a list of it, so it costs little)."""
         rerank = self.work.load_requests() > 0
         new_results = self._read_results()
         errs: list = []
@@ -190,55 +188,17 @@ class Runner:
         if rerank or force or self.ranking is None:
             first = self.prio.read_first(self.version.get("first"))
             self.ranking = Ranking(self.work, self.version, self.pool.seed, first)
-            running = set(self._running())
             self.ready = []              # handed back (_hand_back), and chosen again by the new order
-            rk = self.ranking            # runnable work only: parked (Stage, park rules) changes only with a new version
-            self.order = [a for a in rk.order(self.work.pending())
-                          if a not in running and not rk.parked(self.work.attempts[a][0])]
-            self._build_tally()
-        elif new_results:
-            done = self.work.done
-            self.order = [a for a in self.order if a not in done]
         return rerank or new_results
 
     def _read_results(self) -> bool:
         """Read the rows other runners added; whether there were any."""
         newly = self.work.read_results()
-        self._note_done(newly)
         self.claims.results_read()
         return bool(newly)
 
     def _running(self) -> list:
         return [i["attempt"] for i in self.running.values()]
-
-    # ---- pending counts, kept as attempts finish (not recounted every second: on a pool of
-    # 130,000 attempts that matched every pending one against the park list each loop) ----
-    def _build_tally(self) -> None:
-        tiers, parked = collections.Counter(), 0
-        done = self.work.done
-        for a, (sid, _) in self.work.attempts.items():
-            if a in done:
-                continue
-            if self.ranking.parked(sid):
-                parked += 1
-            else:
-                tiers[self.ranking.tier_name(a)] += 1
-        self._tiers, self._parked_n = tiers, parked
-
-    def _note_done(self, attempts) -> None:
-        if self.ranking is None:
-            return
-        for a in attempts:
-            at = self.work.attempts.get(a)
-            if at is None:
-                continue
-            if self.ranking.parked(at[0]):
-                self._parked_n -= 1
-            else:
-                name = self.ranking.tier_name(a)
-                self._tiers[name] -= 1
-                if self._tiers[name] <= 0:
-                    del self._tiers[name]
 
     def _dirs_changed(self) -> bool:
         """Whether requests.d/ or priority.d/ changed since the last look (a stat each, about
@@ -272,29 +232,22 @@ class Runner:
                                      f"({', '.join(self.work.problems[sha]['paths'][:2])})")
         return self.paths[sha]
 
-    def runnable(self, attempt: str) -> bool:
-        sid, _ = self.work.attempts[attempt]
-        s = self.work.solves[sid]
-        st = self.work.settings[s["settings"]]
+    def runnable(self, slot) -> bool:
+        """Whether a slot's solves (a problem with settings) can run here."""
+        st = self.work.settings[slot.skey]
         if not self.binaries.get(st["uno"]):
             self.blocked[st["uno"]] = (f"UNO {st['uno']} is not linked here or its binary "
                                        f"changed (build {st['build']})")
             return False
         if int(st["threads"]) > self.cores:
-            self.blocked[s["settings"]] = f"needs {st['threads']} cores, this runner has {self.cores}"
+            self.blocked[slot.skey] = f"needs {st['threads']} cores, this runner has {self.cores}"
             return False
-        if self.ranking.parked(sid):
-            return False
-        return self.problem_path(s["problem"]) is not None
-
-    def _threads(self, attempt: str) -> int:
-        return max(1, int(self.work.settings[self.work.solves[self.work.attempts[attempt][0]]["settings"]]["threads"]))
+        return self.problem_path(slot.sha) is not None
 
     # ---- starting a solve ----
     def start(self, attempt: str) -> bool:
-        sid = self.work.attempts[attempt][0]
-        s = self.work.solves[sid]
-        st = self.work.settings[s["settings"]]
+        slot, n = self.work.place(attempt.partition("@")[0])
+        st = self.work.settings[slot.skey]
         need = max(1, int(st["threads"]))
         if len(self.free_slots) < need:
             return False
@@ -303,10 +256,10 @@ class Runner:
         for i in slots:
             if i < len(self.layout[0]):
                 cpus.add(self.layout[0][i][0])
-        cfg = self.work.configs[s["config"]]
+        cfg = self.work.configs.at(n)
         preset, opts = split_preset(cfg["options"])
         live = self.slots[slots[0]]
-        prob = self.work.problems[s["problem"]]
+        prob = self.work.problems[slot.sha]
         live.start(f"# attempt {attempt} problem {prob['name']} config {cfg['label']} "
                    f"threads {need} node {self.node} job {self.job} started {iso()}")
         lines: list = []
@@ -320,10 +273,10 @@ class Runner:
                 os.sched_setaffinity(pid, cpus)
 
         env = {**PER_SOLVE_ENV, "OMP_NUM_THREADS": str(need)}
-        path = self.problem_path(s["problem"])
+        path = self.problem_path(slot.sha)
         binary = self.binaries[st["uno"]]
         info = {"attempt": attempt, "slots": slots, "started": iso(), "t0": time.time(),
-                "lines": lines, "problem": prob["name"], "sha": s["problem"],
+                "lines": lines, "problem": prob["name"], "sha": slot.sha,
                 "config": cfg["label"], "tier": self.ranking.tier_name(attempt)}
 
         def job():
@@ -375,20 +328,17 @@ class Runner:
         if self.max_solves is None and time.time() - self.reranked > SETTLE_S:
             ahead = min(4 * self.cores, int(self.claim_ahead * self._rate()))
         most, share = k + ahead, 2 * self.claims.runners()
-        others, mine, done = self.claims.others(ask), set(self._running()), self.work.done
+        others, mine = self.claims.others(ask), {*self._running(), *self.ready}
         picks, cores, tier, free = [], 0, None, 0          # free: attempts of the best tier seen free
-        for a in self.order:
-            if a in done or a in others or a in mine or a in self.failed:
+        for t, a, slot in self.ranking.run(self.runnable):
+            if a in others or a in mine or a in self.failed:
                 continue
             if cores < most:
-                if not self.runnable(a):
-                    continue
-                n = self._threads(a)
+                n = max(1, int(self.work.settings[slot.skey]["threads"]))
                 picks.append((a, n))
                 cores += n
             elif not ahead or free >= share * most:
                 break
-            t = self.ranking.key(a)[0]
             tier = t if tier is None else tier
             if t == tier:
                 free += 1
@@ -422,23 +372,15 @@ class Runner:
                 ask = True                       # about to have nothing to do: are the others really there?
                 continue
             if c.publish(self._running() + picks, max(0, len(picks) - len(self.free_slots)), v):
-                taken = set(picks)
-                self.order = [a for a in self.order if a not in taken]
                 self.ready, self.ready_at = picks, time.time()
                 return True
             time.sleep(random.uniform(0, 0.02 * (i + 1)))
         self.lost = True
         return False
 
-    def _put_back(self, attempts: list) -> None:
-        """Attempts that were ready are pending again, in their place."""
-        if attempts:
-            self.order = sorted([*self.order, *attempts], key=self.ranking.key)
-
     def _if_dropped(self) -> None:
         """It hung, and others took it for gone: what it had not started may be theirs now."""
         if self.claims.dropped:
-            self._put_back(self.ready)
             self.ready, self.claims.dropped = [], False
 
     def _hand_back(self) -> None:
@@ -448,7 +390,6 @@ class Runner:
         self._if_dropped()
         if self.ready and time.time() - self.ready_at > max(2.0, 2 * self.claim_ahead):
             keep = 1 if self.free_slots else 0   # one that waits for more free cores stays
-            self._put_back(self.ready[keep:])
             self.ready, self.ready_at = self.ready[:keep], time.time()
         holds = self._running() + self.ready
         if not c.mine.issubset(holds) and not c.publish(holds, len(self.ready), c.version):
@@ -481,29 +422,25 @@ class Runner:
         self.writer.write(row)
         self.archive.append(attempt, text, "finished")
         live.finish(row["category"])
-        if self.work.mark_done(attempt, row):
-            self._note_done([attempt])
+        self.work.mark_done(attempt, row)
         self.done_times.append(time.time())
         self.claims.finished(attempt)
 
     # ---- status ----
     def counts(self) -> dict:
-        running = {i["attempt"] for i in self.running.values()}
-        tiers, parked = dict(self._tiers), self._parked_n
-        if self.ranking is not None:
-            for a in running:                     # running attempts are not pending
-                if a in self.work.done or a not in self.work.attempts:
-                    continue
-                if self.ranking.parked(self.work.attempts[a][0]):
-                    parked -= 1
-                else:
-                    name = self.ranking.tier_name(a)
-                    if tiers.get(name, 0) > 0:
-                        tiers[name] -= 1
-                        if not tiers[name]:
-                            del tiers[name]
-        return {"attempts": len(self.work.attempts), "done": len(self.work.done),
-                "running": len(running), "pending": sum(tiers.values()), "parked": max(parked, 0),
+        now, (at, took, left) = time.time(), self._counted
+        if self.ranking is not None and now - at >= 50 * took:       # at most a fiftieth of the time goes into counting
+            t0 = time.perf_counter()
+            left = self.ranking.counts()
+            self._counted = (now, time.perf_counter() - t0, left)
+        tiers = dict(left["by_tier"])
+        for i in self.running.values():                              # running attempts are not pending
+            if tiers.get(i["tier"], 0) > 1:
+                tiers[i["tier"]] -= 1
+            else:
+                tiers.pop(i["tier"], None)
+        return {"attempts": self.work.n_attempts, "done": self.work.n_done,
+                "running": len(self.running), "pending": sum(tiers.values()), "parked": left["parked"],
                 "pending_by_tier": tiers, "duplicates": sum(self.work.duplicates.values())}
 
     def write_status(self, state: str) -> None:
@@ -561,7 +498,7 @@ class Runner:
         self.commit = git_state()
         self.t_start = time.time()
         self.started_iso = iso()
-        self.work = self.pool.work(slim=True)
+        self.work = self.pool.work(bits=True)
         self.writer = ResultWriter(self.pool, self.node, self.job)
         self.archive = LogArchive(self.pool, self.node, self.job)
         signal.signal(signal.SIGUSR1, self._on_usr1)
@@ -601,7 +538,6 @@ class Runner:
                 if not (stopping or paused or max_reached):
                     self.fill()
                 else:
-                    self._put_back(self.ready)
                     self.ready = []
                 self._hand_back()
                 if not self._chained:                # a PBS job with something to do: queue its successor (once)
@@ -710,7 +646,7 @@ class Runner:
         if not job:
             return
         if not (r in ("stop", "drain", "max-solves", "paused too long")
-                or (r.startswith("nothing runnable") and not self.order)):     # nothing left but parked work
+                or (r.startswith("nothing runnable") and not self.ranking.counts()["pending"])):     # nothing left but parked work
             return
         from .jobs import Jobs
         try:
@@ -719,15 +655,13 @@ class Runner:
             self.event("error", error=f"cancelling the successor: {exc}"[:300])
 
     def idle_reason(self) -> str:
-        pending = self.work.pending()
-        if not pending:
+        left = self.ranking.counts()
+        if not left["pending"] and not left["parked"]:
             return "all done"
         if self.blocked:
             return "blocked: " + "; ".join(list(self.blocked.values())[:3])
-        parked = sum(1 for a in pending if self.ranking.parked(self.work.attempts[a][0]))
-        if parked == len(pending):
-            held = sum(1 for a in pending if self.work.attempts[a][0] in self.ranking.held)
-            return f"only parked solves left ({parked}" + (f", {held} of them in Stage)" if held else ")")
+        if not left["pending"]:
+            return f"only parked solves left ({left['parked']}" + (f", {left['held']} of them in Stage)" if left["held"] else ")")
         return self.claims.idle_reason(self.work.done) or "nothing this runner can start"
 
 

@@ -362,13 +362,16 @@ class Work:
         s = slot.ids.get(n)
         if s is None:
             s = slot.ids[n] = sys.intern(solve_id(slot.sha, self.configs.at(n)["options"], slot.skey, slot.repeat))
+            self._ids[s] = (slot, n)
         return s
 
     def place(self, sid: str):
         """(Slot, configuration number) of a solve, or None if the pool has no such solve."""
         hit = self._ids.get(sid)
         if hit is None and self._ids_at != len(self.requests) and self.n_solves <= FIND_MAX:
-            self._ids = {self.sid(s, n): (s, n) for s in self.slots.values() for n in s.all}
+            for s in self.slots.values():
+                for n in s.all:
+                    self.sid(s, n)
             self._ids_at = len(self.requests)
             hit = self._ids.get(sid)
         return hit

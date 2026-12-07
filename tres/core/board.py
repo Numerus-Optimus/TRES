@@ -18,10 +18,17 @@ only.
 """
 from __future__ import annotations
 
+import itertools
+
+from . import bits
 from .pool import Pool, PoolError, read_statuses, shown
 from .priority import Priority, Ranking, read_stage_file, stage_ref, with_stage
+from .work import BY_HAND
 
 POSITIONS = ("top", "bottom", "natural")
+HAND_MAX = 50_000             # solves moved by hand at once, or in the order's hand-made list
+BY_RULE = ("to move more, use rules: `pool first` and `pool park` choose by problem, configuration or tag, "
+           "however many solves that is")
 
 
 class AnchorGone(PoolError):
@@ -37,18 +44,13 @@ def ranking(pool: Pool, work, cur: dict | None = None) -> Ranking:
 def solve_lists(work, rk: Ranking) -> tuple[list[str], list[str]]:
     """The pending solves in rank order, one entry each (its first pending attempt): the Queue
     (runnable) and Stage (parked)."""
-    queue, stage, seen = [], [], set()
-    for a in rk.order(work.pending()):
-        sid = work.attempts[a][0]
-        if sid in seen:
-            continue
-        seen.add(sid)
-        (stage if rk.parked(sid) else queue).append(sid)
-    return queue, stage
+    if work.n_attempts - work.n_done > BY_HAND:
+        raise PoolError(f"{work.n_attempts - work.n_done:,} solves are too many to list one by one")
+    return list(rk.queue()), list(rk.stage())
 
 
 def pending_solves(work) -> set:
-    return {work.attempts[a][0] for a in work.attempts if a not in work.done}
+    return {work.sid(slot, n) for slot in work.slots.values() for n in bits.ones(slot.pend())}
 
 
 def completed(work) -> list[tuple[str, str]]:
@@ -56,8 +58,8 @@ def completed(work) -> list[tuple[str, str]]:
     pend = pending_solves(work)
     last: dict = {}
     for a, d in work.done.items():
-        sid = work.attempts.get(a, (None,))[0]
-        if sid is None or sid in pend:
+        sid = a.partition("@")[0]
+        if sid in pend:
             continue
         t = (d.finished if hasattr(d, "finished") else d.get("finished")) or ""
         if t > last.get(sid, ""):
@@ -117,17 +119,26 @@ def op_move(pool: Pool, work, xs: list[str], *, to: str, position: str | None = 
             released -= xset
             new_first = [s for s in first if s not in xset]
         else:
-            ruled = {s for s in xs if s in work.solves and any(rk.matcher.matches(p, s) for p in rk.park)}
+            ruled = {s for s in xs if work.place(s) is not None and any(rk.matcher.matches(p, s) for p in rk.park)} if rk.park else set()
             held -= xset
             released |= ruled                           # run although a park rule matches them
             if position == "natural":
                 new_first = [s for s in first if s not in xset]
             else:
-                queue, _ = solve_lists(work, rk)
-                new_first = place(queue, first, xs, position=position, before=before, after=after)
-        keep = pending_solves(work) | (xset if rerun else set())
-        new_first = [s for s in new_first if s in keep and s not in held]
-        released &= keep | xset                          # forget releases of solves that are done
+                queue = list(itertools.islice(rk.queue(), HAND_MAX + 1))
+                more = len(queue) > HAND_MAX             # the Queue goes on
+                if more and position == "bottom":
+                    raise PoolError(f"the Queue is too long to move solves to its bottom by hand (over {HAND_MAX:,}): hold them in Stage, or {BY_RULE}")
+                try:
+                    new_first = place(queue, first, xs, position=position, before=before, after=after)
+                except AnchorGone:
+                    if not more:
+                        raise
+                    raise PoolError(f"drop solves within the first {HAND_MAX:,} of the Queue; {BY_RULE}")
+        new_first = [s for s in new_first if s not in held and (work.is_pending(s) or (rerun and s in xset))]
+        if len(new_first) > HAND_MAX:
+            raise PoolError(f"{len(new_first):,} solves would be placed by hand, at most {HAND_MAX:,}: {BY_RULE}")
+        released = {s for s in released if s in xset or work.is_pending(s)}     # forget releases of solves that are done
         cur["first"] = prio.store_first(new_first) if new_first else None
         with_stage(cur, prio.store_stage(held, released))
         if info is not None:
@@ -137,8 +148,8 @@ def op_move(pool: Pool, work, xs: list[str], *, to: str, position: str | None = 
 
 
 def _describe(work, xs: list[str]) -> str:
-    if len(xs) == 1 and xs[0] in work.solves:
-        s = work.solves[xs[0]]
+    if len(xs) == 1 and work.place(xs[0]) is not None:
+        s = work.solve(xs[0])
         return f"{work.problems[s['problem']]['name']} × {work.configs[s['config']]['label']}"
     return f"{len(xs)} solves"
 
@@ -151,16 +162,17 @@ def move(pool: Pool, work, xs: list[str], *, to: str, position: str | None = Non
         raise PoolError("to is queue or stage")
     if to == "queue" and position not in POSITIONS and not before and not after:
         raise PoolError("say where: top, bottom, natural, or before/after a solve")
+    if len(xs) > HAND_MAX:
+        raise PoolError(f"{len(xs):,} solves are too many to move by hand at once, at most {HAND_MAX:,}: {BY_RULE}")
     running = running_solves(pool) if running is None else running
-    pend = pending_solves(work)
     skipped = {"running": [], "done": [], "unknown": []}
     ok = []
     for sid in dict.fromkeys(xs):
-        if sid not in work.solves:
+        if work.place(sid) is None:
             skipped["unknown"].append(sid)
         elif sid in running:
             skipped["running"].append(sid)
-        elif sid not in pend:
+        elif not work.is_pending(sid):
             skipped["done"].append(sid)
         else:
             ok.append(sid)
@@ -183,8 +195,9 @@ def rerun(pool: Pool, work, xs: list[str], *, to: str = "queue", position: str |
     if to not in ("queue", "stage"):
         raise PoolError("to is queue or stage")
     work.load_requests()                         # results: the caller's Work is up to date (the helper reads its own)
-    pend = pending_solves(work)
-    ok = [s for s in dict.fromkeys(xs) if s in work.solves and s not in pend]
+    if len(xs) > HAND_MAX:
+        raise PoolError(f"{len(xs):,} solves are too many to run again at once, at most {HAND_MAX:,}")
+    ok = [s for s in dict.fromkeys(xs) if work.place(s) is not None and not work.is_pending(s)]
     version, change = None, None
     if ok:
         what = _describe(work, ok)
@@ -219,11 +232,16 @@ def select(pool: Pool, work, sel: dict, column: str | None = None) -> list[str]:
     if errs:
         raise PoolError("; ".join(errs))
     rk = ranking(pool, work)
+
+    def matching(walk):
+        return (work.sid(slot, n) for slot, n in walk if rk.matcher.mask(sel, slot) >> n & 1)
     if column in ("queue", "stage"):
-        q, st = solve_lists(work, rk)
-        pool_ids = q if column == "queue" else st
+        ids = matching((slot, n) for _, slot, n in rk._walk(column == "stage"))
     elif column == "completed":
-        pool_ids = [sid for _, sid in reversed(completed(work))]
+        ids = (sid for _, sid in reversed(completed(work)) if rk.matcher.matches(sel, sid))
     else:
-        pool_ids = list(work.solves)
-    return [sid for sid in pool_ids if rk.matcher.matches(sel, sid)]
+        ids = matching((slot, n) for slot in work.slots.values() for n in slot.all)
+    out = list(itertools.islice(ids, HAND_MAX + 1))
+    if len(out) > HAND_MAX:
+        raise PoolError(f"over {HAND_MAX:,} solves match: too many to choose one by one; {BY_RULE}")
+    return out

@@ -181,9 +181,11 @@ def same_order(pool, o, n, rng, make_selector) -> list:
     mo, mn = oracle.Matcher(o), priority.Matcher(n)
     for _ in range(4):
         sel = make_selector(o)
-        d = [s for s in o.solves if mo.matches(sel, s) != mn.matches(sel, s)]
-        if d:
-            bad.append(f"selector {sel}: {len(d)} of {len(o.solves)}")
+        want = {s for s in o.solves if mo.matches(sel, s)}
+        if want != {s for s in o.solves if mn.matches(sel, s)}:
+            bad.append(f"selector {sel}, solve by solve")
+        if want != {n.sid(slot, k) for slot in n.slots.values() for k in bits.ones(slot.all.value & mn.mask(sel, slot))}:
+            bad.append(f"selector {sel}, whole problems at once")
     for s in o.solves:
         if ro.parked(s) != rn.parked(s) or ro.parked_by(s) != rn.parked_by(s) or ro.tier(s) != rn.tier(s):
             bad.append(f"solve {s}: parked {ro.parked(s)} {rn.parked(s)} by {ro.parked_by(s)} {rn.parked_by(s)}, tier {ro.tier(s)} {rn.tier(s)}")
@@ -201,6 +203,19 @@ def same_order(pool, o, n, rng, make_selector) -> list:
         bad.append("the Queue's order")
     if set(oracle.pending_solves(o)) != set(board.pending_solves(n)):
         bad.append("pending solves")
+    pend = [a for a in o.pending()]
+    parked = [a for a in pend if ro.parked(o.attempts[a][0])]
+    tiers: dict = {}
+    for a in pend:
+        if not ro.parked(o.attempts[a][0]):
+            tiers[ro.tier_name(a)] = tiers.get(ro.tier_name(a), 0) + 1
+    k = rn.counts()
+    if (k["pending"], k["parked"], k["by_tier"]) != (len(pend) - len(parked), len(parked), tiers) \
+            or k["held"] != sum(o.attempts[a][0] in ro.held for a in parked):
+        bad.append(f"counts {k}: {len(pend)} pending, {len(parked)} parked, {tiers}")
+    run = [a for _, a, _ in rn.run()]
+    if len(run) != len(set(run)) or set(run) != set(pend) - set(parked) or run != rn.order(run):
+        bad.append("what runs, and when")
     return bad
 
 
