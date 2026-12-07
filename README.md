@@ -60,6 +60,7 @@ python -m tres.core.pool report $pool --name hs --tags hs
 ```
 
 - **Identity.** A problem is its `.nl` content (header comments aside), so the same file under two paths is solved once. A solve requested twice runs once; `--again` starts a new dated round.
+- **Size.** Made for very large sets: 100 million solves take a runner or Mission Control well under 1 GB. Solves that wait are not stored but computed from the problems and configurations asked for, with a bit each for what is done; the configurations of a large request are in an SQLite file beside it; what finished is in an SQLite database that each machine makes from the result files for itself, on a local disk (`~/.tres/index`, or `/tmp/tres-<uid>/index` where home directories are shared; `TRES_INDEX_DIR` moves it). The result files stay the truth: the databases can be deleted at any time. Pools made since 2026-12-07 need this TRES or newer; older ones still work (up to about a million solves).
 - **Order.** Kept as numbered versions so two people never overwrite each other's changes. Unordered work goes problem by problem. On top of that:
   - a manual order, solve by solve: the Queue board's drags, `pool move`, or `pool order export` / `import`;
   - Stage, solves held back: `pool stage` / `unstage`;

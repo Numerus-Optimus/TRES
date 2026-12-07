@@ -9,13 +9,14 @@ the one before plans/database.md, says. What differs by design is checked by its
 """
 from __future__ import annotations
 
+import collections
 import csv
 import json
 import random
 import tempfile
 from pathlib import Path
 
-from tres.core import bits, board, priority
+from tres.core import bits, board, priority, snapshot
 from tres.core.configs import ConfigFile, Configs, ConfigWriter
 from tres.core import pool as pool_mod
 from tres.core.pool import RESULT_COLUMNS, Pool
@@ -237,7 +238,70 @@ def run(ctx) -> Checks:
         random_pools(c, tmp, probs)
         for seed in (5, 6):                          # format 2, format 1
             by_design(c, tmp, probs, seed)
+        snapshots(c, tmp, probs)
     return c
+
+
+def snapshots(c, tmp: Path, probs: list, pools: int = 80) -> None:
+    """A Work that starts from a snapshot of what is done is one that has read every result."""
+    real_load, worth = snapshot.load, snapshot.WORTH
+    snapshot.WORTH = 5
+    wrong, used, spoilt = [], 0, collections.Counter()
+
+    def state(w):
+        return (w.n_attempts, w.n_done, sorted(a.split("@")[0] for a in w.pending()))    # (a late older request may rename a round)
+
+    def without(pool):
+        snapshot.load = lambda w: False
+        try:
+            return pool_mod.Work(pool, bits=True)
+        finally:
+            snapshot.load = real_load
+    try:
+        for seed in range(1, 2 * pools, 2):                          # (format 2)
+            with tempfile.TemporaryDirectory(dir=tmp) as d:
+                rp = RandomPool(Path(d) / "pool", probs, seed)
+                rp.add()
+                live = pool_mod.Work(rp.pool, bits=True)
+                for k in range(rp.rng.randint(4, 8)):
+                    rp.rng.choice([rp.add, rp.rerun, rp.rows, rp.rows])()
+                    if rp.rng.random() < .5:
+                        live.load_requests()
+                        live.read_results()                          # (writes them)
+                    if rp.rng.random() < .3 and rp.rng.random() < .5:   # an import with an older date
+                        f = rp.rng.choice(rp.pool.request_files())
+                        req = json.loads(f.read_text())
+                        rid = f"20200101T{rp.rng.randint(0, 235959):06d}000000Z-h-{k}"
+                        if not req["again"]:                         # (which of the two came first decides whether one runs again)
+                            rp.pool.path("requests.d", f"{rid}.json").write_text(json.dumps({**req, "id": rid, "round": f"20200101_{rp.rng.randint(0, 235959):06d}"}))
+                    w = pool_mod.Work(rp.pool, bits=True)
+                    used += w.snapshot > 0 and bool(w._offsets)
+                    if state(w) != state(without(rp.pool)):
+                        wrong.append(f"seed {seed}, step {k}: {state(w)[:2]} {state(without(rp.pool))[:2]}")
+                have = snapshot.newest(rp.pool)
+                if have is None:
+                    continue
+                good, want = have[1].read_bytes(), state(without(rp.pool))
+                if len(list(rp.pool.path("done.d").iterdir())) > 2:
+                    wrong.append(f"seed {seed}: {len(list(rp.pool.path('done.d').iterdir()))} files")
+                head, _, data = good.partition(b"\n")
+                h = json.loads(head)
+                other = {**h, "pool": ["x", 1]}
+                ahead = {**h, "files": {k: v + 10 ** 6 for k, v in h["files"].items()}}
+                gone = {**h, "requests": h["requests"] + ["nothing"]}
+                elsewhere = {**h, "rounds": [["0" * 40, *r[1:]] for r in h["rounds"]]}
+                for what, text in (("cut short", good[:len(good) // 2]), ("empty", b""), ("changed", head + b"\n" + data[:-3] + b"xyz"), ("another pool's", json.dumps(other).encode() + b"\n" + data),
+                                   ("ahead of the files", json.dumps(ahead).encode() + b"\n" + data), ("of requests that have gone", json.dumps(gone).encode() + b"\n" + data),
+                                   ("of problems that have gone", json.dumps(elsewhere).encode() + b"\n" + data)):
+                    have[1].write_bytes(text)
+                    spoilt[what] += 1
+                    got = state(pool_mod.Work(rp.pool, bits=True))
+                    if got != want:
+                        wrong.append(f"seed {seed}, {what}: {got[:2]} {want[:2]}")
+    finally:
+        snapshot.load, snapshot.WORTH = real_load, worth
+    c(f"{pools} random pools opened from a snapshot of what is done: as if every result had been read", not [x for x in wrong if "step" in x] and used > pools, (used, wrong[:3]))
+    c("... one that is damaged, or does not fit the pool, is not used; only two are kept", not [x for x in wrong if "step" not in x] and len(spoilt) == 7 and min(spoilt.values()) > 20, (wrong[:3], spoilt))
 
 
 def small_sets(c) -> None:

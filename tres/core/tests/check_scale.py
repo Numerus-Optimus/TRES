@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 from tres.core import pool as pool_mod
-from tres.core.pool import Pool, config_id
+from tres.core.pool import RESULT_COLUMNS, Pool, config_id
 from tres.core.tests.check_pool import fake_bin, make_problems
 from tres.ui.tests.common import Checks, main_for
 
@@ -105,7 +105,38 @@ def run(ctx) -> Checks:
         tmp = Path(tmp)
         engine(c, tmp)
         added(c, tmp)
+        resumed(c, tmp)
     return c
+
+
+OPEN = """
+from tres.core.pool import Pool
+w = ms("open", lambda: Pool(sys.argv[1]).work(bits=True))
+R["done"], R["from"] = w.n_done, w.snapshot
+"""
+
+
+def resumed(c, tmp: Path) -> None:
+    """A runner that starts on a pool with 1.2 million results."""
+    pool = big_pool(tmp / "resumed", 100, 20_000)
+    w = pool.work(bits=True)
+    n, header = 1_200_000, ",".join(RESULT_COLUMNS)
+    tail = "," * (len(RESULT_COLUMNS) - 1)
+    with open(pool.path("results.d", "n.1.csv"), "w") as fh:
+        fh.write(header + "\n")
+        done = 0
+        for slot in w.slots.values():
+            for k in slot.all:
+                fh.write(f"{w.sid(slot, k)}@20261201_000000{tail}\n")
+                done += 1
+                if done == n:
+                    break
+            if done == n:
+                break
+    a = measure(OPEN, pool.root)
+    b = measure(OPEN, pool.root)
+    c("a runner starts on 1.2 million results in under 10 s and 100 MB", a.get("done") == n and a["open"] < 10_000 and a["mb"] < 100, a)
+    c("... and the next one, from the snapshot of what is done, in under half a second", b.get("done") == n and b["from"] == n and b["open"] < 500, b)
 
 
 def added(c, tmp: Path) -> None:

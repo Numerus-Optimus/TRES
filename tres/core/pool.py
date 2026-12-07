@@ -12,6 +12,7 @@ A pool is a directory (see plans/run_queue.md, "The pool on disk"):
   priority.d/NNNNNN.json       the order, one numbered file per version (tres.core.priority)
   claims/held-<n>.json         which runner holds which solves; only the newest counts (tres.core.claims)
   results.d/<node>.<job>.csv   one row per finished solve, one file per runner
+  done.d/<n>.bin               which solves are done, as bits, once there are millions (tres.core.snapshot)
   logs.d/<node>.<job>.log.gz   every solve's full UNO output (gzip member per solve) + .idx
   live.d/<node>.<job>/slot-NN.log   the output of the solve running in each core slot
   status.d/<node>.<job>.json   what each runner is doing (rewritten every poll)

@@ -22,7 +22,7 @@ import sqlite3
 import sys
 from collections.abc import Mapping
 
-from . import bits
+from . import bits, snapshot
 from .bits import NONE, Mask
 from .configs import ConfigFile, Configs
 from .pool import Done, Pool, PoolError, _complete_lines, _num, slot_id, solve_id
@@ -66,6 +66,11 @@ class Round:
             return n in d
         i = n >> 3
         return i < len(d) and bool(d[i] >> (n & 7) & 1)
+
+    def restore(self, part: bytes, value: int) -> None:
+        """What is done, from a snapshot: as bytes and as bits."""
+        self._done = set(bits.ones(value)) if self.asked.few else bytearray(part)
+        self.n_done, self._pend = bits.count(value), None
 
     def mark(self, n: int) -> bool:
         """Configuration n is done; False if it was already."""
@@ -171,6 +176,8 @@ class Work:
         self._bindings = pool.uno_bindings()
         self._mine: set = set()              # attempts this process recorded (mark_done): not duplicates when read back
         self._reset()
+        if bits and read_results:
+            snapshot.load(self)
         self.load_requests()
         if read_results:
             self.read_results()
@@ -190,6 +197,7 @@ class Work:
         self.n_solves = self.n_attempts = self.n_done = 0
         self.duplicates: dict = {}           # attempt -> extra row count
         self.version = 0                     # +1 whenever requests or results change it
+        self.snapshot = 0                    # how many were done in the newest snapshot (tres.core.snapshot)
         self._records: dict = {}             # attempt -> what is kept of its first row
         self._orphans: dict = {}             # attempt -> (what its row says, what to keep): no request names it (yet)
         self._offsets: dict = {}
@@ -202,8 +210,8 @@ class Work:
         self.done = _Done(self)
 
     # ---- requests ----
-    def load_requests(self) -> int:
-        """Read request files not seen yet; return how many were new."""
+    def load_requests(self, first=()) -> int:
+        """Read request files not seen yet (`first`: these ids before others); return how many were new."""
         if self._unlinked and self._unlinked & set(self.pool.uno_bindings()):
             self._bindings = self.pool.uno_bindings()         # an UNO they name is linked now: their solves have other ids
             self._reset()
@@ -214,7 +222,11 @@ class Work:
         new = 0
         if not self.requests and self.pool.exists:
             self.fmt = self.pool.format
-        for f in self.pool.request_files():
+        files = self.pool.request_files()
+        if first:
+            rank = {rid: i for i, rid in enumerate(first)}
+            files.sort(key=lambda f: (rank.get(f.stem, len(rank)), f.name))
+        for f in files:
             if f.stem in self._request_seen:
                 continue
             try:
@@ -514,9 +526,9 @@ class Work:
         return True
 
     def read_results(self, on_row=None) -> list:
-        """Read rows added to any results file since the last call. Returns the new rows (slim:
-        the attempts that became done, without duplicates); `on_row(row)` is called with each
-        new row as a dict, so callers can aggregate without keeping them."""
+        """Read rows added to any results file since the last call. Returns the new rows (slim: the
+        attempts that became done, without duplicates; bits: how many did); `on_row(row)` is called with
+        each new row as a dict, so callers can aggregate without keeping them."""
         new_rows, before = [], self.n_done
         for f in self.pool.results_files():
             off = self._offsets.get(f, 0)
@@ -530,14 +542,18 @@ class Work:
             lines = _complete_lines(f, off, size, state)              # streamed, a block at a time
             rows = csv.reader(lines)
             if f not in self._headers:
-                first = next(rows, None)
+                if off:                                   # read on from a snapshot
+                    with open(f, newline="") as fh:
+                        first = next(csv.reader(fh), None)
+                else:
+                    first = next(rows, None)
                 if first is None:
                     continue
                 self._headers[f] = (first, self._columns(first))
             header, (ia, say) = self._headers[f]
             width = len(header)
             if self.fmt >= 2 and self.bits and ia == 0 and on_row is None:
-                new_rows += self._first_column(lines, width)
+                self._first_column(lines, width)
                 self._offsets[f] = size - state["tail"]
                 continue
             say = None if self.fmt >= 2 else say
@@ -560,7 +576,8 @@ class Work:
                     a = sys.intern(a) if not self.bits else a
                     if not self.bits:
                         self._records[a] = self._record(row)
-                    new_rows.append(a if self.slim else row)
+                    if not self.bits:
+                        new_rows.append(a if self.slim else row)
                 else:
                     self.duplicates[a] = self.duplicates.get(a, 0) + 1
                     if not self.slim:
@@ -570,16 +587,17 @@ class Work:
             self._offsets[f] = size - state["tail"]    # up to the last complete line
         if self.n_done != before:
             self.version += 1
-        return new_rows
+            snapshot.maybe(self)
+        return self.n_done - before if self.bits else new_rows
 
     def _orphan(self, attempt: str, said, record) -> None:
         if attempt not in self._orphans and len(self._orphans) < ORPHANS_MAX:
             self._orphans[sys.intern(attempt)] = (said, record)
 
-    def _first_column(self, lines, width: int) -> list:
+    def _first_column(self, lines, width: int) -> None:
         """Rows of which only the attempt matters (a runner's): several times as fast. A line counts only if
         it is a whole row: one with quotes goes to the csv reader, with the lines it may go on over."""
-        commas, new = width - 1, []
+        commas = width - 1
         mine, locate = self._mine, self.locate
         for line in lines:
             if '"' in line:
@@ -601,10 +619,8 @@ class Work:
                 self._orphan(a, None, None)
             elif p[0].mark(p[1]):
                 self.n_done += 1
-                new.append(a)
             else:
                 self.duplicates[a] = self.duplicates.get(a, 0) + 1
-        return new
 
     @staticmethod
     def _columns(header: list):
