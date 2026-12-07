@@ -16,6 +16,7 @@ from pathlib import Path
 from tres.core.pool import Pool, pool_key
 from tres.core.report import build_report
 from tres.core.tests.check_pool import CFGS, cli, fake_bin, make_problems
+from tres.ui import results as results_mod
 from tres.ui import serve
 from tres.ui.tests.check_mission import call
 from tres.ui.tests.common import Checks, free_port, main_for
@@ -74,6 +75,14 @@ def run(ctx) -> Checks:
             st, rr = api("GET", "/api/pool/results-ranking")
             c("a solve whose strategies UNO rewrote is counted as such", st == 200 and [r["n_rewritten"] for r in rr["rows"] if r["config_id"] == row["config_id"]] == [1], rr["rows"])
             newer.unlink()
+            saved, results_mod.LIMIT = results_mod.LIMIT, 2
+            results_mod.Results.ranking.__defaults__ = (False, 2)
+            st, few = api("GET", "/api/pool/results-ranking?time_source=wall")
+            st2, gf = api("GET", "/api/pool/results-grid?time_source=wall")
+            results_mod.LIMIT = saved
+            results_mod.Results.ranking.__defaults__ = (False, saved)
+            c("of very many configurations, the best and how many there are", st == st2 == 200 and len(few["rows"]) == 2 and few["configs"] == 3
+              and len(gf["rows"]) == 2 and gf["n_configs"] == 3 and [x["config_id"] for x in gf["configs"]] == [x["config_id"] for x in few["rows"]], (few, gf))
             st, d = api("GET", "/api/pool/results-ranking?time_source=bogus")
             c("a bad time source is refused", st == 400, d)
             pool.add_request(make_problems(tmp / "probs2", ["rz"]), CFGS[:1], tags=["r2"])

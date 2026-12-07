@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 from tres.core import board
@@ -27,6 +29,7 @@ def run(ctx) -> Checks:
         tmp = Path(tmp)
         random_boards(c, tmp)
         stage(c, tmp)
+        adding(c, tmp)
         large(c, tmp)
     return c
 
@@ -149,6 +152,50 @@ def stage(c, tmp: Path) -> None:
     board.hold_round(pool, "20991231_235959", tag="soon", via="check", change="x")
     api.handle("POST", "board-move", {}, {"solves": [x["solve"] for x in api.handle("GET", "board", {}, None)[1]["columns"]["queue"]["cards"][:1]], "to": "queue", "position": "top"})
     c("a hold published before its request is there outlasts other people's moves", any(p["rounds"] == ["20991231_235959"] for p in prio.current()["park"] if is_stage_rule(p)))
+    api.close()
+
+
+def adding(c, tmp: Path) -> None:
+    """While very much work is being added, the page goes on."""
+    from tres.ui import library
+    hs = library.REPO_ROOT / "problems" / "HS_model" / "hs071.nl"
+    if not hs.is_file():
+        return
+    pool = Pool.init(tmp / "adding", uno_bin=fake_bin(tmp / "bin2"), seed=1)
+    api, go, out = PoolApi(pool.root), threading.Event(), {}
+    real = library.stream_configs
+
+    def slow(spec, version=None):
+        for i, x in enumerate(real(spec, version)):
+            if i == 3000:
+                go.wait(20)
+            yield x
+    body = {"problems": {"paths": ["problems/HS_model/hs071.nl"]}, "tag": "huge", "via": "page", "client_key": "k1",
+            "configs": {"options": {"TR_radius": {"range": [1, 2], "n": 100}, "LS_backtracking_ratio": {"range": [0.1, 0.9], "n": 60}}}}
+    library.stream_configs = slow
+    try:
+        ts = [threading.Thread(target=lambda k=k: out.update({k: api.handle("POST", "add", {}, dict(body))})) for k in (1, 2)]   # (and once more, by mistake)
+        for t in ts:
+            t.start()
+        time.sleep(.3)
+        t0 = time.time()
+        st, b = api.handle("GET", "board", {}, None)
+        took = time.time() - t0
+        waiting = all(t.is_alive() for t in ts)
+        go.set()
+        for t in ts:
+            t.join(30)
+    finally:
+        library.stream_configs = real
+    b = api.handle("GET", "board", {}, None)[1]
+    c("while 6,000 configurations are being added, the page's questions are answered", st == 200 and took < 1 and waiting, (st, took, waiting))
+    c("... then they are there, once, though Add was asked twice", {out[1][0], out[2][0]} == {200} and b["counts"]["queue"] == 6000 and len(pool.request_files()) == 1
+      and len(list(pool.path("requests.d").glob("*.db"))) == 1 and sum(bool(x[1].get("repeated")) for x in out.values()) == 1, (out, b["counts"]))
+    st, d = api.handle("POST", "add", {}, {**body, "client_key": "k2", "to": "stage", "time_limit": 9})
+    n = api.handle("GET", "board", {}, None)[1]["counts"]
+    c("... very much work added to Stage", st == 200 and d["staged"] == 6000 and (n["queue"], n["stage"]) == (6000, 6000), (st, d, n))
+    st, d = api.handle("GET", "requests", {}, None)
+    c("... and the list of requests says how many configurations each has", [(r["configs"], r["solves"], r["done"]) for r in d["requests"]] == [(6000, 6000, 0)] * 2, d)
     api.close()
 
 

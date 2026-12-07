@@ -163,7 +163,8 @@ const tresQueue = (() => {
     const name = (tres.poolInfo(tres.pools.current()) || {}).name || "";
     const k = d.counts || {};
     $("q-summary").textContent = `${name}: ${fmt(k.queue)} in the Queue (${fmt(k.running)} running), ${fmt(k.stage)} in Stage, `
-      + `${fmt(k.completed)} completed; order version ${d.version}${d.filter ? `; filter “${d.filter}”` : ""}`;
+      + `${fmt(k.completed)} completed; order version ${d.version}${d.filter ? `; filter “${d.filter}”` : ""}`
+      + (d.reading != null ? `; reading the results for Completed: ${Math.round(100 * d.reading)}% so far` : "");
     if ((d.old_runners || []).length) {
       $("q-old").hidden = false;
       $("q-old").textContent = `${d.old_runners.length} runner(s) run older TRES and ignore Stage and runs again: `

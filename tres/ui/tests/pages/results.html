@@ -50,6 +50,16 @@ T.main(async () => {
   $("r-source").value = "solve";
   $("r-source").dispatchEvent(new w.Event("change"));
   T.check("the time source changes the ranking's time", await until(() => /Time \(solve, s\)/.test($("r-ranking").textContent)));
+  // very many configurations: the best are listed, and how many there are
+  const ranking = w.tres.results.ranking, groups = w.tres.results.groups;
+  w.tres.results.ranking = async a => Object.assign({}, await ranking(a), { configs: 826400 });
+  w.tres.results.groups = async a => Object.assign({}, await groups(a), { reading: 0.34 });
+  $("r-source").value = "cpu";
+  $("r-source").dispatchEvent(new w.Event("change"));
+  T.check("of very many configurations the best are listed, and how many there are", await until(() => /^the best 3 of 826,400 configurations/.test($("r-summary").textContent)), $("r-summary").textContent);
+  T.check("results still being read: how far", await until(() => /reading the results: 34% so far/.test($("r-note").textContent)), $("r-note").textContent);
+  w.tres.results.ranking = ranking;
+  w.tres.results.groups = groups;
   T.check("choices are logged as the user's", w.tresPage.eventLog.items.some(e => e.type === "results" && e.actor === "user"));
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
 });

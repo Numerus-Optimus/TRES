@@ -380,6 +380,7 @@ class PoolApi:
         self._results = None                # and the Results tab's questions to it
         self._pruned_at = 0.0
         self._lock = threading.RLock()
+        self._adding = threading.RLock()
 
     def close(self) -> None:
         if self._index is not None:
@@ -524,7 +525,8 @@ class PoolApi:
 
     # ------------------------------------------------------------------ #
     def handle(self, method: str, sub: str, q: dict, body) -> tuple[int, dict]:
-        with self._lock:
+        adding = method == "POST" and sub == "add" and isinstance(body, dict) and not body.get("dry_run")
+        with self._adding if adding else self._lock:     # adding very much work takes a while: the page goes on meanwhile
             self._seen = False
             try:
                 if not self.pool.exists:
@@ -1070,8 +1072,7 @@ class PoolApi:
         return s
 
     def get_results_groups(self, q):
-        self.work()
-        return {"groups": self.results.summary()}
+        return {"groups": self.results.summary(), "reading": self.reading()}
 
     def get_results_ranking(self, q):
         labels = self._labels()
@@ -1299,7 +1300,7 @@ class PoolApi:
             if new:
                 board.hold_round(self.pool, req["round"], tag=tag, via=via_of(body), change=f"add {tag} to Stage ({new:,} solves)")
             staged.append(new)
-        out = self.pool.add_request(a["files"], configs, include_deferred=True, tags=[tag], via=via_of(body), work=self.work(),
+        out = self.pool.add_request(a["files"], configs, include_deferred=True, tags=[tag], via=via_of(body), work=self.work(), gate=self._lock,
                                     check_new=lambda new: self._check_accepted(body, new, st), before_write=hold if to == "stage" else None, **st)
         self._after_write()
         return {**out, "to": to, "staged": sum(staged), "tag": tag}

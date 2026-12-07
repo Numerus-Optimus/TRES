@@ -28,6 +28,7 @@ it. Stdlib only.
 from __future__ import annotations
 
 import collections
+import contextlib
 import csv
 import getpass
 import gzip
@@ -457,7 +458,7 @@ class Pool:
     def add_request(self, problems, configs, *, uno_label=None, time_limit=DEFAULT_TIME_LIMIT,
                     threads=1, repeats=1, tags=(), again=False, include_deferred=False,
                     fixed_options=None, by=None, via=None, check_only=False, work=None,
-                    before_write=None, check_new=None) -> dict:
+                    before_write=None, check_new=None, gate=None) -> dict:
         """Write one request: problems x configs with one set of settings.
 
         `problems` are .nl paths (or a problem-set JSON path), `configs` gives (label | None, options)
@@ -465,7 +466,8 @@ class Pool:
         Fixed options are merged into every config. Returns a summary with the request id, counts and
         warnings. `work`: the caller's Work, brought up to date (else one is read). Before the request file
         is written, `check_new(how many solves are new)` may raise to add nothing, and
-        `before_write(req, how many are new)` may hold them in Stage, so no runner starts them meanwhile."""
+        `before_write(req, how many are new)` may hold them in Stage, so no runner starts them meanwhile.
+        gate: a lock to take once the configurations are there (making very many takes a while)."""
         self.require()
         bindings = self.uno_bindings()
         if not bindings:
@@ -505,22 +507,23 @@ class Pool:
             if check_only:
                 return {"id": None, "solves": len(probs) * n * int(repeats),
                         "skipped_deferred": skipped, "warnings": warnings}
-            if work is None:
-                work = self.work(read_results=False)     # the requests so far; results don't matter here
-            else:
+            with gate or contextlib.nullcontext():
+                if work is None:
+                    work = self.work(read_results=False)     # the requests so far; results don't matter here
+                else:
+                    work.load_requests()
+                new = work.new_count(req, tmp if large else None)
+                if check_new is not None:
+                    check_new(new)
+                if before_write is not None:
+                    before_write(req, new)
+                if large:                                    # its configurations first: the request's file makes it count
+                    os.chmod(tmp, SHARED_FILE_MODE if self.shared else 0o600)
+                    os.rename(tmp, self.path("requests.d", req["configs_file"]))
+                write_atomic(self.path("requests.d", f"{rid}.json"), json.dumps(req, indent=1) + "\n")
                 work.load_requests()
-            new = work.new_count(req, tmp if large else None)
-            if check_new is not None:
-                check_new(new)
-            if before_write is not None:
-                before_write(req, new)
-            if large:                                    # its configurations first: the request's file makes it count
-                os.chmod(tmp, SHARED_FILE_MODE if self.shared else 0o600)
-                os.rename(tmp, self.path("requests.d", req["configs_file"]))
-            write_atomic(self.path("requests.d", f"{rid}.json"), json.dumps(req, indent=1) + "\n")
         finally:
             tmp.unlink(missing_ok=True)
-        work.load_requests()
         return {"id": rid, "round": rnd, "solves": len(probs) * n * int(repeats),
                 "new_attempts": new, "skipped_deferred": skipped, "warnings": warnings}
 

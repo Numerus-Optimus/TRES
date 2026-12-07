@@ -80,8 +80,10 @@ const tresResults = (() => {
         num(fmt(r.n_invalid)), num(fmt(r.n_crash)), num(fmt(r.n_rewritten)));
       t.append(tr);
     }
-    $("r-summary").textContent = `${rk.rows.length} configurations, ${fmt(rk.problems)} problems` + (rk.common ? `; only the ${fmt(rk.common_problems)} every configuration finished`
-      : `; ${fmt(rk.common_problems)} finished by every configuration`) + "; complete configurations first, then reliability, then time";
+    const more = (rk.configs || 0) > rk.rows.length;            // only the best are listed
+    $("r-summary").textContent = `${more ? `the best ${fmt(rk.rows.length)} of ${fmt(rk.configs)}` : fmt(rk.rows.length)} configurations, ${fmt(rk.problems)} problems` + (rk.common ? `; only the ${fmt(rk.common_problems)} every configuration finished`
+      : `; ${fmt(rk.common_problems)} finished by every configuration`) + "; complete configurations first, then reliability, then time"
+      + (rk.note ? `. ${rk.note}` : "");
   }
 
   // ---- the grid (canvas: up to 130,000 cells) ----
@@ -280,6 +282,7 @@ const tresResults = (() => {
       }
       $("r-empty").hidden = !!gs.groups.length;
       $("r-body").hidden = !gs.groups.length;
+      note(gs.reading != null ? `reading the results: ${Math.round(100 * gs.reading)}% so far` : "");
       if (!gs.groups.length) return;
       if (!gs.groups.some(g => g.key === R.group)) R.group = gs.groups[0].key;
       sel.value = R.group;
