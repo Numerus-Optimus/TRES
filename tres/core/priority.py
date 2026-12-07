@@ -67,7 +67,7 @@ CONFIG_KEYS = {"ids", "labels", "preset", "where"}
 SETTING_KEYS = {"uno", "time_limit", "threads", "repeat"}
 STAGE_NAME = "stage"
 STAGE_RE = re.compile(r"stage/[0-9a-f]{40}\.csv")
-FEATURES = ("stage", "rerun-solves")       # what this TRES's runners understand (their status says so)
+FEATURES = ("stage", "rerun-solves", "stage-rounds")     # what this TRES's runners understand (their status says so)
 
 
 def is_stage_entry(sel) -> bool:
