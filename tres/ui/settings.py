@@ -67,7 +67,8 @@ CLUSTER_DEFAULTS = {
     "meson_tarball": "",                      # meson-1.10.1.tar.gz on this machine (push uno-src)
     "pool_dir": "",                           # the pool Mission Control shows (serve --pool)
     # also read: "pools_dirs" (folders of pools; new pools go in the first), "uno_bin" (the UNO a
-    # new pool links), "pbs" (job settings on a PBS cluster), "machines" (a hub's other machines)
+    # new pool links), "pbs" (job settings on a PBS cluster), "machines" (a hub's other machines),
+    # "machine_label" (this machine's name on the page: else "workstation", or on a cluster cluster_host's)
 }
 
 

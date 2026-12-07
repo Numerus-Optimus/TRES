@@ -78,10 +78,13 @@ def pool_status(x: dict, t: dict | None) -> str:
 
 def machine_label(pbs) -> str:
     """This machine's name on the page: `machine_label` in the local settings; else "workstation",
-    or on a machine that runs PBS jobs (a login node) its host name."""
+    or where jobs run, the cluster's ("Improv"), not the login node's: they all share its disk."""
     from tres.ui import settings
     name = settings.local_settings().get("machine_label")
-    return str(name) if name else (node_name() if pbs else "workstation")
+    if not name and pbs:
+        host = str(settings.cluster_settings()["cluster_host"])
+        name = host[:1].upper() + host[1:]
+    return str(name or "workstation")
 
 
 class PoolIndex:

@@ -44,17 +44,23 @@ def run(ctx) -> Checks:
         (tmp / "home").mkdir()
         stop = threading.Event()
         from tres.ui import serve, settings
+        from tres.ui.pool_api import machine_label
         real = settings.local_settings
         try:
             settings.local_settings = lambda: {}                 # a collaborator: no settings of their own
             got = serve.pbs_settings()
             os.environ["TRES_QSUB"] = str(tmp / "no-such-qsub")
             none = serve.pbs_settings()
+            names = [machine_label(got), machine_label(none)]
+            settings.local_settings = lambda: {"machine_label": "My cluster"}
+            names.append(machine_label(got))
         finally:
             settings.local_settings = real
             os.environ["TRES_QSUB"] = env["TRES_QSUB"]
         c("a helper with no pbs settings where qsub runs is a PBS machine (no runners on a login node); else not",
           got == {"detected": env["TRES_QSUB"]} and none is None, (got, none))
+        c("the page names a PBS machine after the cluster, not the login node; machine_label in the settings decides",
+          names == ["Improv", "workstation", "My cluster"], names)
 
         def ticker():                                   # the fake scheduler's clock
             while not stop.is_set():
