@@ -285,6 +285,8 @@ def leaving(c, tmp) -> None:
     a.send_signal(signal.SIGKILL)
     a.wait()
     had = [x for x in held(pool).get("nodeA.200", [])]
+    end(runner(pool.root, "nodeD", "202", "--cores", 1, "--max-solves", 2, env=quick))
+    kept = len(list(pool.path("claims").iterdir()))
     b = runner(pool.root, "nodeB", "201", "--cores", 2, "--stale-after", 4, "--idle-exit", 15, env=quick)
     early = wait_for(lambda: len(rows(pool)) >= 8, 20, 0.05)
     before = {r["attempt"] for r in rows(pool)}
@@ -293,6 +295,9 @@ def leaving(c, tmp) -> None:
       early and len(had) >= 2 and not before & set(had) and once(pool, 12), (had, len(before), len(rows(pool))))
     b.send_signal(signal.SIGTERM)
     b.wait(30)
+    files = sorted(f.name for f in pool.path("claims").iterdir())
+    c("... the claims' old versions are kept while it may still be there, and deleted by the last runner to leave after that",
+      kept > 1 and len(files) == 1, (kept, files[:5]))
 
     # ---- SIGTERM frees everything at once ----
     pool = Pool.init(tmp / "l2", uno_bin=binp, seed=3)

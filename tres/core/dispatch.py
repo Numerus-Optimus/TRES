@@ -676,8 +676,10 @@ class Runner:
         return code
 
     def _tidy(self) -> None:
-        """The last runner to leave a pool deletes the old versions of the claims."""
-        if all(st.get("state") == "exited" for st in read_statuses(self.pool)):
+        """The last runner to leave a pool deletes the old versions of the claims. One that was killed
+        leaves its status behind: it counts as there until that is so old that others take its solves."""
+        if not any(st.get("state") != "exited" and not st["gone"] and st["age_s"] is not None
+                   and st["age_s"] < self.claims.stale_after for st in read_statuses(self.pool)):
             self.claims.tidy()
 
     # ---- PBS jobs: chaining (plans/frontend.md, "Runners and jobs") ----
