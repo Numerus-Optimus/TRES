@@ -3,8 +3,8 @@
 <script src="harness.js"></script>
 <script>
 "use strict";
-// The TRES front end: the TRES bar (its pool switcher and five tabs: Mission Control, Build, Queue,
-// Results, UNO options), the chat across the whole bottom on every tab, the URL per tab, a graph
+// The TRES front end: the TRES bar (Mission Control, the current pool's drop-down, then UNO options, Build,
+// Queue and Results), the chat across the whole bottom on every tab, the URL per tab, a graph
 // drawn while hidden and fitted when shown, the agent bringing the graph tab forward, and tab
 // switches in its context.
 
@@ -18,9 +18,16 @@ T.main(async () => {
 
   // ---- opening: Mission Control, the chat at the bottom -----------------------------------------------
   T.check("the TRES bar", d.querySelector(".app-bar .brand h1").textContent === "TRES" && d.title === "TRES");
-  T.check("five tabs, in order", [...d.querySelectorAll("#app-tabs button")].map(b => b.dataset.tab).join() === "home,build,queue,results,graph"
+  T.check("five tabs, in order", [...d.querySelectorAll("#app-tabs button")].map(b => b.dataset.tab).join() === "home,graph,build,queue,results"
     && [...d.querySelectorAll("[data-tab-view]")].length === 5, [...d.querySelectorAll("#app-tabs button")].map(b => b.textContent));
-  T.check("the pool switcher sits in the TRES bar", !!d.querySelector(".app-bar #pool-switch select#pool-select"));
+  const bar = [tab("home"), d.querySelector(".app-bar #pool-switch"), tab("graph"), tab("build"), tab("queue"), tab("results")];
+  const left = bar.map(e => Math.round(box(e).left)), inOrder = bar.every((e, i) => !i || (bar[i - 1].compareDocumentPosition(e) & 4));
+  T.check("the bar, left to right: Mission Control, Current Pool, UNO options, Build, Queue, Results (the keyboard's order too)",
+    left.every((x, i) => !i || x > left[i - 1]) && inOrder && bar[1].querySelector("label").textContent === "Current Pool"
+    && bar.every(e => Math.abs(box(e).bottom - box(bar[0]).bottom) < 2), left);
+  const sel = d.getElementById("pool-select");
+  sel.dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  T.check("an arrow key in the drop-down does not change tabs", !view("home").hidden);
   T.check("opens on Mission Control", !view("home").hidden && view("graph").hidden && tab("home").getAttribute("aria-selected") === "true"
     && d.querySelector("[data-tab-view=home] h2").textContent === "Mission Control");
   const seen = id => d.getElementById(id).getClientRects().length > 0;
@@ -49,13 +56,14 @@ T.main(async () => {
     && w.tresAgent.contextBlock().includes("Now: tab UNO options"), w.tresAgent.contextBlock());
 
   // ---- back home with the keyboard; the agent brings the graph forward -----------------------------------------
-  tab("graph").dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
-  T.check("← / → move between tabs; Queue, Build and Results have their #tab=", !view("results").hidden && w.location.hash === "#tab=results",
-    w.location.hash);
-  tab("results").dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
-  T.check("…Queue", !view("queue").hidden && w.location.hash === "#tab=queue", w.location.hash);
-  tab("graph").click();
-  tab("graph").dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  const arrow = (from, key) => tab(from).dispatchEvent(new w.KeyboardEvent("keydown", { key, bubbles: true }));
+  const urls = [];
+  for (const [from, to] of [["graph", "build"], ["build", "queue"], ["queue", "results"]]) { arrow(from, "ArrowRight"); urls.push(!view(to).hidden && w.location.hash === `#tab=${to}`); }
+  T.check("→ moves along the bar: from UNO options to Build, Queue and Results, each with its #tab=", urls.every(Boolean), [urls, w.location.hash]);
+  arrow("results", "ArrowLeft");
+  T.check("← moves back", !view("queue").hidden && w.location.hash === "#tab=queue", w.location.hash);
+  arrow("queue", "ArrowRight");
+  arrow("results", "ArrowRight");
   T.check("…and round to Mission Control, whose URL is empty", !view("home").hidden && w.location.hash === "", w.location.hash);
   T.check("the context block says the user is on Mission Control", w.tresAgent.contextBlock().includes("Now: tab Mission Control"));
   w.tresPage.MOTION.ms = 0;

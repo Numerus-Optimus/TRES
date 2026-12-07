@@ -80,7 +80,8 @@ header.app-bar {
 .brand { display: flex; align-items: baseline; gap: 10px; padding-bottom: 8px; }
 .brand h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: 0.06em; }
 .brand .tagline { color: var(--ink-2); font-size: 12px; }
-.app-tabs { display: flex; gap: 4px; }
+.app-tabs { display: flex; align-items: flex-end; gap: 16px; min-width: 0; }     /* Mission Control | the pool | the other tabs */
+.app-tabs nav { display: flex; gap: 4px; }
 /* the pool switcher (js/pools.js) */
 .pool-switch { display: flex; align-items: center; gap: 6px; padding-bottom: 8px; font-size: 12px; min-width: 0; }
 .pool-switch select { max-width: 30em; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px;
@@ -559,19 +560,23 @@ aside.side {
 <div class="viz-root">
   <header class="app-bar">
     <div class="brand"><h1>TRES</h1><span class="tagline">Thorough Ranking of Every Strategy</span></div>
-    <div class="pool-switch" id="pool-switch">
-      <label for="pool-select">Current Pool</label>
-      <select id="pool-select" disabled></select>
-      <span id="pool-state" class="muted"></span>
-      <span id="pool-path" class="pool-path"></span>
+    <div class="app-tabs" id="app-tabs">
+      <nav role="tablist" aria-label="All pools">
+        <button type="button" role="tab" data-tab="home" aria-selected="true">Mission Control</button>
+      </nav>
+      <div class="pool-switch" id="pool-switch">
+        <label for="pool-select">Current Pool</label>
+        <select id="pool-select" disabled></select>
+        <span id="pool-state" class="muted"></span>
+        <span id="pool-path" class="pool-path"></span>
+      </div>
+      <nav role="tablist" aria-label="TRES views">
+        <button type="button" role="tab" data-tab="graph" aria-selected="false">UNO options</button>
+        <button type="button" role="tab" data-tab="build" aria-selected="false">Build</button>
+        <button type="button" role="tab" data-tab="queue" aria-selected="false">Queue</button>
+        <button type="button" role="tab" data-tab="results" aria-selected="false">Results</button>
+      </nav>
     </div>
-    <nav class="app-tabs" id="app-tabs" role="tablist" aria-label="TRES views">
-      <button type="button" role="tab" data-tab="home" aria-selected="true">Mission Control</button>
-      <button type="button" role="tab" data-tab="build" aria-selected="false">Build</button>
-      <button type="button" role="tab" data-tab="queue" aria-selected="false">Queue</button>
-      <button type="button" role="tab" data-tab="results" aria-selected="false">Results</button>
-      <button type="button" role="tab" data-tab="graph" aria-selected="false">UNO options</button>
-    </nav>
   </header>
   <div class="tab-views">
     <div class="app-banners" aria-live="polite">

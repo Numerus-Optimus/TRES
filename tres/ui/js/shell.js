@@ -1,6 +1,6 @@
 "use strict";
-// The TRES front end's tabs: Mission Control (home), Build, Queue, Results and UNO options (the
-// graph); the pool they act on is chosen in the TRES bar (js/pools.js).
+// The TRES front end's tabs: Mission Control (home), then, after the current pool's drop-down
+// (js/pools.js), UNO options (the graph), Build, Queue and Results.
 // show() brings a tab to the front; a switch after start-up is logged (by the user, or by the
 // agent when its graph actions bring the graph tab forward), so the agent sees it and a user
 // switch stops the agent's animations. start() opens the tab the URL names: #tab=…, else the
@@ -9,8 +9,8 @@
 // (chat_ui.js) sits below every tab and stays put.
 
 const tresShell = (() => {
-  const TABS = [{ id: "home", label: "Mission Control" }, { id: "build", label: "Build" }, { id: "queue", label: "Queue" },
-    { id: "results", label: "Results" }, { id: "graph", label: "UNO options" }];
+  const TABS = [{ id: "home", label: "Mission Control" }, { id: "graph", label: "UNO options" }, { id: "build", label: "Build" },
+    { id: "queue", label: "Queue" }, { id: "results", label: "Results" }];            // in the bar's order
   const GRAPH_PARAMS = ["focus", "sel", "mode", "hide", "layout"];
   const shown = new Map();                          // tab id -> [listeners, called when it is shown]
   let current = null;
@@ -53,7 +53,7 @@ const tresShell = (() => {
     if (b) show(b.dataset.tab, { via: "click" });
   });
   tabs.addEventListener("keydown", ev => {               // ← / → move between tabs
-    if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+    if ((ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") || !ev.target.closest("button[data-tab]")) return;   // (the pool's drop-down is in the bar too)
     const i = TABS.findIndex(t => t.id === current), j = (i + (ev.key === "ArrowRight" ? 1 : -1) + TABS.length) % TABS.length;
     show(TABS[j].id, { via: "keyboard" });
     tabs.querySelector(`button[data-tab="${TABS[j].id}"]`).focus();
