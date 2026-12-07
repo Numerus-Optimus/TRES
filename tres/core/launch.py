@@ -78,27 +78,27 @@ class Gate:
     of the site's (XALT) from the shared disk, and those that do so at the same moment queue for it. Solves of 11 ms: 1,300 a
     second with 8 starting at a time, 63 with 120, each then taking 1.8 s, and 60 ms of CPU instead of 5, which
     falsifies what is measured. So it begins with a few, allows more as long as they start unhindered, and fewer when they do
-    not: when most of them had to wait for something more than WAITS times (one or two is usual).
+    not: when most of them had to wait for something more than WAITS times (one or two is usual). What was too many is tried
+    again only after AGAIN_S. A solve keeps its place until it has been loaded, however long that takes: handing it on
+    after 25 ms let in ever more on Improv, and it never recovered.
 
     The right to start is a byte in a pipe all launchers share: to start is to read one, to have started is to write
-    it back. One lost with a launcher that died is made up for."""
+    it back; unless there is a byte in a second pipe, to be taken instead: how the runner takes one away (it cannot
+    read it from the first itself: there the next solve waits already). One lost with a launcher that died is made up for."""
 
     FIRST, LEAST = 8, 4
     WAITS = 30
-    SHORT_S = 2.0         # of solves that take longer it says nothing
     SAMPLE = 20           # solves to judge by
+    AGAIN_S = 30.0
 
     def __init__(self, cores: int):
-        self.cores = self.width = cores
+        self.cores, self.width = cores, min(cores, self.FIRST)
         self.r, self.w = os.pipe()
-        try:                                              # its own end: not to wait there
-            self._own = os.open(f"/proc/self/fd/{self.r}", os.O_RDONLY | os.O_NONBLOCK)
-            self.width = min(cores, self.FIRST)
-        except OSError:
-            self._own = None                              # never fewer, then
+        self.less_r, self.less_w = os.pipe()
+        os.set_blocking(self.less_r, False)
         os.write(self.w, b"." * self.width)
         self.growing = True                               # doubling, until it was too many once
-        self.owed = 0                                     # to take out, as they come back
+        self.most, self.most_at = cores, 0.0              # how many may be tried; since when
         self.after = self.last = 0                        # judged by the solves after this one; the last one handed out
         self.seen: list = []                              # (waits, seconds before it could start) of these
         self.at = time.monotonic()
@@ -110,7 +110,15 @@ class Gate:
         return time.monotonic() - t
 
     def leave(self) -> None:
-        os.write(self.w, b".")
+        if not self._less(1):
+            os.write(self.w, b".")
+
+    def _less(self, n: int) -> int:
+        """Take up to n bytes from the second pipe; how many there were."""
+        try:
+            return len(os.read(self.less_r, n)) if n else 0
+        except BlockingIOError:
+            return 0
 
     # in the runner
     def note(self, no: int, waits: int | None, queued: float) -> None:
@@ -119,39 +127,39 @@ class Gate:
 
     def step(self) -> None:
         """Now and then: more or fewer."""
-        if self.owed:
-            try:
-                self.owed -= len(os.read(self._own, self.owed))
-            except BlockingIOError:
-                pass
         now = time.monotonic()
-        if self._own is None or len(self.seen) < self.SAMPLE or now - self.at < (0.25 if self.growing else 1.0):
+        if len(self.seen) < self.SAMPLE or now - self.at < (0.25 if self.growing else 1.0):
             return
         waits, queued = (statistics.median(x) for x in zip(*self.seen))
         if waits > self.WAITS:
+            least = min(self.LEAST, self.cores)
+            self.most, self.most_at = max(least, self.width - 1), now
+            self.set(max(least, int((0.5 if self.growing else 0.7) * self.width)))
             self.growing = False
-            self.set(max(min(self.LEAST, self.cores), int(0.7 * self.width)))
         elif queued > 0.0005:                             # most had to wait for their turn
-            self.set(min(self.cores, 2 * self.width if self.growing else self.width + 1))
+            if now - self.most_at > self.AGAIN_S and self.width >= self.most:
+                self.most, self.most_at = min(self.cores, self.most + 1), now
+            self.set(min(self.most, 2 * self.width if self.growing else self.width + 1))
         self.seen, self.at = [], now
 
     def set(self, width: int) -> None:
         more, self.width = width - self.width, width
         if more:
             self.after = self.last
-            back = min(max(more, 0), self.owed)
-            self.owed += max(-more, 0) - back
-            self.add(max(more, 0) - back)
+        if more > 0:
+            self.add(more)
+        elif more:
+            os.write(self.less_w, b"." * -more)
 
     def add(self, n: int) -> None:
+        n -= self._less(n)                                # (some may still have to be taken away)
         if n:
             os.write(self.w, b"." * n)
 
     def close(self) -> None:
-        for fd in (self.r, self.w, self._own):
-            if fd is not None:
-                os.close(fd)
-        self.r = self.w = self._own = None
+        for fd in (self.r, self.w, self.less_r, self.less_w) if self.w is not None else ():
+            os.close(fd)
+        self.w = None
 
 
 # --------------------------------------------------------------------------- #
@@ -193,18 +201,21 @@ class _Launcher:
     def work(self) -> None:
         while True:
             job = self.jobs.get()
-            data = _frame((job["no"], *self.solve(job)))
             try:
-                with self.lock:
-                    self.sock.sendall(data)
+                self.send((job["no"], *self.solve(job)))
             except OSError:                               # the runner has gone: serve() sees that too
                 return
+
+    def send(self, x) -> None:
+        data = _frame(x)
+        with self.lock:
+            self.sock.sendall(data)
 
     def solve(self, job: dict):
         """-> (outcome, row, packed log, None, how often it waited, seconds before it could start), or, if it
         failed inside TRES, (None, None, None, why, None, 0)."""
         live, cpus = self.live[job["slot"]], job["cpus"]
-        starting, queued = True, self.gate.enter()
+        starting, queued, tells = True, self.gate.enter(), job["threads"] == 1
         live.start(job["head"])
 
         def on_start(pid):
@@ -216,6 +227,12 @@ class _Launcher:
             if starting:
                 starting = False
                 self.gate.leave()
+
+        def on_slow(waits):
+            nonlocal tells
+            if tells:
+                tells = False
+                self.send((job["no"], waits, queued))     # now: it may take long
         try:
             if self.killed:
                 raise RuntimeError("the runner is leaving")
@@ -224,7 +241,7 @@ class _Launcher:
                 if uno and os.path.exists(uno):           # (run_uno would look for another)
                     try:
                         res = run_uno(job["path"], options=job["options"], preset=job["preset"], uno_bin=uno, time_limit=job["time_limit"],
-                                      env=None if job["threads"] == 1 else {"OMP_NUM_THREADS": job["threads"]}, on_text=live.write, on_start=on_start, on_begun=on_begun, capture_stdout=True)
+                                      env=None if job["threads"] == 1 else {"OMP_NUM_THREADS": job["threads"]}, on_text=live.write, on_start=on_start, on_begun=on_begun, on_slow=on_slow, capture_stdout=True)
                     except OSError:
                         if uno == job["uno"]:
                             raise
@@ -237,7 +254,6 @@ class _Launcher:
             row = {**result_fields(res), **job["ids"], "finished": iso()}
             live.finish("interrupted" if self.killed else row["category"])
             log = gzip.compress(("$ " + " ".join([job["uno"], *(res.cmd or [])[1:]]) + "\n\n" + (res.stdout or "")).encode("utf-8", "replace"), GZIP)
-            tells = job["threads"] == 1 and res.wall_time < Gate.SHORT_S
             return row["category"], row_text(row), log, None, res.waits if tells else None, queued
         except Exception as exc:                          # an internal error
             live.finish(f"error {exc}")
@@ -330,8 +346,9 @@ class Launchers:
                 data = b""
             if data:
                 for *x, waits, queued in p.frames.take(data):
-                    p.jobs.discard(x[0])
-                    out.append(x)
+                    if len(x) > 1:                                    # it ended
+                        p.jobs.discard(x[0])
+                        out.append(x)
                     self.gate.note(x[0], waits, queued)
             else:
                 out += [(no, None, None, None, ENDED) for no in sorted(p.jobs)]
@@ -396,5 +413,4 @@ class Launchers:
                     time.sleep(0.005)
             except (ProcessLookupError, ChildProcessError):
                 pass
-        if self.gate.w is not None:
-            self.gate.close()
+        self.gate.close()

@@ -193,13 +193,14 @@ print("Optimization status: Success\\nSolution status: Feasible KKT point", flus
 def gate(c, tmp: Path) -> None:
     """How many solves may be starting at a time (tres.core.launch.Gate)."""
     def tokens(g):
-        n = 0
-        try:
-            while True:
-                n += len(os.read(g._own, 1000))
-        except BlockingIOError:
-            g.add(n)
-            return n
+        """How many may start, with none starting now."""
+        os.set_blocking(g.r, False)
+        n = len(os.read(g.r, 1000))
+        for _ in range(n):
+            g.leave()
+        n = len(os.read(g.r, 1000))
+        os.write(g.w, b"." * n)
+        return n
 
     def after(steps, waits, queued=0.01, cores=127):
         """The widths, where a start waits `waits(how many start at a time)` times."""
@@ -212,15 +213,22 @@ def gate(c, tmp: Path) -> None:
             g.at -= 2
             g.step()
             out.append(g.width)
-        n = tokens(g), g.width, g.owed
+        n = tokens(g), g.width
+        g.set(3)
+        low = tokens(g)
+        g.set(5)
+        g.set(2)
+        g.set(6)
+        n = (*n, low, tokens(g))
         g.close()
         return out, n
     free, n1 = after(8, lambda w: 1)
     queue_, n2 = after(60, lambda w: 1 if w <= 10 else 30 * (w - 10))
     idle, _ = after(8, lambda w: 1, queued=0.0)
     few, _ = after(8, lambda w: 900, cores=2)
-    c("where programs start unhindered, all cores may be starting one within a few steps", free[:5] == [16, 32, 64, 127, 127] and n1 == (127, 127, 0), (free, n1))
-    c("... where they queue, about as many as start without", set(queue_[8:]) <= set(range(7, 13)) and max(queue_) == 16 and n2[0] == n2[1] + n2[2], (queue_[:12], queue_[-6:], n2))
+    c("where programs start unhindered, all cores may be starting one within a few steps", free[:5] == [16, 32, 64, 127, 127] and n1 == (127, 127, 3, 6), (free, n1))
+    c("... where they queue, about as many as start without; what was too many is not soon tried again", set(queue_[8:]) <= set(range(7, 13)) and max(queue_) == 16 and n2[0] == n2[1] and n2[2:] == (3, 6)
+      and queue_[-20:] == [queue_[-1]] * 20, (queue_[:12], queue_[-24:], n2))
     c("... no more than are wanted; never none", idle == [8] * 8 and few == [2] * 8, (idle, few))
 
     uno = tmp / "locked"
@@ -238,7 +246,12 @@ def gate(c, tmp: Path) -> None:
     t0 = time.perf_counter()
     run_uno(pool.path("pool.json"), uno_bin=quiet, on_begun=lambda: begun.append(time.perf_counter() - t0))
     run_uno(pool.path("pool.json"), uno_bin=script(tmp / "brief", "exit 3\n"), on_begun=lambda: begun.append(-1))
-    c("a solve that prints nothing for a while counts as started all the same, once", len(begun) == 2 and 0.01 < begun[0] < 0.2 and begun[1] == -1, begun)
+    c("a solve that sleeps before it prints keeps its place as a starting one until then", len(begun) == 2 and 0.28 < begun[0] < 1 and begun[1] == -1, begun)
+    begun, slow = [], []
+    busy = script(tmp / "busy", 'i=0\nwhile [ $i -lt 1500000 ]; do i=$((i+1)); done\necho "Optimization status: Success"\n')
+    t0 = time.perf_counter()
+    r = run_uno(pool.path("pool.json"), uno_bin=busy, on_begun=lambda: begun.append(time.perf_counter() - t0), on_slow=lambda n: slow.append((time.perf_counter() - t0, n)))
+    c("... one that computes has started; how often it waited is told after half a second", len(begun) == 1 and 0.02 < begun[0] < 0.4 < r.wall_time and (r.wall_time < 0.5 or len(slow) == 1 and 0.45 < slow[0][0] < 0.8 and slow[0][1] == r.waits < 30), (begun, slow, r.wall_time, r.waits))
 
 
 def dying(c, tmp: Path) -> None:
