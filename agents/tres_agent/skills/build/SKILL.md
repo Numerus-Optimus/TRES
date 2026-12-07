@@ -62,4 +62,5 @@ How to work:
 4. A request that would take many node hours: say so and ask before adding, even if asked to add.
 
 Selections the user wants to reuse: `save_selection` / `load_selection` (theirs, not tracked).
-`create_pool` makes a new pool on this machine and chooses it.
+`create_pool` makes a new pool, on this machine or another (`machine`), and makes it the current one
+(the user adds one with the last box on Mission Control).

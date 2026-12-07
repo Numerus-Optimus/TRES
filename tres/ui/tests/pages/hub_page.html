@@ -3,64 +3,94 @@
 <script src="harness.js"></script>
 <script>
 "use strict";
-// One page for two machines (the hub, against check_hub's stand-in machine "far"): the switcher
-// lists both machines' pools, a far pool's dashboard and changes go through the hub, the far
-// machine's connection closes (the page says so; its pools stay listed, marked) and opens again.
-// Run by tres.ui.tests.run (group hub_page).
+// One page for two machines (the hub, against check_hub's stand-in machine "far"): both machines'
+// pools in Mission Control's boxes and the drop-down; a far pool paused, through the hub; the far
+// machine's connection closes (its boxes stay, unreachable, without buttons) and opens again; this
+// machine's pool sent there, then Run here asks first; a pool added there, deleted and brought back;
+// a far pool opened on the Queue, with where its work came from. Run by tres.ui.tests.run (group hub_page).
 
 async function until(pred, ms = 15000) {
   const t0 = Date.now();
-  while (Date.now() - t0 < ms) { try { if (await pred()) return true; } catch (e) { /* not yet */ } await T.sleep(150); }
+  while (Date.now() - t0 < ms) { try { if (await pred()) return true; } catch (e) { /* not yet */ } await T.sleep(100); }
   return false;
 }
 
 T.main(async () => {
+  Object.keys(localStorage).filter(k => k.startsWith("tres-")).forEach(k => localStorage.removeItem(k));
   await T.load("");
   const { w, d } = T;
   const $ = id => d.getElementById(id);
+  const seen = e => !!e && e.getClientRects().length > 0;
   const opts = () => [...$("pool-select").options].map(o => o.textContent);
-  T.check("both machines' pools in the switcher, each marked with its machine", await until(() => opts().some(t => /\[far\]/.test(t))
-    && opts().some(t => /\[local\]/.test(t))), opts());
-  const far = [...$("pool-select").options].find(o => /^fixture \[far\]/.test(o.textContent));
-  $("pool-select").value = far.value;
-  $("pool-select").dispatchEvent(new w.Event("change"));
-  T.check("a far pool's dashboard, through the hub", await until(() => /^fixture: 5 of 9 solves done/.test($("mc-summary").textContent)
-    && /^far · /.test($("mc-where").textContent)), [$("mc-summary").textContent, $("mc-where").textContent]);
-  d.querySelector('[data-mc-switch="pause"]').click();
-  T.check("a change to a far pool, through the hub", await until(() => /PAUSED/.test($("mc-summary").textContent)), $("mc-summary").textContent);
-  await fetch("/_tests/hook/far-down");
-  await w.tresPools.tick(false);
-  T.check("the far connection closed: the bar says so, its pools stay listed, marked", await until(async () => {
-    await w.tresPools.tick(false);
-    return /far unreachable/.test($("pool-state").textContent) && opts().some(t => /\[far\].*machine unreachable/.test(t));
-  }), [$("pool-state").textContent, opts()]);
-  await fetch("/_tests/hook/far-up");
-  T.check("…and back", await until(async () => { await w.tresPools.tick(false); return !/unreachable/.test($("pool-state").textContent); }),
-    $("pool-state").textContent);
+  const pool = (machine, name, sent = false) => w.tres.state.pools.find(x => x.ref.machine === machine && x.name === name && (machine !== "far" || (x.tally && x.tally.finished === 0) === sent));
+  const boxOf = x => w.tresMission.box(w.tres.refText(x.ref));
+  const button = (b, act) => b.el.querySelector(`[data-act="${act}"]`);
+  const buttons = b => [...b.el.querySelectorAll("[data-act]")].map(x => x.dataset.act).join(" ");
+  const asked = (b, t) => [...b.ask.querySelectorAll("button")].find(x => x.textContent === t);
+  const tick = () => w.tresPools.tick(false);
+  const view = id => !d.querySelector(`[data-tab-view="${id}"]`).hidden;
 
-  // build here, run there: this machine's pool sent to the far machine from Mission Control
-  const local = [...$("pool-select").options].find(o => /^fixture \[local\]/.test(o.textContent));
-  $("pool-select").value = local.value;
-  $("pool-select").dispatchEvent(new w.Event("change"));
-  T.check("a pool here: where it runs, and the far machine offered to send it to", await until(() => !$("mc-send").hidden
-    && [...$("mc-send-to").options].some(o => o.value === "far") && $("mc-send-name").value === "fixture"
-    && /^This pool is on this machine/.test($("mc-place-here").textContent)), [$("mc-place-here").textContent, $("mc-send").hidden]);
-  $("mc-send-to").value = "far";
-  $("mc-send-go").click();
-  T.check("Send: its work goes to a new pool there; the note says so", await until(() => /^sent to far:fixture: 1 new request/.test($("mc-note").textContent),
-    30000), $("mc-note").textContent);
-  T.check("…and this pool lists where it was sent, with Open", await until(() => /sent to far:fixture/.test($("mc-sends").textContent)
-    && $("mc-sends").querySelector("button")), $("mc-sends").textContent);
+  T.check("both machines' pools in the drop-down, each marked with its machine", await until(() => opts().some(t => /\[far\]/.test(t))
+    && opts().some(t => /\[local\]/.test(t))), opts());
+  const far = boxOf(pool("far", "fixture")), here = boxOf(pool("local", "fixture"));
+  T.check("…and in boxes, each saying where it runs", /^far · 1 runner/.test(far.where.textContent) && /^workstation · 1 runner/.test(here.where.textContent)
+    && /^5 of 9 solves finished/.test(far.count.textContent) && far.status.textContent === "Running", [far.where.textContent, here.where.textContent]);
+  button(far, "pause").click();
+  T.check("a far pool paused, through the hub (the one here is not)", await until(() => far.status.textContent === "Paused") && here.status.textContent === "Running", far.status.textContent);
+  button(far, "resume").click();
+  await until(() => far.status.textContent === "Running");
+
+  await fetch("/_tests/hook/far-down");
+  T.check("the far connection closed: its box stays, unreachable, with no buttons; the tab says why", await until(async () => { await tick();
+    return far.status.textContent === "Unreachable" && buttons(far) === "" && /far cannot be reached: .*closed/.test($("mc-machines").textContent); }),
+    [far.status.textContent, buttons(far), $("mc-machines").textContent]);
+  T.check("…the bar and the drop-down too", /far unreachable/.test($("pool-state").textContent) && opts().some(t => /\[far\].*machine unreachable/.test(t)), opts());
+  far.el.querySelector(".mc-where").dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  T.check("…clicking it says so, and stays here", await until(() => /which cannot be reached now/.test($("mc-note").textContent)) && view("home"), $("mc-note").textContent);
+  await fetch("/_tests/hook/far-up");
+  T.check("…and back", await until(async () => { await tick(); return far.status.textContent === "Running" && !$("mc-machines").textContent; }), far.status.textContent);
+
+  // ---- build here, run there ----
+  T.check("with another machine there, a pool can be sent", buttons(here) === "pause stop send delete", buttons(here));
+  button(here, "send").click();
+  const to = here.ask.querySelector("select"), name = here.ask.querySelector("input");
+  T.check("Send: to which machine, under which name", seen(here.ask) && [...to.options].map(o => o.value).join() === "far" && name.value === "fixture", here.ask.textContent);
+  asked(here, "Send").click();
+  T.check("…its work goes to a new pool there", await until(() => /^Sent to far: fixture, 1 new request, 9 solves\. Run it from its box there\.$/.test(here.msg.textContent), 30000), here.msg.textContent);
+  T.check("…which gets its own box; this one says where its work went", await until(() => pool("far", "fixture", true) && /work sent to far/.test(here.where.textContent)), here.where.textContent);
   T.check("…logged as the user's", w.tresPage.eventLog.items.some(e => e.type === "send" && e.actor === "user" && /^far:/.test(e.to)));
-  $("mc-start").click();
-  T.check("starting a runner here now asks first", !$("mc-anyway").hidden && /sent to far:fixture/.test($("mc-anyway-text").textContent),
-    $("mc-anyway-text").textContent);
-  $("mc-anyway-no").click();
-  T.check("…Cancel: nothing started", $("mc-anyway").hidden && !/started/.test($("mc-note").textContent), $("mc-note").textContent);
-  $("mc-sends").querySelector("button").click();
-  T.check("Open: the far pool, with where its work came from", await until(() => /^far · /.test($("mc-where").textContent)
-    && /work came from .*:fixture/.test($("mc-sends").textContent) && /^fixture: 0 of 9 solves done/.test($("mc-summary").textContent)),
-    [$("mc-where").textContent, $("mc-sends").textContent, $("mc-summary").textContent]);
+  await fetch("/_tests/hook/runner-gone");
+  await until(async () => { await tick(); return button(here, "run"); });
+  button(here, "run").click();
+  T.check("running it here now asks first", await until(() => seen(here.ask) && /^Its work was sent to far:fixture, to run there\. Run it here too\?/.test(here.ask.textContent)), here.ask.textContent);
+  asked(here, "Cancel").click();
+  T.check("…Cancel: nothing started", !seen(here.ask) && here.status.textContent === "Stopped" && !w.tresPage.eventLog.items.some(e => e.type === "runner"));
+
+  // ---- a pool on the far machine ----
+  $("mc-add-open").click();
+  T.check("Add pool: on either machine, this one unless another is chosen", [...$("mc-add-where").options].map(o => o.textContent).join() === "workstation,far"
+    && $("mc-add-where").value === "local", [...$("mc-add-where").options].map(o => o.textContent));
+  $("mc-add-name").value = "far-added";
+  $("mc-add-where").value = "far";
+  $("mc-add-go").click();
+  T.check("…on the far one: Build opens on it", await until(() => view("build") && $("b-into").textContent === "Building into far-added on far (new, no work yet)")
+    && /^far-added \[far\] \(new, no work yet\)$/.test($("pool-select").selectedOptions[0].textContent), [$("mc-add-note").textContent, $("b-into").textContent]);
+  w.tresShell.show("home");
+  const added = boxOf(pool("far", "far-added", true));
+  button(added, "delete").click();
+  asked(added, "Move to trash").click();
+  T.check("…deleted there", await until(() => $("mc-note").textContent === "Moved far-added to the trash." && !d.contains(added.el)), $("mc-note").textContent);
+  $("mc-undo").click();
+  T.check("…and brought back", await until(() => pool("far", "far-added", true) && /far-added is back/.test($("mc-note").textContent)), $("mc-note").textContent);
+
+  // ---- a far pool on the Queue tab ----
+  await w.tresMission.open(pool("far", "fixture", true).ref);
+  $("q-d-run").open = true;
+  T.check("a far pool opened on the Queue, with where its work came from", view("queue") && await until(() => /^fixture: 9 in the Queue/.test($("q-summary").textContent)
+    && /work came from .*:fixture/.test($("q-d-sends").textContent)), [$("q-summary").textContent, $("q-d-sends").textContent]);
+  $("q-d-sends").querySelector("button").click();
+  T.check("…Open: the pool it came from, here, with where it was sent", await until(() => /^fixture \[local\]/.test($("pool-select").selectedOptions[0].textContent)
+    && /sent to far:fixture/.test($("q-d-sends").textContent)), $("q-d-sends").textContent);
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
 });
 </script></body></html>

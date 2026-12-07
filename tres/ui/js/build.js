@@ -654,7 +654,7 @@ const tresBuild = (() => {
     const pv = B.preview, box = $("b-review");
     box.replaceChildren();
     const into = tres.pools.current();
-    box.append(el("p", into ? `Into ${(tres.poolInfo(into) || {}).name || into.key} (${tres.refText(into)})` : "No pool chosen: choose one in the TRES bar, or create one above."));
+    box.append(el("p", into ? `Into ${(tres.poolInfo(into) || {}).name || into.key} (${tres.refText(into)})` : "No pool yet: add one on Mission Control."));
     if (!pv) { box.append(el("p", "The dry run comes here.", "muted")); return; }
     if (pv.error) { box.append(el("p", pv.error, "bad")); return; }
     const ul = el("ul");
@@ -677,6 +677,16 @@ const tresBuild = (() => {
     renderSettingsSummary();
     renderBar();
     renderReview();
+  }
+
+  /** The pool the work goes into: the current one. */
+  function renderInto() {
+    const r = tres.pools.current(), x = r && tres.poolInfo(r), box = $("b-into");
+    const m = r && ((tres.state.machines || []).find(k => k.name === r.machine) || {});
+    const text = x ? ["Building into ", x.name, ` on ${m.label || r.machine}${x.status === "empty" ? " (new, no work yet)" : ""}`]
+      : ["No pool to build into yet: add one on Mission Control.", "", ""];
+    if (box.textContent === text.join("")) return;
+    box.replaceChildren(text[0], el("strong", text[1]), text[2]);
   }
 
   /** The form changed (by the person or the agent): log it, redraw, ask for a dry run soon. */
@@ -867,13 +877,9 @@ const tresBuild = (() => {
       try { if ($("b-sels").value) { await tres.build.remove({ name: $("b-sels").value }, { via: "page" }); listSelections(); } }
       catch (e) { note(String(e.message || e), true); }
     });
-    $("b-create").addEventListener("click", async () => {
-      try {
-        const d = await tres.pools.create({ name: $("b-newpool").value.trim() }, { via: "page" });
-        note(`created the pool ${d.name}${d.shared ? " (shared with its group)" : ""}`);
-      } catch (e) { note(String(e.message || e), true); }
-    });
-    tres.on("pool", () => { B.preview = null; if (B.spec) changed("auto"); });
+    tres.on("pool", () => { renderInto(); B.preview = null; if (B.spec) changed("auto"); });
+    tres.on("pools", renderInto);
+    renderInto();
     try { await ensure(); render(); showSub(B.sub || "problems"); listSelections().catch(() => {}); dryRun(); }
     catch (e) { note(String(e.message || e), true); B.started = false; B.retry = true; }   // shown again: try again
   }

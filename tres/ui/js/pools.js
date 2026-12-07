@@ -11,17 +11,22 @@
 //   "pool" (ref)                 another pool was chosen (by tres.pools.choose)
 //   "overview" (o, {first})      the chosen pool's overview (null: no pool)
 // The runners never need the page or the helper: while the helper does not answer, the page
-// says so and keeps trying.
+// says so and keeps trying. The banner under the bar, on every tab, says that; what happened
+// since the last visit and while the page is open (a runner of the chosen pool idle, gone or in
+// trouble; a pool that started or stopped), also as desktop notifications when allowed; and a
+// refresh that failed.
 
 const tresPools = (() => {
   const $ = id => document.getElementById(id);
-  const P = { pollMs: 5000, timer: null, busy: false, again: false, started: false, lastOverview: null };
+  const P = { pollMs: 5000, timer: null, busy: false, again: false, started: false, lastOverview: null, alerts: [] };
   const SINCE = "tres-mc-last-event:";              // + machine:key: the last event seen there
 
   function line(x) {
+    const runners = x.alive ? `, ${x.alive} runner${x.alive === 1 ? "" : "s"}` : "";
     const st = x.unreachable ? `${x.state} when last seen; machine unreachable`
-      : x.state === "running" ? `running, ${x.alive} runner${x.alive === 1 ? "" : "s"}` : x.state;
-    const n = x.done != null ? `, ${x.done} done, ${x.pending} to go${x.parked ? `, ${x.parked} held back` : ""}`
+      : x.status === "empty" ? "new, no work yet" : x.status === "ready" ? "not run yet"
+      : `${x.status === "staged" ? "only Stage left" : x.status || x.state}${runners}`;
+    const n = x.status === "empty" ? "" : x.done != null ? `, ${x.done} done, ${x.pending} to go${x.parked ? `, ${x.parked} held back` : ""}`
       + (x.counts_stale ? "; counted before later changes" : "") : "";
     const where = tres.state.machines.length > 1 ? ` [${x.ref.machine}]` : "";
     return `${x.name}${where} (${st}${n})`;
@@ -62,6 +67,55 @@ const tresPools = (() => {
       if (w && w.state === "running" && x.state !== "running") out.push(`pool ${x.name}: no runner alive any more`);
     }
     return out;
+  }
+
+  // ---- the banner under the TRES bar ----
+  const el = (tag, text) => { const e = document.createElement(tag); if (text) e.textContent = text; return e; };
+
+  function alertFor(e) {
+    if (e.event === "idle") return `${e.node}.${e.job} is idle: ${e.reason || ""}`;
+    if (e.event === "exited") return `${e.node}.${e.job} exited: ${e.reason || ""}`;
+    if (e.event === "error" || e.event === "priority-error") return `${e.node}.${e.job}: ${e.error || JSON.stringify(e.errors || "")}`;
+    return null;
+  }
+
+  function showAlerts(list, fresh) {
+    if (!list.length) return;
+    P.alerts.push(...list);
+    const b = $("app-alerts"), ul = el("ul"), close = el("button", "Dismiss");
+    P.alerts.slice(-8).forEach(a => ul.append(el("li", a)));
+    close.type = "button";
+    close.addEventListener("click", clearAlerts);
+    b.replaceChildren(el("strong", fresh ? "New: " : "Since your last visit: "), ul, close);
+    b.hidden = false;
+    if (fresh && window.Notification && Notification.permission === "granted") {
+      try { new Notification("TRES", { body: list.join("\n").slice(0, 300) }); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function clearAlerts() { P.alerts = []; $("app-alerts").hidden = true; }
+
+  function showHelper(up, err) {
+    const h = $("app-helper");
+    h.hidden = up;
+    if (up) return;
+    const msg = String((err && err.message) || err || "no answer");
+    h.textContent = /token/i.test(msg)
+      ? `The TRES helper refuses this page's session token (${msg}): it was restarted with a new one; open the link it printed.`
+      : `The TRES helper is not answering (${msg}). Start it with python -m tres.ui.serve and open the link it prints; `
+        + `this page tries again every ${Math.round(P.pollMs / 1000)} s. The runners do not need it.`;
+  }
+
+  function showError(e) {
+    const b = $("app-error");
+    b.hidden = !e;
+    b.textContent = e ? String(e.message || e) : "";
+  }
+
+  function onOverview(o, { first } = {}) {
+    showError(null);
+    if (first) clearAlerts();
+    if (o) showAlerts((o.events || []).map(alertFor).filter(Boolean), !first);
   }
 
   const sinceKey = r => SINCE + tres.refText(r);
@@ -121,6 +175,10 @@ const tresPools = (() => {
     });
     tres.on("pool", () => tick(false));
     tres.on("changed", () => tick(false));
+    tres.on("helper", showHelper);
+    tres.on("alerts", list => showAlerts(list, true));
+    tres.on("error", showError);
+    tres.on("overview", onOverview);
     tick(true);
     P.timer = setInterval(() => { if (!document.hidden) tick(false); }, P.pollMs);   // nothing while hidden
     document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(false); });

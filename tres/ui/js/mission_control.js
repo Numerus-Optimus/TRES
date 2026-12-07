@@ -1,17 +1,27 @@
 "use strict";
-// Mission Control, the home tab: what is happening now in the pool chosen in the TRES bar
-// (plans/frontend.md, "Mission Control"). It draws the overview js/pools.js fetches on every
-// refresh: progress, outcome counts, rate and time left, the runners, each request's progress,
-// the running solves (click one for its live output), what runs next, the events (with alerts
-// since the last visit, in the page and as desktop notifications) and the saved reports. The big
-// switches (pause, resume, stop) go through window.tres like every other change. The order in
-// full, the history and the add form are on the Queue tab. Values from the server are written
-// with textContent, never as HTML. window.tresMission exposes the state to the checks.
+// Mission Control, the home tab (plans/mission_control.md): every pool, on every machine, in a box
+// of its own, and the place to manage them. A box says how its pool is doing (running, paused,
+// completed, ...), how far it is (its unique solves, how many finished and how), and where it runs;
+// its buttons run, pause, stop, send or delete it. Clicking a box makes its pool the current one and
+// opens the Queue. Until the first list of pools arrives the tab only says it is loading. The last
+// box always adds a pool, then opens Build on it.
+// js/pools.js fetches the list on every refresh (tres.on("pools")); the boxes are updated in place, so
+// a refresh never closes a question being answered or takes the keyboard away. Every change goes
+// through window.tres, as the agent's tools do. Values from the server are written with textContent,
+// never as HTML. window.tresMission exposes the state to the checks.
 
 const tresMission = (() => {
   const $ = id => document.getElementById(id);
-  const M = { enabled: false, status: null, overview: null, events: [], alerts: [], live: null, liveMs: 1000,
-    sendFor: null };
+  const PAGE = { via: "page" };
+  const SORT_KEY = "tres-mc-sort", CORES_KEY = "tres-mc-cores", START_MS = 20000;
+  const M = { loaded: false, sort: { by: "run", reverse: false }, boxes: new Map(), undo: null };
+
+  const STATUS = { running: "Running", starting: "Starting", paused: "Paused", stopping: "Stopping", stopped: "Stopped", completed: "Completed",
+    queued: "Queued", staged: "In Stage", ready: "Not started", empty: "No work yet", unreachable: "Unreachable" };
+  const WHY = { queued: "a job is waiting to start", staged: "only work held back in Stage is left: move it into the Queue to run it",
+    stopping: "its runners leave as soon as their running solves are done", empty: "add work on the Build tab",
+    paused: "its runners finish what they run and start nothing new", stopped: "work is left, and nothing is running it" };
+  const OUTCOMES = [["solved", "--o-solved"], ["unsolved", "--o-unsolved"], ["timeout", "--o-timeout"], ["invalid", "--o-failed"], ["crash", "--o-failed"]];
 
   const el = (tag, text, cls) => {
     const e = document.createElement(tag);
@@ -19,368 +29,413 @@ const tresMission = (() => {
     if (cls) e.className = cls;
     return e;
   };
+  const set = (e, text) => { if (e.textContent !== text) e.textContent = text; };
+  const fmt = n => Number(n || 0).toLocaleString("en-US");
+  const many = (n, word) => `${fmt(n)} ${word}${n === 1 ? "" : "s"}`;
+  const load = (key, otherwise) => { try { return JSON.parse(localStorage.getItem(key)) ?? otherwise; } catch (e) { return otherwise; } };
+  const save = (key, v) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* private window */ } };
 
-  function table(id, head, rows, onClick) {
-    const t = $(id);
-    t.replaceChildren();
-    const tr = el("tr");
-    head.forEach(h => tr.append(el("th", h)));
-    t.append(tr);
-    rows.forEach(r => {
-      const row = el("tr");
-      r.cells.forEach(c => {
-        const td = el("td");
-        if (c instanceof Node) td.append(c); else td.textContent = c === undefined || c === null ? "" : String(c);
-        row.append(td);
-      });
-      if (onClick) { row.classList.add("clickable"); row.addEventListener("click", () => onClick(r)); }
-      t.append(row);
-    });
-    if (!rows.length) { const row = el("tr"); const td = el("td", "none", "muted"); td.colSpan = head.length; row.append(td); t.append(row); }
+  function ago(time) {
+    const s = (Date.now() - Date.parse(time)) / 1000;
+    return !isFinite(s) ? "" : s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago`
+      : s < 14 * 86400 ? `${many(Math.round(s / 86400), "day")} ago` : time.slice(0, 10);
+  }
+  function lasting(s) {
+    const m = Math.max(1, Math.round(s / 60));
+    return m < 60 ? `${m} min` : m < 2880 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${Math.round(m / 1440)} days`;
   }
 
-  function note(msg, bad) {
-    const n = $("mc-note");
-    n.textContent = msg || "";
-    n.classList.toggle("bad", !!bad);
-  }
+  // ---- machines ----
+  const machine = name => (tres.state.machines || []).find(m => m.name === name) || { name };
+  const label = name => machine(name).label || (name === "local" ? "this machine" : name);
+  const can = (name, feature) => (machine(name).features || []).includes(feature);
+  const reachable = () => (tres.state.machines || []).filter(m => m.reachable !== false);
 
-  const fmt = n => (n === null || n === undefined ? "" : Number(n).toLocaleString("en-US"));
-  function minutes(s) {
-    if (!s || !isFinite(s)) return "";
-    const m = Math.round(s / 60);
-    return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
-  }
-
-  // ---- alerts: idle / exited / errors since the last visit and while open; pools starting ----
-  function alertFor(e) {
-    if (e.event === "idle") return `${e.node}.${e.job} is idle: ${e.reason || ""}`;
-    if (e.event === "exited") return `${e.node}.${e.job} exited: ${e.reason || ""}`;
-    if (e.event === "error" || e.event === "priority-error") return `${e.node}.${e.job}: ${e.error || JSON.stringify(e.errors || "")}`;
-    return null;
-  }
-
-  function showAlerts(list, fresh) {
-    if (!list.length) return;
-    M.alerts.push(...list);
-    const b = $("mc-banner");
-    b.replaceChildren(el("strong", fresh ? "New: " : "Since your last visit: "));
-    const ul = el("ul");
-    M.alerts.slice(-8).forEach(a => ul.append(el("li", a)));
-    const close = el("button", "Dismiss");
-    close.type = "button";
-    close.addEventListener("click", () => { M.alerts = []; b.hidden = true; });
-    b.append(ul, close);
-    b.hidden = false;
-    if (fresh && window.Notification && Notification.permission === "granted") {
-      try { new Notification("TRES Mission Control", { body: list.join("\n").slice(0, 300) }); } catch (e) { /* ignore */ }
+  // ---- a pool's status ----
+  function statusOf(x, b) {
+    if (x.unreachable) return "unreachable";
+    const s = x.status || (x.state === "running" ? "running" : x.state === "stopped" ? "stopped" : "ready");      // older helpers
+    if (b && b.starting) {
+      if (x.alive || s === "completed" || Date.now() > b.starting) b.starting = 0;
+      else return "starting";
     }
+    return s;
   }
 
-  // ---- the views ----
-  function renderOverview(o) {
-    const s = o.status, p = s.priority || {};
-    M.status = s;
-    const info = tres.poolInfo(tres.pools.current()) || {};
-    $("mc-name").textContent = s.name;
-    $("mc-where").textContent = `${info.ref ? info.ref.machine + " · " : ""}${s.pool}`;
-    const pct = s.attempts ? Math.round(100 * s.done / s.attempts) : 0;
-    $("mc-progress-fill").style.width = `${pct}%`;
-    $("mc-progress").setAttribute("aria-valuenow", String(pct));
-    const alive = (s.runners || []).filter(r => r.state !== "exited" && !r.silent);
-    const rate = alive.reduce((t, r) => t + (Number(r.rate_per_min) || 0), 0);
-    const eta = rate > 0 ? s.pending / rate * 60 : null;
-    $("mc-summary").textContent =
-      `${s.name}: ${fmt(s.done)} of ${fmt(s.attempts)} solves done (${pct}%), ${fmt(s.pending)} to go`
-      + (s.parked ? `, ${fmt(s.parked)} held back${s.staged ? ` (${fmt(s.staged)} in Stage)` : ""}` : "") + `, ${s.alive} runner(s) alive`
-      + (rate ? `; ${fmt(Math.round(rate))} solves/min, about ${minutes(eta)} left` : "")
-      + `; order version ${p.version || 0}${p.pause ? ", PAUSED" : ""}${p.stop ? ", STOP" : ""}`;
-    const oc = $("mc-outcomes");
-    oc.replaceChildren();
-    for (const k of ["solved", "unsolved", "timeout", "invalid", "crash"]) {
-      const n = (o.outcomes || {})[k] || 0;
-      const span = el("span");
-      span.append(el("span", `${k} `, "k"), el("strong", fmt(n)));
-      oc.append(span);
+  // ---- order ----
+  function sorted(list) {
+    const { by, reverse } = M.sort;
+    const name = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" })
+      || tres.refText(a.ref).localeCompare(tres.refText(b.ref));
+    // what runs now is the newest, all alike: by the second they would change places at every refresh
+    const when = { added: x => x.created || "", run: x => (x.alive ? "2" : x.last_run ? `1${x.last_run}` : `0${x.created || ""}`),
+      updated: x => (x.alive ? "2" : `1${x.updated || x.last || ""}`) }[by];
+    const out = list.slice().sort(when ? (a, b) => when(b).localeCompare(when(a)) || name(a, b) : name);
+    return reverse ? out.reverse() : out;
+  }
+
+  function showSort() {
+    $("mc-sort").value = M.sort.by;
+    const [one, other] = M.sort.by === "name" ? ["A to Z", "Z to A"] : ["newest first", "oldest first"];
+    $("mc-reverse").textContent = `⇅ ${M.sort.reverse ? other : one}`;
+    $("mc-reverse").setAttribute("aria-pressed", String(M.sort.reverse));
+  }
+
+  function setSort(by, reverse) {
+    M.sort = { by, reverse };
+    save(SORT_KEY, M.sort);
+    showSort();
+    render({ reorder: true });
+  }
+
+  // ---- messages: a pool's own in its box, the tab's above the boxes ----
+  function say(b, text, bad) { set(b.msg, text || ""); b.msg.classList.toggle("bad", !!bad); }
+
+  function note(text, { bad = false, undo = null } = {}) {
+    M.undo = undo;
+    $("mc-notes").hidden = !text;
+    set($("mc-note"), text || "");
+    $("mc-note").classList.toggle("bad", bad);
+    $("mc-undo").hidden = !undo;
+  }
+
+  /** Do something to a box's pool: its buttons wait, then its message says how it went. */
+  async function act(b, doing, f) {
+    if (b.busy) return;
+    b.busy = true;
+    say(b, doing);
+    paintActions(b);
+    try { say(b, (await f()) || ""); } catch (e) { say(b, String(e.message || e), true); }
+    b.busy = false;
+    const x = tres.poolInfo(b.ref);
+    if (x) paint(b, x);
+  }
+
+  // ---- questions, inside the box ----
+  function ask(b, ...parts) {
+    b.ask.replaceChildren(...parts.map(p => (typeof p === "string" ? el("span", p) : p)), button("Cancel", () => unask(b)));
+    b.ask.hidden = false;
+    say(b, "");
+    const first = b.ask.querySelector("input, select, button");
+    if (first) first.focus();
+  }
+  function unask(b) { b.ask.hidden = true; b.ask.replaceChildren(); }
+  function button(text, f, title) {
+    const x = el("button", text);
+    x.type = "button";
+    if (title) x.title = title;
+    x.addEventListener("click", f);
+    return x;
+  }
+  const then = (b, text, doing, f) => button(text, () => { const go = f(); unask(b); act(b, doing, go); });
+
+  // ---- what the buttons do ----
+  const info = b => tres.poolInfo(b.ref) || {};
+  const order = (b, op) => tres.queue.order({ pool: b.ref, op }, PAGE);
+  /** Lift a pause or a stop, if there is one. */
+  const lift = async b => { const t = info(b).tally || {}; if (t.pause || t.stop) await order(b, "unpause"); };
+  const cores = () => Math.max(1, Math.round(Number(load(CORES_KEY, 4)) || 4));
+
+  async function startRunner(b, anyway) {
+    await lift(b);
+    const d = await tres.runners.start({ pool: b.ref, cores: cores(), anyway }, PAGE);
+    b.starting = Date.now() + START_MS;
+    for (const ms of [1500, 4000]) setTimeout(() => tresPools.tick(false), ms);
+    setTimeout(() => {
+      if (!b.starting) return;                  // it showed up
+      b.starting = 0;
+      say(b, "The runner left at once: Events, on the Queue tab, say why.", true);
+      tresPools.tick(false);
+    }, START_MS);
+    return `Running on ${many(d.cores, "core")}.`;
+  }
+
+  async function run(b) {
+    const x = info(b), m = machine(b.ref.machine);
+    unask(b);
+    if (m.pbs === false) {
+      if (x.sent) return ask(b, `Its work was sent to ${x.sent.machine}:${x.sent.name}, to run there. Run it here too?`,
+        then(b, "Run it here too", "Starting…", () => () => startRunner(b, true)));
+      return act(b, "Starting…", () => startRunner(b, false));
     }
-    // only runners still there: one that exits or is stopped leaves the table (why: the events)
-    table("mc-runners", ["Runner", "State", "Running", "Done", "Pending", "Parked", "Rate/min", "Time left", "Seen", ""],
-      (s.runners || []).filter(r => r.state !== "exited").map(r => ({ cells: [`${r.runner}${tres.others(r.user) ? ` (${tres.others(r.user)})` : ""}`, r.silent ? `not updating (was ${r.state}); probably gone` : r.state,
-        r.silent ? "" : `${(r.running || []).length}/${r.cores}`,
-        (r.counts || {}).done, (r.counts || {}).pending, (r.counts || {}).parked, r.rate_per_min,
-        r.eta_s ? minutes(r.eta_s) : "", r.age_s != null ? `${Math.round(r.age_s)} s ago` : "", runnerActions(r)] })));
-    renderPlace(s);
-    table("mc-requests", ["Request", "Tags", "Size", "Progress", "By"],
-      (o.requests || []).slice().reverse().map(x => {
-        const box = el("span");
-        const wrap = el("span", null, "q-bar"), fill = el("span", null, "q-fill");
-        fill.style.width = x.solves ? `${Math.round(100 * x.done / x.solves)}%` : "0%";
-        wrap.append(fill);
-        box.append(wrap, el("span", ` ${fmt(x.done)} / ${fmt(x.solves)}`, "muted"));
-        return { cells: [x.round + (x.again ? " (again)" : ""), (x.tags || []).join(" "),
-          `${x.problems} × ${x.configs}${x.repeats > 1 ? ` × ${x.repeats}` : ""}`, box, `${tres.who(x.by)}${x.via ? " via " + x.via : ""}`] };
-      }));
-    table("mc-running", ["Runner / slot", "Problem", "Configuration", "Tier", "Started"],
-      (o.running || []).map(r => ({ cells: [r.file, r.problem, r.config, r.tier, r.started], file: r.file, title: `${r.problem} × ${r.config}` })),
-      r => openLive(r.file, r.title));
-    table("mc-next", ["Problem", "Configuration", "Tier", "Attempt"],
-      (o.next || []).slice(0, 8).map(r => ({ cells: [r.problem, r.config, r.tier, r.attempt] })));
-    const ul = $("mc-reports");
-    ul.replaceChildren();
-    (o.reports || []).slice(-15).reverse().forEach(r => {
-      const li = el("li");
-      const a = el("button", `${r.name} ${r.stamp}`, "linkish");
-      a.type = "button";
-      a.addEventListener("click", () => openReport(r.name, r.stamp));
-      li.append(a);
-      ul.append(li);
-    });
-  }
-
-  function renderEvents() {
-    const ol = $("mc-events");
-    ol.replaceChildren();
-    M.events.slice(-30).reverse().forEach(e => ol.append(el("li",
-      `${(e.time || "").slice(11, 19)} ${e.node || ""}.${e.job || ""}${tres.others(e.user) ? ` (${tres.others(e.user)})` : ""} ${e.event}${e.reason ? ": " + e.reason : ""}`)));
-  }
-
-  function onOverview(o, { first } = {}) {
-    $("mc-nopool").hidden = !!o || !tres.state.helper;
-    $("mc-pool").hidden = !o;
-    M.overview = o;
-    if (!o) return;
-    M.enabled = true;
-    if (first) { M.events = []; M.alerts = []; $("mc-banner").hidden = true; closeLive(); $("mc-report").hidden = true; }
-    renderOverview(o);
-    const evs = o.events || [];
-    M.events.push(...evs);
-    renderEvents();
-    showAlerts(evs.map(alertFor).filter(Boolean), !first);
-    if ($("mc-note").classList.contains("bad")) note("");   // a refresh clears old errors, not news
-  }
-
-  function onHelper(up, err) {
-    const h = $("mc-helper");
-    if (up) {
-      if (!h.hidden) note("the helper answers again");
-      h.hidden = true;
-      return;
-    }
-    const msg = String((err && err.message) || err || "no answer");
-    h.hidden = false;
-    h.textContent = /token/i.test(msg)
-      ? `The TRES helper refuses this page's session token (${msg}): it was restarted with a new one; open the link it printed.`
-      : `The TRES helper is not answering (${msg}). Start it with python -m tres.ui.serve and open the link it prints; `
-        + `this page tries again every ${Math.round(tresPools.P.pollMs / 1000)} s. The runners do not need it.`;
-  }
-
-  // ---- where the pool runs, and sending its work to another machine (tres/ui/send.py) ----
-  /** A machine named in a send record, as the page names it: a hub machine, or "local" when it
-   *  is this helper's own host; null when this page cannot reach it. */
-  function machineOf(name) {
-    const ms = tres.state.machines || [];
-    if (name !== "local" && ms.some(m => m.name === name)) return name;
-    return ms.some(m => m.name === "local" && m.host && m.host === name) ? "local" : null;
-  }
-
-  function openButton(machine, key) {
-    const m = machineOf(machine);
-    if (!m || !tres.poolInfo({ machine: m, key })) return null;
-    const b = button("Open", () => tres.pools.choose({ pool: { machine: m, key } }, { via: "page" }).catch(e => note(String(e.message || e), true)),
-      "show that pool");
-    b.className = "linkish";
-    return b;
-  }
-
-  function renderPlace(s) {
-    const r = tres.pools.current() || { machine: "local" };
-    const ms = tres.state.machines || [];
-    const here = ms.find(m => m.name === r.machine) || {};
-    $("mc-place-here").textContent = `This pool is on ${r.machine === "local" ? `this machine${here.host ? ` (${here.host})` : ""}` : r.machine}`
-      + (M.jobs ? (M.jobs.pbs ? ": it runs there in PBS jobs (below)." : ": it runs there with runners (below).") : ".");
-    const others = ms.filter(m => m.name !== r.machine && m.reachable !== false);
-    $("mc-send").hidden = !others.length;
-    const sel = $("mc-send-to"), key = tres.refText(r);
-    if (document.activeElement !== sel) {
-      const was = sel.value;
-      sel.replaceChildren(...others.map(m => { const o = el("option", m.name === "local" ? `this machine${m.host ? ` (${m.host})` : ""}` : m.name); o.value = m.name; return o; }));
-      if (others.some(m => m.name === was)) sel.value = was;
-    }
-    const nm = $("mc-send-name");
-    if (M.sendFor !== key && document.activeElement !== nm) { nm.value = s.name || ""; M.sendFor = key; }
-    const ul = $("mc-sends");
-    ul.replaceChildren();
-    const when = t => (t || "").replace("T", " ").slice(0, 16);
-    (s.sent || []).slice().reverse().forEach(x => {
-      const to = x.to || {};
-      const li = el("li", `${when(x.time)} sent to ${to.machine}:${to.name} by ${tres.who(x.user)}${x.via ? ` via ${x.via}` : ""}: `
-        + `${x.requests} new request(s)${x.already ? `, ${x.already} already there` : ""}, ${fmt(x.solves)} solves `);
-      const b = openButton(to.machine, to.key);
-      if (b) li.append(b);
-      ul.append(li);
-    });
-    (s.received || []).slice().reverse().forEach(x => {
-      const f = x.from || {};
-      const li = el("li", `${when(x.time)} work came from ${f.machine}:${f.name} (${x.requests} request(s), order ${x.order}) `);
-      const b = openButton(f.machine, f.key);
-      if (b) li.append(b);
-      ul.append(li);
-    });
-  }
-
-  function send() {
-    const to = $("mc-send-to").value, name = $("mc-send-name").value.trim();
-    note(`sending to ${to}…`);
-    return act(() => tres.pools.send({ to, name: name || undefined }, { via: "page" }),
-      d => `sent to ${d.machine}:${d.name}: ${d.requests} new request(s), ${fmt(d.solves)} solves`
-        + `${d.created ? " (a new pool there)" : `${d.already ? `, ${d.already} already there` : ""} (the order there kept)`}`
-        + `${d.problems_pushed ? `; ${d.problems_pushed} problem file(s) pushed` : ""}. Open it from the list above, then run it there.`);
-  }
-
-  // ---- runners here and PBS jobs ----
-  function button(text, onClick, title) {
-    const b = el("button", text);
-    b.type = "button";
-    if (title) b.title = title;
-    b.addEventListener("click", ev => { ev.stopPropagation(); onClick(); });
-    return b;
-  }
-
-  async function act(f, ok) {
-    try { const d = await f(); note(ok(d)); loadJobs(); } catch (e) { note(String(e.message || e), true); }
-  }
-
-  /** A runner's buttons: drain (any runner alive), stop (one on the helper's own machine). */
-  function runnerActions(r) {
-    const box = el("span");
-    if (r.state === "exited" || r.silent) return box;
-    box.append(button("Drain", () => act(() => tres.runners.drain({ runner: r.runner }), d => `draining ${d.runner}`),
-      "finish its solves, take nothing new, leave"));
-    if (M.jobs && r.node === M.jobs.node && !M.jobs.pbs)
-      box.append(button("Stop", () => act(() => tres.runners.stop({ runner: r.runner }), d => `stopped ${d.runner}`), "SIGTERM now"));
-    return box;
-  }
-
-  async function loadJobs() {
-    if (!tres.pools.current()) return;
     let d;
-    try { d = await tres.jobs.list({}); } catch (e) { return; }
-    M.jobs = d;
-    $("mc-here").hidden = !d.runners_here;
-    $("mc-pbs").hidden = !d.pbs;
-    if (!d.pbs) return;
-    const L = d.limits || {}, u = d.usage || {};
-    $("mc-usage").textContent = `${(u.node_hours || 0).toFixed(2)} of ${L.node_hour_cap} node hours for this pool `
-      + `(${(u.ended_node_hours || 0).toFixed(2)} used by ended jobs, ${(u.live_node_hours || 0).toFixed(2)} held by live ones); `
-      + `at most ${L.max_jobs} job(s) at once; ${L.walltime} each in ${L.queue} (${L.select}, ${L.cores} solves at once); `
-      + `chaining ${L.chain ? "on" : "off"}${L.account ? "" : "; no PBS account set yet"}`;
-    table("mc-jobs", ["Job", "State", "Host", "Used", "Submitted", "Next", ""],
-      (d.live || []).map(j => {
-        const box = el("span");
-        if (j.job) {
-          box.append(button("Drain", () => act(() => tres.jobs.stop({ job: j.job, how: "drain" }), x => x.done.join("; "))),
-            button("Stop now", () => act(() => tres.jobs.stop({ job: j.job, how: "now" }), x => x.done.join("; "))));
-        }
-        return { cells: [j.job || "(reserving)", j.pbs_state || j.state, j.host || "", j.used || "",
-          `${tres.who(j.by)} via ${j.via || ""}${j.chained_from ? ` after ${j.chained_from}` : ""}`, j.next ? `${j.next.job} (queued after it)` : "", box] };
-      }));
-    const ended = d.ended || [];
-    $("mc-ended").textContent = ended.length ? `${ended.length} ended job(s): ${ended.slice(-6).map(e => `${e.job} ${(+e.node_hours).toFixed(2)} h`).join(", ")}` : "";
-    const edit = $("mc-limits");
-    if (!edit.contains(document.activeElement)) {          // never overwrite what the person is typing
-      $("mc-l-chain").checked = !!L.chain;
-      $("mc-l-max").value = L.max_jobs; $("mc-l-cap").value = L.node_hour_cap; $("mc-l-total").value = L.total_cap;
-      $("mc-l-wall").value = L.walltime; $("mc-l-queue").value = L.queue; $("mc-l-select").value = L.select;
-      $("mc-l-cores").value = L.cores; $("mc-l-account").value = L.account || "";
+    await act(b, "Asking for its job limits…", async () => { d = await tres.jobs.list({ pool: b.ref }); });
+    if (!d) return;
+    if (!d.pbs) return act(b, "Starting…", () => startRunner(b, false));           // an older helper does not say it has no PBS
+    const L = d.limits || {}, u = d.usage || {}, live = d.live || [];
+    if (live.length) return act(b, "…", async () => { await lift(b); return `It already has ${many(live.length, "job")}: ${live.map(j => j.job || "one being submitted").join(", ")}.`; });
+    if (!L.account) return ask(b, "No PBS account is set for this pool. Set it on the Queue tab: Runners and jobs, Job limits.", button("Open Queue", () => open(b.ref)));
+    const [h, min, s] = String(L.walltime || "0:0:0").split(":").map(Number);
+    const each = ((h || 0) + (min || 0) / 60 + (s || 0) / 3600) * (parseInt(L.select, 10) || 1);
+    const n = el("input");
+    Object.assign(n, { type: "number", min: 1, max: L.max_jobs || 15, value: 1 });
+    n.style.width = "52px";
+    n.setAttribute("aria-label", "how many jobs");
+    const cost = el("span");
+    const count = () => Math.max(1, Math.round(Number(n.value) || 1));
+    const price = () => set(cost, `job${count() === 1 ? "" : "s"}: up to ${(each * count()).toFixed(2)} node hours (${L.walltime} each, ${L.queue}); `
+      + `${(u.node_hours || 0).toFixed(2)} of this pool's ${L.node_hour_cap} used.`);
+    n.addEventListener("input", price);
+    price();
+    ask(b, "Submit", n, cost, then(b, "Submit", "Submitting…", () => { const k = count(); return async () => {
+      await lift(b);
+      const r = await tres.jobs.submit({ pool: b.ref, count: k }, PAGE);
+      return `Submitted ${r.submitted.map(j => j.job).join(", ")}.` + ((r.refused || []).length ? ` Then refused: ${r.refused[0]}` : "");
+    }; }));
+  }
+
+  function send(b) {
+    const x = info(b), to = el("select"), name = el("input");
+    to.setAttribute("aria-label", "the machine to send it to");
+    for (const m of others(x)) { const o = el("option", label(m.name)); o.value = m.name; to.append(o); }
+    name.value = x.name;
+    name.size = 18;
+    name.setAttribute("aria-label", "the pool's name there");
+    ask(b, "Send its work (requests and order, not results) to", to, "as", name, then(b, "Send", "Sending…", () => {
+      const a = { pool: b.ref, to: to.value, name: name.value.trim() || undefined };
+      return async () => {
+        const d = await tres.pools.send(a, PAGE);
+        return `Sent to ${label(d.machine)}: ${d.name}, ${many(d.requests, "new request")}, ${many(d.solves, "solve")}`
+          + `${d.problems_pushed ? `; ${many(d.problems_pushed, "problem file")} pushed` : ""}. Run it from its box there.`;
+      };
+    }));
+  }
+
+  function remove(b) {
+    const x = info(b), n = (x.tally || {}).finished || 0, whose = tres.others(x.by, x.ref);
+    ask(b, `Move ${x.name} to the trash?${n ? ` Its ${many(n, "result")} ${n === 1 ? "goes" : "go"} with it;` : ""} nothing is erased.`
+      + `${x.shared ? ` It is shared with your group${whose ? ` and was made by ${whose}` : ""}.` : ""}`,
+    then(b, "Move to trash", "Deleting…", () => async () => {
+      const cur = tres.sameRef(b.ref, tres.pools.current());
+      const d = await tres.pools.trash({ pool: b.ref }, PAGE);
+      note(`Moved ${d.name} to the trash.`, { undo: { machine: d.machine, trash: d.trash, name: d.name, cur } });
+    }));
+  }
+
+  async function undo() {
+    const u = M.undo;
+    if (!u) return;
+    note(`Bringing ${u.name} back…`);
+    try {
+      const d = await tres.pools.restore({ machine: u.machine, trash: u.trash }, PAGE);
+      if (u.cur) await tres.pools.choose({ pool: d.pool }, { via: "auto" });
+      note(`${u.name} is back.`);
+    } catch (e) { note(String(e.message || e), { bad: true, undo: u }); }
+  }
+
+  const others = x => reachable().filter(m => m.name !== x.ref.machine && (m.features || []).includes("send"));
+
+  /** The buttons that apply to a pool now: [name, text, what it does, {title, off}]; null is a gap. */
+  function actions(b, x) {
+    const s = statusOf(x, b), out = [], t = x.tally;
+    const add = (name, text, f, opts = {}) => out.push([name, text, f, opts]);
+    if (s === "unreachable") return out;
+    const told = (op, text) => () => act(b, "…", async () => { await order(b, op); return text; });
+    if (["ready", "stopped", "staged"].includes(s) || (s === "paused" && !x.alive))
+      add("run", machine(x.ref.machine).pbs === false ? "Run" : "Run…", () => run(b),
+        t && t.to_run - t.staged <= 0 ? { off: true, title: WHY.staged } : {});
+    if (s === "stopping" || (s === "paused" && x.alive)) add("resume", "Resume", told("unpause", "Resumed."));
+    if (s === "running" || s === "queued") add("pause", "Pause", told("pause", "Paused: running solves finish, nothing new starts."));
+    if (["running", "starting", "queued"].includes(s) || (s === "paused" && x.alive))
+      add("stop", "Stop", told("stop", "Stopping: running solves finish first."));
+    if (s === "empty") add("work", "Add work", () => goBuild(b.ref));
+    out.push(null);
+    if (t && t.solves && others(x).length) add("send", "Send…", () => send(b), { title: "its work to another machine, to run there" });
+    add("delete", "Delete…", () => remove(b), can(x.ref.machine, "pool-trash") ? { title: "to the trash: it can come back" }
+      : { off: true, title: `${label(x.ref.machine)}'s helper runs older TRES` });
+    return out;
+  }
+
+  function paintActions(b) {
+    const x = tres.poolInfo(b.ref);
+    if (!x) return;
+    const list = actions(b, x), sig = JSON.stringify([list.map(a => a && [a[0], a[1], a[3]]), b.busy]);
+    if (sig === b.sig) return;                          // the same buttons: left alone (and the focus on them)
+    b.sig = sig;
+    b.acts.hidden = list.length < 1;
+    b.acts.replaceChildren(...list.flatMap(a => {
+      if (!a) return [el("span", null, "gap")];
+      const x1 = button(a[1], a[2], a[3].title);
+      x1.dataset.act = a[0];
+      x1.disabled = !!a[3].off || !!b.busy;
+      if (a[0] !== "run" || a[3].off || machine(b.ref.machine).pbs !== false) return [x1];
+      const n = el("input"), lab = el("label", "on ");
+      Object.assign(n, { type: "number", min: 1, value: cores() });
+      n.style.width = "52px";
+      n.dataset.cores = "";
+      n.addEventListener("change", () => { save(CORES_KEY, Math.max(1, Math.round(Number(n.value) || 1))); });
+      lab.append(n, document.createTextNode(" cores"));
+      return [x1, lab];
+    }));
+  }
+
+  // ---- a box ----
+  function makeBox(ref) {
+    const b = { ref, sig: "", busy: false, starting: 0 };
+    const part = (name, tag, cls) => (b[name] = el(tag, null, cls));
+    part("el", "article", "mc-box").dataset.pool = tres.refText(ref);
+    const top = el("div", null, "mc-top");
+    part("name", "button", "mc-name").type = "button";
+    b.name.title = "Open it on the Queue tab";
+    top.append(b.name, part("cur", "span", "mc-tag"), part("status", "span", "mc-status"));
+    b.cur.textContent = "current pool";
+    b.el.append(top, part("where", "div", "mc-where"), part("meter", "div", "mc-meter"), part("count", "div", "mc-count"),
+      part("outcomes", "div", "mc-outcomes"), part("acts", "div", "mc-acts"), part("ask", "div", "mc-ask"), part("msg", "div", "mc-msg"));
+    b.ask.hidden = true;
+    b.msg.setAttribute("aria-live", "polite");
+    b.name.addEventListener("click", () => open(b.ref));
+    b.el.addEventListener("click", ev => {
+      if (ev.target.closest("button, input, select, label, .mc-ask, .mc-acts") || String(window.getSelection())) return;
+      open(b.ref);
+    });
+    return b;
+  }
+
+  function paint(b, x) {
+    const s = statusOf(x, b), t = x.tally, live = s === "running" || s === "starting";
+    b.el.classList.toggle("current", tres.sameRef(x.ref, tres.pools.current()));
+    b.el.classList.toggle("away", s === "unreachable");
+    b.cur.hidden = !tres.sameRef(x.ref, tres.pools.current());
+    set(b.name, x.name);
+    set(b.status, STATUS[s] || s);
+    b.status.className = `mc-status s-${s}`;
+    b.status.title = s === "unreachable" ? machine(x.ref.machine).error || "" : WHY[s] || "";
+    set(b.where, [label(x.ref.machine), x.alive ? many(x.alive, "runner") : s === "queued" ? many(x.jobs, "job") : "",
+      x.last_run ? (x.alive && live ? "running now" : `last run ${ago(x.last_run)}`) : `added ${ago(x.created)}`,
+      x.eta_s ? `about ${lasting(x.eta_s)} left` : "", x.sent ? `work sent to ${x.sent.machine}` : "", x.shared ? "shared" : ""].filter(Boolean).join(" · "));
+    const n = t ? t.solves : 0;
+    b.meter.hidden = b.outcomes.hidden = !n;
+    if (!t) set(b.count, x.done != null ? `${fmt(x.done)} done, ${fmt(x.pending)} to go`
+      : t === undefined ? `${label(x.ref.machine)}'s helper runs older TRES: its pools are not counted.` : "Its files cannot be read now.");
+    else if (!n) set(b.count, "No work yet: add some on the Build tab.");
+    else {
+      set(b.count, `${fmt(t.finished)} of ${many(n, "solve")} finished (${Math.floor(100 * t.finished / n)}%) · ${many(t.problems, "problem")}, ${many(t.configs, "configuration")}`);
+      paintMeter(b, t, n);
     }
-    const h = $("mc-l-history");
-    h.replaceChildren();
-    (d.limits_history || []).slice().reverse().forEach(x => h.append(el("li", `v${x.version} ${x.time || ""} ${tres.who(x.user)} via ${x.via || ""}: ${x.change || ""}`)));
+    paintActions(b);
   }
 
-  async function saveLimits() {
-    const changes = { chain: $("mc-l-chain").checked, max_jobs: Number($("mc-l-max").value), node_hour_cap: Number($("mc-l-cap").value),
-      total_cap: Number($("mc-l-total").value), walltime: $("mc-l-wall").value.trim(), queue: $("mc-l-queue").value.trim(),
-      select: $("mc-l-select").value.trim(), cores: Number($("mc-l-cores").value), account: $("mc-l-account").value.trim() };
-    await act(() => tres.jobs.setLimits({ changes }, { via: "page" }), d => `job limits: version ${d.limits.version}`);
+  function paintMeter(b, t, n) {
+    const parts = OUTCOMES.map(([k, c]) => [k, c, (t.outcomes || {})[k] || 0]);
+    const sig = JSON.stringify([parts, n, t.to_run, t.staged, t.again]);
+    if (sig === b.meterSig) return;
+    b.meterSig = sig;
+    const pct = k => `${(100 * k / n).toFixed(k && 100 * k / n < 1 ? 1 : 0)}%`;
+    const bar = parts.filter(p => p[2]).map(([k, c, v]) => {
+      const seg = el("span");
+      seg.style.cssText = `flex: ${v} 0 0; background: var(${c})`;
+      seg.title = `${k}: ${fmt(v)} (${pct(v)})`;
+      return seg;
+    });
+    const rest = Math.max(0, n - t.finished);
+    if (rest) { const seg = el("span", null, "rest"); seg.style.flex = `${rest} 0 0`; seg.title = `not finished: ${fmt(rest)} (${pct(rest)})`; bar.push(seg); }
+    b.meter.replaceChildren(...bar);
+    b.meter.setAttribute("role", "img");
+    b.meter.setAttribute("aria-label", `${fmt(t.finished)} of ${fmt(n)} finished: ${parts.map(p => `${p[0]} ${p[2]}`).join(", ")}`);
+    const item = (k, v, c) => {
+      const s = el("span", null, v ? "" : "zero");
+      if (c) { const i = el("i"); i.style.background = `var(${c})`; s.append(i); }
+      s.append(el("span", `${k} `, "k"), el("strong", fmt(v)));
+      return s;
+    };
+    const waiting = t.to_run - t.staged - t.again;
+    b.outcomes.replaceChildren(...parts.map(([k, c, v]) => item(k, v, c)), item("to go", Math.max(0, waiting), "--border"),
+      ...(t.staged ? [item("in Stage", t.staged)] : []), ...(t.again ? [item("to run again", t.again)] : []));
   }
 
-  // ---- live output of one running solve ----
-  function closeLive() { M.live = null; $("mc-livebox").hidden = true; }
-
-  function openLive(file, title) {
-    M.live = { file, offset: 0, finished: false, pool: tres.pools.current() };
-    $("mc-livebox").hidden = false;
-    $("mc-livetitle").textContent = `${title} (${file})`;
-    $("mc-live").textContent = "";
-    pollLive();
+  // ---- the tab ----
+  function render({ reorder = false } = {}) {
+    $("mc-loading").hidden = M.loaded;
+    $("mc").hidden = !M.loaded;
+    if (!M.loaded) return;
+    const list = sorted(tres.state.pools), box = $("mc-pools"), keys = new Set(list.map(x => tres.refText(x.ref)));
+    for (const [k, b] of M.boxes) if (!keys.has(k)) { b.el.remove(); M.boxes.delete(k); }
+    for (const x of list) {
+      const k = tres.refText(x.ref);
+      let b = M.boxes.get(k);
+      if (!b) { b = makeBox(x.ref); M.boxes.set(k, b); box.append(b.el); }
+      paint(b, x);
+    }
+    // a new order waits while a question is open or something in the boxes has the keyboard
+    const held = !reorder && ([...M.boxes.values()].some(b => !b.ask.hidden) || box.contains(document.activeElement));
+    const want = list.map(x => M.boxes.get(tres.refText(x.ref)).el);
+    if (!held && want.some((e, i) => box.children[i] !== e)) box.append(...want);
+    $("mc-none").hidden = !!list.length;
+    $("mc-sorting").hidden = !list.length;
+    const down = (tres.state.machines || []).filter(m => m.reachable === false);
+    set($("mc-machines"), down.map(m => `${m.name} cannot be reached: ${m.error || "no answer"}`).join(" · "));
   }
 
-  async function pollLive() {
-    const L = M.live;
-    if (!L) return;
+  /** A box clicked: its pool is the current one now, on the Queue tab. */
+  async function open(ref) {
+    const x = tres.poolInfo(ref);
+    if (!x) return;
+    if (x.unreachable) return note(`${x.name} is on ${label(ref.machine)}, which cannot be reached now.`, { bad: true });
     try {
-      const d = await tres.pools.tail({ pool: L.pool, file: L.file, offset: L.offset });
-      if (d.offset < L.offset) $("mc-live").textContent = "";
-      $("mc-live").textContent += d.text;
-      L.offset = d.offset;
-      L.finished = d.finished;
-      const pre = $("mc-live");
-      pre.scrollTop = pre.scrollHeight;
-    } catch (e) { note(String(e.message || e), true); }
-    if (M.live === L && !L.finished) setTimeout(pollLive, M.liveMs);
+      await tres.pools.choose({ pool: ref }, PAGE);
+      tresPools.render();
+      tresShell.show("queue", { via: "card" });
+    } catch (e) { note(String(e.message || e), { bad: true }); }
   }
 
-  async function openReport(name, stamp) {
-    try {
-      const d = await tres.pools.report({ name, stamp });
-      $("mc-report").textContent = d.markdown;
-      $("mc-report").hidden = false;
-    } catch (e) { note(String(e.message || e), true); }
+  async function goBuild(ref) {
+    await tres.pools.choose({ pool: ref }, PAGE);
+    tresPools.render();
+    tresShell.show("build", { via: "card" });
   }
 
-  async function flip(op) {
+  // ---- add a pool ----
+  function addNote(text, bad) { set($("mc-add-note"), text || ""); $("mc-add-note").classList.toggle("bad", !!bad); }
+
+  function openAdd(on) {
+    $("mc-add-open").hidden = on;
+    $("mc-add-form").hidden = !on;
+    addNote("");
+    if (!on) return;
+    const where = $("mc-add-where"), ms = reachable();
+    where.replaceChildren(...ms.map(m => { const o = el("option", label(m.name)); o.value = m.name; return o; }));
+    where.value = (ms.find(m => m.name === "local") || ms[0] || {}).name || "";
+    $("mc-add-name").value = "";
+    $("mc-add-name").focus();
+  }
+
+  async function addPool(ev) {
+    ev.preventDefault();
+    const name = $("mc-add-name").value.trim(), go = $("mc-add-go"), where = $("mc-add-where").value;
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name))
+      return addNote(name ? "A name is letters, digits, . _ - (starting with a letter or digit)." : "Give it a name.", true);
+    if (go.disabled) return;
+    go.disabled = true;
+    addNote(`Adding it on ${label(where)}…`);
     try {
-      const d = await tres.queue.order({ op }, { via: "page" });
-      note(`order version ${d.version}: ${d.change}`);
-    } catch (e) { note(String(e.message || e), true); }
+      await tres.pools.create({ name, machine: where }, PAGE);      // it is the current pool now
+      openAdd(false);
+      tresPools.render();
+      tresShell.show("build", { via: "card" });
+    } catch (e) { addNote(String(e.message || e), true); }
+    go.disabled = false;
   }
 
   function start() {
-    if (!$("mc-pool")) return;
-    document.querySelectorAll("[data-mc-switch]").forEach(b => b.addEventListener("click", () => flip(b.dataset.mcSwitch)));
-    $("mc-refresh").addEventListener("click", () => tresPools.tick(false));
-    $("mc-alerts").addEventListener("click", async () => {
-      if (window.Notification) note(`desktop alerts: ${await Notification.requestPermission()}`);
-    });
-    $("mc-liveclose").addEventListener("click", closeLive);
-    const startHere = anyway => act(() => tres.runners.start({ cores: Number($("mc-cores").value) || 1, anyway }, { via: "page" }),
-      d => `started ${d.runner} (${d.cores} cores)`);
-    $("mc-start").addEventListener("click", () => {
-      const sent = (M.status && M.status.sent) || [];
-      if (!sent.length) return startHere(false);
-      const last = sent[sent.length - 1], to = last.to || {};
-      $("mc-anyway-text").textContent = `This pool's work was sent to ${to.machine}:${to.name} (${(last.time || "").replace("T", " ").slice(0, 16)}) `
-        + "to run there. Start a runner here too? ";
-      $("mc-anyway").hidden = false;
-    });
-    $("mc-anyway-go").addEventListener("click", () => { $("mc-anyway").hidden = true; startHere(true); });
-    $("mc-anyway-no").addEventListener("click", () => { $("mc-anyway").hidden = true; });
-    $("mc-send-go").addEventListener("click", send);
-    $("mc-submit").addEventListener("click", () => act(() => tres.jobs.submit({ count: Number($("mc-submit-n").value) || 1 }, { via: "page" }),
-      d => `submitted ${d.submitted.map(x => x.job).join(", ")} (up to ${d.submitted.reduce((t, x) => t + x.node_hours, 0).toFixed(2)} node hours)`
-        + ((d.refused || []).length ? `; then refused: ${d.refused[0]}` : "")));
-    $("mc-l-save").addEventListener("click", saveLimits);
-    tres.on("overview", o => { if (o && tresShell.active() === "home") loadJobs(); });
-    tres.on("pool", () => { M.jobs = null; $("mc-anyway").hidden = true; });
-    tres.on("overview", onOverview);
-    tres.on("helper", onHelper);
-    tres.on("alerts", list => showAlerts(list, true));
-    tres.on("error", e => note(String((e && e.message) || e), true));
+    if (!$("mc-pools")) return;
+    const s = load(SORT_KEY, null);
+    if (s && ["run", "updated", "added", "name"].includes(s.by)) M.sort = { by: s.by, reverse: !!s.reverse };
+    showSort();
+    $("mc-sort").addEventListener("change", ev => setSort(ev.target.value, M.sort.reverse));
+    $("mc-reverse").addEventListener("click", () => setSort(M.sort.by, !M.sort.reverse));
+    $("mc-undo").addEventListener("click", undo);
+    $("mc-add-open").addEventListener("click", () => openAdd(true));
+    $("mc-add-cancel").addEventListener("click", () => openAdd(false));
+    $("mc-add-form").addEventListener("submit", addPool);
+    $("mc-add-form").addEventListener("keydown", ev => { if (ev.key === "Escape") openAdd(false); });
+    tres.on("pools", () => { M.loaded = true; render(); });
+    tres.on("pool", () => render());
+    tres.on("helper", up => { if (!M.loaded) set($("mc-loading"), up ? "Loading pools…" : "No pools to show: the TRES helper is not answering."); });
+    tresShell.onShow("home", () => render({ reorder: true }));
+    render();
   }
 
-  Object.assign(M, { start, openLive, openReport, flip, loadJobs, send, machineOf, tick: f => tresPools.tick(f) });
-  return M;
+  return Object.assign(M, { start, render, sorted, setSort, statusOf, open, openAdd, undo, ago, box: k => M.boxes.get(k) });
 })();
 window.tresMission = tresMission;
 window.addEventListener("load", () => tresMission.start());

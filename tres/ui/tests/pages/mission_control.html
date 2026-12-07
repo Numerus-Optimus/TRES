@@ -3,105 +3,211 @@
 <script src="harness.js"></script>
 <script>
 "use strict";
-// Mission Control, the dashboard, against a fixture pool (tres/core/tests/fixtures.py): the pool
-// switcher in the TRES bar, progress and outcome counts, runners, requests with their progress,
-// alerts since the last visit, a running solve's live output, the big switches (pause/resume),
-// a report; a pool that starts while the page is open (announced, then chosen); a helper outage.
-// Run by tres.ui.tests.run (group mission_control); the Queue tab has its own page (queue.html).
+// Mission Control, the pools in boxes (plans/mission_control.md), against a fixture pool
+// (tres/core/tests/fixtures.py: 3 problems × 3 configurations, 5 solved, a runner "there"): only
+// "Loading pools…" until the first list (the server holds it back); a box's status, progress and
+// place; its buttons (pause, resume, stop, run, delete and undo); a question that survives a
+// refresh; a pool that appears meanwhile; sorting, reversed, remembered; adding a pool, which opens
+// Build on it; clicking a box, which opens the Queue on it, with nothing of the last pool left; the
+// helper going away. Run by tres.ui.tests.run (group mission_control), which then checks that every
+// version of the pool's order says via page.
 
 async function until(pred, ms = 8000) {
   const t0 = Date.now();
-  while (Date.now() - t0 < ms) { try { if (pred()) return true; } catch (e) { /* not yet */ } await T.sleep(100); }
+  while (Date.now() - t0 < ms) { try { if (await pred()) return true; } catch (e) { /* not yet */ } await T.sleep(60); }
   return false;
 }
+const hook = name => fetch(`/_tests/hook/${name}`);
 
 T.main(async () => {
   Object.keys(localStorage).filter(k => k.startsWith("tres-")).forEach(k => localStorage.removeItem(k));   // a first visit
+  await hook("hold-pools");
   await T.load("");
-  const { w, d } = T;
-  const M = w.tresMission;
+  let { w, d } = T;
   const $ = id => d.getElementById(id);
-  T.check("Mission Control finds the pool", await until(() => M.enabled && M.status), M && M.status);
-  T.check("the summary counts the solves", /^fixture: 5 of 9 solves done \(56%\), 4 to go, 1 runner\(s\) alive/.test($("mc-summary").textContent), $("mc-summary").textContent);
-  T.check("…with a progress bar", $("mc-progress").getAttribute("aria-valuenow") === "56" && $("mc-progress-fill").style.width === "56%");
-  const oc = $("mc-outcomes").textContent;
-  T.check("outcome counts (solved, unsolved, timeout, invalid, crash) add up to the done solves",
-    /solved \d/.test(oc) && /crash \d/.test(oc) && [...$("mc-outcomes").querySelectorAll("strong")].reduce((t, x) => t + Number(x.textContent), 0) === 5, oc);
-  const runners = [...$("mc-runners").querySelectorAll("tr")].slice(1).map(r => r.textContent);
-  T.check("the runners table lists the runners still there (the one that exited is gone)", runners.length === 1
-    && runners[0].includes("fixnode.777") && !/exited/.test(runners.join(" ")), runners);
-  T.check("where it runs: this machine, and no other machine to send it to (no hub)", $("mc-send").hidden
-    && /^This pool is on this machine/.test($("mc-place-here").textContent), $("mc-place-here").textContent);
-  const reqs = [...$("mc-requests").querySelectorAll("tr")].slice(1).map(r => r.textContent);
-  T.check("requests with their progress", reqs.length === 1 && /fx/.test(reqs[0]) && /3 × 3/.test(reqs[0]) && /5 \/ 9/.test(reqs[0]), reqs);
-  T.check("alerts since the last visit (an idle runner, an exited one)", !$("mc-banner").hidden
-    && /fixnode\.777 is idle/.test($("mc-banner").textContent) && /exited/.test($("mc-banner").textContent), $("mc-banner").textContent);
-  T.check("the events list", /idle: test idle/.test($("mc-events").textContent), $("mc-events").textContent);
+  const seen = e => !!e && e.getClientRects().length > 0;
+  const shownIn = sel => [...d.querySelector(sel).querySelectorAll("*")].filter(e => seen(e) && !e.children.length && e.textContent.trim()).map(e => e.textContent.trim());
+  T.check("loading: a short message, and nothing else on the tab", shownIn('[data-tab-view="home"]').every(t => t === "Loading pools…")
+    && seen($("mc-loading")) && !seen($("mc")), shownIn('[data-tab-view="home"]').slice(0, 4));
+  await hook("free-pools");
+  T.check("loaded: the message goes, the boxes come", await until(() => seen($("mc")) && !seen($("mc-loading")) && d.querySelectorAll(".mc-box[data-pool]").length === 1));
 
-  // the pool switcher in the TRES bar
+  const M = () => w.tresMission;
+  const byName = n => w.tres.state.pools.find(x => x.name === n);
+  const box = n => M().box(w.tres.refText(byName(n).ref));
+  const order = () => [...d.querySelectorAll(".mc-box[data-pool] .mc-name")].map(e => e.textContent);
+  const status = n => box(n).status.textContent;
+  const button = (n, act) => box(n).el.querySelector(`[data-act="${act}"]`);
+  const buttons = n => [...box(n).el.querySelectorAll("[data-act]")].map(b => b.dataset.act).join(" ");
+  const tick = () => w.tresPools.tick(false);
+  const events = t => w.tresPage.eventLog.items.filter(e => e.type === t && e.actor === "user");
+  const view = id => !d.querySelector(`[data-tab-view="${id}"]`).hidden;
+
+  // ---- a box ----
+  T.check("the drop-down is called Current Pool", d.querySelector('label[for="pool-select"]').textContent === "Current Pool");
+  T.check("a box: its status", status("fixture") === "Running" && box("fixture").status.classList.contains("s-running"), status("fixture"));
+  T.check("…its progress: unique solves, how many finished", box("fixture").count.textContent === "5 of 9 solves finished (55%) · 3 problems, 3 configurations",
+    box("fixture").count.textContent);
+  T.check("…and how: each outcome, and what is left", /solved 5.*unsolved 0.*timeout 0.*invalid 0.*crash 0.*to go 4/.test(box("fixture").outcomes.textContent),
+    box("fixture").outcomes.textContent);
+  const segs = [...box("fixture").meter.children].map(s => [s.title, Math.round(s.getBoundingClientRect().width)]);
+  T.check("…drawn as a bar: a part per outcome, sized by it", segs.length === 2 && /^solved: 5 \(56%\)$/.test(segs[0][0]) && /^not finished: 4/.test(segs[1][0])
+    && Math.abs(segs[0][1] / segs[1][1] - 5 / 4) < 0.02, segs);
+  T.check("…where it runs", /^workstation · 1 runner · running now · about \d+ min left$/.test(box("fixture").where.textContent), box("fixture").where.textContent);
+  T.check("…the buttons that apply (running: pause, stop; no other machine to send it to)", buttons("fixture") === "pause stop delete", buttons("fixture"));
+  T.check("…and which pool is the current one", seen(box("fixture").cur) && box("fixture").el.classList.contains("current"));
+  T.check("nothing of the old tab: no Queue or UNO options boxes, no runners, requests or next up", !d.querySelector("[data-goto]")
+    && !["mc-runners", "mc-requests", "mc-next", "mc-running", "mc-summary"].some(id => $(id)));
+  T.check("the last box adds a pool", d.querySelector("#mc").lastElementChild.id === "mc-add" && seen($("mc-add-open")));
+  T.check("what happened since the last visit: in the banner under the bar", !$("app-alerts").hidden && /fixnode\.777 is idle/.test($("app-alerts").textContent)
+    && /exited/.test($("app-alerts").textContent), $("app-alerts").textContent);
+  $("app-alerts").querySelector("button").click();
+  T.check("…until dismissed", $("app-alerts").hidden);
+
+  // ---- pause, resume; a question survives a refresh; delete refused while a runner is there ----
+  button("fixture", "pause").click();
+  T.check("Pause: the box says so", await until(() => status("fixture") === "Paused" && buttons("fixture") === "resume stop delete"), [status("fixture"), buttons("fixture")]);
+  T.check("…logged as the user's", events("order").some(e => e.value === "pause"));
+  T.check("…on the tab still (a button does not open the pool)", view("home"));
+  button("fixture", "resume").click();
+  T.check("Resume", await until(() => status("fixture") === "Running"), status("fixture"));
+  button("fixture", "delete").click();
+  T.check("Delete asks first", seen(box("fixture").ask) && /^Move fixture to the trash\? Its 5 results go with it; nothing is erased\./.test(box("fixture").ask.textContent),
+    box("fixture").ask.textContent);
+  const focused = d.activeElement;
+  await tick();
+  await tick();
+  T.check("…a refresh leaves the question, and the keyboard, alone", seen(box("fixture").ask) && d.activeElement === focused && box("fixture").ask.contains(focused));
+  [...box("fixture").ask.querySelectorAll("button")].find(b => b.textContent === "Move to trash").click();
+  T.check("…refused while a runner is there, with why", await until(() => /in use: runner fixnode\.777 is there/.test(box("fixture").msg.textContent)
+    && box("fixture").msg.classList.contains("bad")), box("fixture").msg.textContent);
+
+  // ---- a pool that starts while the page is open ----
+  await hook("new-pool");
+  await tick();
+  T.check("a pool that appears gets its box; the banner says it runs", await until(() => order().includes("second") && status("second") === "Running"
+    && /pool second is running \(1 runner\)/.test($("app-alerts").textContent)), [order(), $("app-alerts").textContent]);
+  T.check("…the current pool stays the same", w.tres.poolInfo(w.tres.pools.current()).name === "fixture");
   const opts = () => [...$("pool-select").options].map(o => o.textContent);
-  T.check("the pool switcher: the fixture pool, running", opts().length === 1
-    && /^fixture \(running, 1 runner, 5 done, 4 to go\)$/.test(opts()[0]) && /\/fx\/pool$/.test($("pool-path").textContent), [opts(), $("pool-path").textContent]);
-  T.check("…and its state", /1 pool, 1 running/.test($("pool-state").textContent), $("pool-state").textContent);
+  T.check("…and the drop-down lists both", opts().some(t => /^second \(running, 1 runner/.test(t)) && opts().some(t => t === "fixture (running, 1 runner, 5 done, 4 to go)")
+    && /2 pools, 2 running/.test($("pool-state").textContent), opts());
 
-  const rows = [...$("mc-running").querySelectorAll("tr.clickable")];
-  T.check("the running solve is listed", rows.length === 1 && rows[0].textContent.includes("fixnode.777/slot-000"));
-  rows[0].click();
-  T.check("clicking it shows its live output", await until(() => !$("mc-livebox").hidden && /OPT/.test($("mc-live").textContent)),
-    $("mc-live").textContent.slice(0, 200));
-  T.check("next up: a few, in order", [...$("mc-next").querySelectorAll("tr")].length >= 4);
+  // ---- adding a pool ----
+  $("mc-add-open").click();
+  const where = [...$("mc-add-where").options].map(o => [o.value, o.textContent]);
+  T.check("Add pool: a name, and where (here, the workstation)", seen($("mc-add-form")) && JSON.stringify(where) === '[["local","workstation"]]'
+    && $("mc-add-where").value === "local" && d.activeElement === $("mc-add-name"), where);
+  const submit = () => $("mc-add-go").click();
+  submit();
+  T.check("…no name: asked for one", $("mc-add-note").textContent === "Give it a name." && view("home"));
+  $("mc-add-name").value = "bad name!";
+  submit();
+  T.check("…a name it cannot have: the rule", /letters, digits/.test($("mc-add-note").textContent));
+  $("mc-add-name").value = "zz-fresh";
+  await tick();
+  T.check("…a refresh leaves what is typed", seen($("mc-add-form")) && $("mc-add-name").value === "zz-fresh");
+  submit();
+  T.check("…added: Build opens on it", await until(() => view("build") && !view("home")), $("mc-add-note").textContent);
+  T.check("…it is the current pool, in the drop-down too", w.tres.poolInfo(w.tres.pools.current()).name === "zz-fresh"
+    && $("pool-select").selectedOptions[0].textContent === "zz-fresh (new, no work yet)", $("pool-select").selectedOptions[0].textContent);
+  T.check("…and Build says so", await until(() => $("b-into").textContent === "Building into zz-fresh on workstation (new, no work yet)"), $("b-into").textContent);
+  T.check("…logged as the user's", events("create").some(e => e.value === "zz-fresh"));
+  T.check("Build has no pool form of its own any more", !$("b-newpool") && !$("b-create"));
+  w.tresShell.show("home");
+  T.check("its box: no work yet", status("zz-fresh") === "No work yet" && buttons("zz-fresh") === "work delete" && !seen(box("zz-fresh").meter)
+    && seen(box("zz-fresh").cur) && !seen($("mc-add-form")), [status("zz-fresh"), buttons("zz-fresh")]);
+  $("mc-add-open").click();
+  $("mc-add-name").value = "zz-fresh";
+  submit();
+  T.check("the same name again: refused, in the box", await until(() => /exists already/.test($("mc-add-note").textContent)) && view("home"), $("mc-add-note").textContent);
+  $("mc-add-cancel").click();
+  T.check("…Cancel", !seen($("mc-add-form")) && seen($("mc-add-open")));
 
-  // the big switches go through window.tres, logged as the user's
-  d.querySelector('[data-mc-switch="pause"]').click();
-  T.check("Pause: the summary says so", await until(() => /PAUSED/.test($("mc-summary").textContent)), $("mc-summary").textContent);
-  T.check("…logged for the agent as the user's", w.tresPage.eventLog.items.some(e => e.type === "order" && e.value === "pause" && e.actor === "user"));
-  d.querySelector('[data-mc-switch="unpause"]').click();
-  T.check("Resume", await until(() => !/PAUSED/.test($("mc-summary").textContent)), $("mc-summary").textContent);
+  // ---- sorting ----
+  const pick = v => { $("mc-sort").value = v; $("mc-sort").dispatchEvent(new w.Event("change")); };
+  T.check("sort by: last run, last updated, last added, alphabetically", [...$("mc-sort").options].map(o => o.textContent).join() === "Last run,Last updated,Last added,Alphabetically"
+    && $("mc-sort").value === "run" && /newest first/.test($("mc-reverse").textContent));
+  T.check("last run: those running first (by name, so a refresh does not swap them), then never run", order().join() === "fixture,second,zz-fresh", order());
+  $("mc-reverse").click();
+  T.check("…reversed", order().join() === "zz-fresh,second,fixture" && /oldest first/.test($("mc-reverse").textContent), order());
+  pick("name");
+  T.check("alphabetically, reversed: Z to A", order().join() === "zz-fresh,second,fixture" && /Z to A/.test($("mc-reverse").textContent), order());
+  $("mc-reverse").click();
+  T.check("…A to Z", order().join() === "fixture,second,zz-fresh" && /A to Z/.test($("mc-reverse").textContent), order());
+  const list = [{ name: "b", created: "2026-01-02T00:00:00Z", last_run: "2026-03-01T00:00:00Z", updated: "2026-03-05T00:00:00Z" },
+    { name: "A", created: "2026-01-03T00:00:00Z", last_run: null, updated: "2026-03-09T00:00:00Z" },
+    { name: "c10", created: "2026-01-01T00:00:00Z", last_run: "2026-03-04T00:00:00Z", updated: "2026-03-04T00:00:00Z" },
+    { name: "c9", created: "2026-01-04T00:00:00Z", last_run: "2026-02-01T00:00:00Z", updated: "2026-02-01T00:00:00Z" }].map((x, i) => Object.assign(x, { ref: { machine: "local", key: String(i) } }));
+  const by = (k, r) => { M().sort = { by: k, reverse: !!r }; return M().sorted(list).map(x => x.name).join(); };
+  const got = { run: by("run"), updated: by("updated"), added: by("added"), name: by("name"), back: by("run", true) };
+  T.check("the four orders, newest first", JSON.stringify(got) === JSON.stringify({ run: "c10,b,c9,A", updated: "A,b,c10,c9", added: "c9,A,b,c10", name: "A,b,c9,c10", back: "A,c9,b,c10" }), got);
+  M().setSort("name", true);
+  await T.load("");
+  ({ w, d } = T);
+  T.check("the order is remembered", await until(() => order().length === 3 && order().join() === "zz-fresh,second,fixture") && $("mc-sort").value === "name", order());
+  M().setSort("run", false);
 
-  const rep = $("mc-reports").querySelector("button");
-  T.check("the report is listed", rep && /^fx /.test(rep.textContent));
-  rep.click();
-  T.check("clicking it shows the ranking", await until(() => /^# Report: fx/.test($("mc-report").textContent)));
+  // ---- delete, and undo ----
+  T.check("(the new pool is still the current one)", w.tres.poolInfo(w.tres.pools.current()).name === "zz-fresh");
+  button("zz-fresh", "delete").click();
+  [...box("zz-fresh").ask.querySelectorAll("button")].find(b => b.textContent === "Cancel").click();
+  T.check("delete, then Cancel: nothing happens", !seen(box("zz-fresh").ask) && order().includes("zz-fresh"));
+  button("zz-fresh", "delete").click();
+  [...box("zz-fresh").ask.querySelectorAll("button")].find(b => b.textContent === "Move to trash").click();
+  T.check("deleted: its box goes, and the tab says it is in the trash", await until(() => !order().includes("zz-fresh") && $("mc-note").textContent === "Moved zz-fresh to the trash."
+    && seen($("mc-undo"))), [order(), $("mc-note").textContent]);
+  T.check("…another pool is the current one", await until(() => ["fixture", "second"].includes((w.tres.poolInfo(w.tres.pools.current()) || {}).name)));
+  $("mc-undo").click();
+  T.check("Undo: it is back, and the current pool again", await until(() => order().includes("zz-fresh") && /zz-fresh is back/.test($("mc-note").textContent)
+    && (w.tres.poolInfo(w.tres.pools.current()) || {}).name === "zz-fresh") && !seen($("mc-undo")), [order(), $("mc-note").textContent]);
+  T.check("…both logged as the user's", events("delete").length === 1 && events("restore").length === 1);
 
-  // a pool that starts while the page is open is found, announced, and can be shown
-  const hook = await fetch("/_tests/hook/new-pool");
-  T.check("(a second pool starts, with a runner)", hook.status === 204, hook.status);
-  await w.tresPools.tick(false);
-  T.check("it appears in the switcher, running, listed first (the newest)", await until(() => /^second \(running/.test(opts()[0] || "")), opts());
-  T.check("…and is announced", /pool second is running \(1 runner\)/.test($("mc-banner").textContent), $("mc-banner").textContent);
-  T.check("the pool shown stays the same", M.status && M.status.name === "fixture" && $("pool-select").selectedOptions[0].textContent.startsWith("fixture"));
-  const pick = re => { const s = $("pool-select"); s.value = [...s.options].find(o => re.test(o.textContent)).value; s.dispatchEvent(new w.Event("change")); };
-  pick(/^second/);
-  T.check("choosing it shows it", await until(() => /^second: 0 of 2 solves done/.test($("mc-summary").textContent)), $("mc-summary").textContent);
-  T.check("…its runner, and nothing of the other pool", await until(() => /othernode\.888/.test($("mc-runners").textContent)
-    && !/fixnode/.test($("mc-runners").textContent) && $("mc-livebox").hidden), $("mc-runners").textContent);
-  T.check("…named with its user when it is someone else's (a collaborator's runner)", /othernode\.888 \(colleague\)/.test($("mc-runners").textContent),
-    $("mc-runners").textContent);
-  T.check("…logged as the user's choice", w.tresPage.eventLog.items.some(e => e.type === "pool" && e.actor === "user" && /second/.test(e.label)));
-  pick(/^fixture/);
-  T.check("and back", await until(() => /^fixture: /.test($("mc-summary").textContent)), $("mc-summary").textContent);
+  // ---- clicking a box ----
+  box("second").el.querySelector(".mc-where").dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  T.check("click a box: the Queue opens on that pool, and the drop-down says it", await until(() => view("queue") && /^second \(/.test($("pool-select").selectedOptions[0].textContent)
+    && d.querySelectorAll("#q-list-queue .q-card").length === 2), [$("pool-select").selectedOptions[0].textContent, $("q-summary").textContent]);
+  T.check("…logged as the user's choice", events("pool").some(e => e.label === "second"));
+  const old = [...d.querySelectorAll(".q-card")].map(c => c.dataset.solve);
+  $("q-filter").value = "s1";
+  w.tresShell.show("home");
+  await M().open(byName("fixture").ref);
+  T.check("another one: nothing of the last pool stays on the board while it loads", view("queue") && ![...d.querySelectorAll(".q-card")].some(c => old.includes(c.dataset.solve))
+    && $("q-filter").value === "", $("q-summary").textContent);
+  T.check("…then its own solves", await until(() => /^fixture: 4 in the Queue/.test($("q-summary").textContent)), $("q-summary").textContent);
+  w.tresShell.show("home");
+  box("second").name.click();
+  T.check("its name opens it too (with the keyboard: it is a button)", await until(() => view("queue") && /^second/.test($("pool-select").selectedOptions[0].textContent))
+    && box("second").name.tagName === "BUTTON");
+  w.tresShell.show("home");
 
-  // the helper goes away and comes back: the page says so, keeps trying, carries on
+  // ---- stop, then run ----
+  button("fixture", "stop").click();
+  T.check("Stop, with a runner there: stopping", await until(() => status("fixture") === "Stopping" && buttons("fixture") === "resume delete"), [status("fixture"), buttons("fixture")]);
+  await hook("runner-gone");
+  await tick();
+  T.check("…once it has left: stopped, with Run and how many cores", await until(() => status("fixture") === "Stopped" && buttons("fixture") === "run delete"
+    && box("fixture").el.querySelector("[data-cores]").value === "4"), [status("fixture"), buttons("fixture")]);
+  const nc = box("fixture").el.querySelector("[data-cores]");
+  nc.value = "1";
+  nc.dispatchEvent(new w.Event("change"));
+  button("fixture", "run").click();
+  T.check("Run: a runner starts here at once (the stop lifted)", await until(() => /^Running on 1 core\.$/.test(box("fixture").msg.textContent)
+    && events("runner").some(e => e.value === "started") && events("order").some(e => e.value === "unpause")), box("fixture").msg.textContent);
+  T.check("…and does the rest: completed", await until(async () => { await tick(); return status("fixture") === "Completed"; }, 25000)
+    && /^9 of 9 solves finished \(100%\)/.test(box("fixture").count.textContent) && buttons("fixture") === "delete", [status("fixture"), box("fixture").count.textContent, buttons("fixture")]);
+
+  // ---- the helper goes away and comes back ----
   const realFetch = w.fetch;
   w.fetch = (u, o) => String(u).startsWith("/api/") ? Promise.reject(new TypeError("Failed to fetch")) : realFetch(u, o);
-  await w.tresPools.tick(false);
-  T.check("helper down: the page says so, and that the runners do not need it", !$("mc-helper").hidden
-    && /not answering .*tries again every 5 s.*runners do not need it/.test($("mc-helper").textContent), $("mc-helper").textContent);
-  T.check("…and keeps what it showed", /^fixture: /.test($("mc-summary").textContent) && !$("mc-pool").hidden);
+  await tick();
+  T.check("helper down: the banner says so, on every tab, and that the runners do not need it", seen($("app-helper"))
+    && /not answering .*tries again every 5 s.*runners do not need it/.test($("app-helper").textContent), $("app-helper").textContent);
+  T.check("…and the boxes stay", order().length === 3);
+  w.tresShell.show("queue");
+  T.check("…on the Queue tab too", seen($("app-helper")));
   w.fetch = realFetch;
-  await w.tresPools.tick(false);
-  T.check("helper back: the notice goes, the same pool is shown", $("mc-helper").hidden && M.status.name === "fixture"
-    && /answers again/.test($("mc-note").textContent), [$("mc-helper").hidden, $("mc-note").textContent]);
-  // a runner started from the page, on this machine (no PBS here)
-  await w.tresMission.loadJobs();
-  T.check("no PBS here: the page offers to start a runner on this machine", !$("mc-here").hidden && $("mc-pbs").hidden);
-  $("mc-cores").value = "1";
-  $("mc-start").click();
-  T.check("Start: a runner starts here, logged as the user's", await until(() => /^started .*\.pid\d+ \(1 cores\)/.test($("mc-note").textContent)
-    && w.tresPage.eventLog.items.some(e => e.type === "runner" && e.value === "started" && e.actor === "user")), $("mc-note").textContent);
-  await w.tresPools.tick(false);
-  T.check("…and does the 4 pending solves", await until(async () => /^fixture: 9 of 9 solves done/.test($("mc-summary").textContent)
-    || (await w.tresPools.tick(false), false), 20000), $("mc-summary").textContent);
+  await tick();
+  T.check("helper back: the banner goes", !seen($("app-helper")));
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
 });
 </script></body></html>

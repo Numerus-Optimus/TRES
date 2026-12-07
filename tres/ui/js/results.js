@@ -245,6 +245,27 @@ const tresResults = (() => {
     box.append(el("h4", "Where they differ"), t);
   }
 
+  // ---- the saved reports (python -m tres.core.pool report) ----
+  function renderReports(o) {
+    const list = ((o && o.reports) || []).slice(-15).reverse(), sig = JSON.stringify([tres.refText(tres.pools.current()), list]);
+    if (sig === R.reports) return;
+    R.reports = sig;
+    $("r-saved").hidden = !list.length;
+    $("r-report").hidden = true;
+    $("r-reports").replaceChildren(...list.map(r => {
+      const li = el("li"), b = el("button", `${r.name} ${r.stamp}`, "linkish");
+      b.type = "button";
+      b.addEventListener("click", async () => {
+        try {
+          $("r-report").textContent = (await tres.pools.report({ name: r.name, stamp: r.stamp })).markdown;
+          $("r-report").hidden = false;
+        } catch (e) { note(String(e.message || e), true); }
+      });
+      li.append(b);
+      return li;
+    }));
+  }
+
   // ---- loading ----
   async function load() {
     if (!R.shown || !tres.pools.current()) return;
@@ -316,6 +337,8 @@ const tresResults = (() => {
       if (R.pool != null && k !== R.pool) { R.group = null; R.chosen = []; R.slots.clear(); if (R.shown) load(); }
       R.pool = k;
     });
+    tres.on("overview", renderReports);
+    renderReports(tres.state.overview);
     tres.on("overview", o => {             // reload only when solves finished since the last look
       const done = o && o.status ? o.status.done : null;
       if (R.shown && done !== R.lastDone) { R.lastDone = done; load(); }

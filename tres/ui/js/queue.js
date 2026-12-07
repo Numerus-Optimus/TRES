@@ -84,6 +84,19 @@ const tresQueue = (() => {
     }
   }
 
+  /** Another pool was chosen: nothing of the last one stays in view while the new one is read. */
+  function blank() {
+    if (Q.drag) cancelDrag();
+    Object.assign(Q, { data: null, pending: null, extra: null, filter: "", focus: null, offsets: { stage: 0, queue: 0, completed: 0 } });
+    $("q-filter").value = "";
+    $("q-summary").textContent = "Loading…";
+    note("");
+    for (const id of ["q-state", "q-old"]) $(id).hidden = true;
+    for (const col of COLS) { listEl(col).replaceChildren(); $(`q-count-${col}`).textContent = ""; $(`q-pager-${col}`).replaceChildren(); }
+    for (const id of ["q-requests", "q-history"]) $(id).replaceChildren();
+    clearSelection();
+  }
+
   function flushPending() {
     if (Q.pending && !Q.drag && !Q.busy) {
       Q.data = Q.pending;
@@ -449,7 +462,7 @@ const tresQueue = (() => {
       $("q-pool").hidden = !o;
       if (o && Q.shown) load();
     });
-    tres.on("pool", () => { Q.data = null; Q.pending = null; Q.offsets = { stage: 0, queue: 0, completed: 0 }; clearSelection(); });
+    tres.on("pool", blank);
     tresShell.onShow("queue", () => { Q.shown = true; load(); });
     if (tresShell.active() === "queue") Q.shown = true;      // opened on the Queue (#tab=queue): load with the first overview
     for (const tab of ["home", "build", "results", "graph"]) tresShell.onShow(tab, () => { Q.shown = false; });

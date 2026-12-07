@@ -122,10 +122,10 @@ T.main(async () => {
   $("b-load").click();
   T.check("load it back", await until(() => B.spec.settings.tag === "page-build" && $("b-n-problems").textContent === "112"), B.spec.settings);
 
-  $("b-newpool").value = "fresh";
-  $("b-create").click();
-  T.check("create a pool: it is chosen", await until(() => /created the pool fresh/.test($("b-note").textContent)
-    && /^fresh \(not run yet/.test($("pool-select").selectedOptions[0].textContent)), [$("b-note").textContent, $("pool-select").selectedOptions[0] && $("pool-select").selectedOptions[0].textContent]);
+  T.check("the pool the work goes into: the current one", $("b-into").textContent === "Building into fixture on workstation", $("b-into").textContent);
+  await w.tres.pools.create({ name: "fresh" }, { via: "page" });
+  T.check("a new pool (added on Mission Control): the form is for it now", await until(() => $("b-into").textContent === "Building into fresh on workstation (new, no work yet)"
+    && /^fresh \(new, no work yet\)$/.test($("pool-select").selectedOptions[0].textContent)), [$("b-into").textContent, $("pool-select").selectedOptions[0] && $("pool-select").selectedOptions[0].textContent]);
   T.check("…and the dry run is for it now", await until(() => /^16,128 new/.test($("b-dry").textContent)), $("b-dry").textContent);
 
   d.querySelector('[data-b-sub="configs"]').click();

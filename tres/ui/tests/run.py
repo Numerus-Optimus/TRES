@@ -49,7 +49,7 @@ PAGE_FILE = serve.PAGE
 # same with no model API yet, set up from the page
 GROUPS = [("privacy", "py"), ("probe", "py"), ("skills", "py"), ("serve", "py"), ("pool", "py"), ("claims", "py"), ("push", "py"), ("light", "py"), ("pools", "py"), ("build_api", "py"), ("jobs", "py"), ("hub", "py"), ("results_api", "py"), ("static", "file"), ("shell", "page"), ("layout", "page"), ("panel", "page"),
           ("commands", "page"), ("select", "page"), ("hide", "page"), ("setup", "setup"),
-          ("chat_fake", "page"), ("chat_live", "live"), ("mission", "py"), ("mission_control", "mission"), ("queue", "mission"), ("build", "mission"), ("jobs_panel", "mission"), ("agent_pools", "mission"), ("agent_build", "mission"),
+          ("chat_fake", "page"), ("chat_live", "live"), ("mission", "py"), ("mission_control", "mission"), ("queue", "mission"), ("pool_details", "mission"), ("build", "mission"), ("jobs_panel", "mission"), ("agent_pools", "mission"), ("agent_build", "mission"),
           ("agent_jobs", "mission"), ("hub_page", "mission"), ("results", "mission"),
           ("agent_results", "mission"), ("agent_turns", "mission"),
           ("finish", "page")]
@@ -365,7 +365,11 @@ def run_mission(chrome: str, name: str) -> Checks:
                                      "walltime": "00:10:00", "max_jobs": 2, "node_hour_cap": 5,
                                      "node_hour_cap_total": 50} if pbs_env and hub is None else None, hub=hub)
             Path(tmp, "new-pools").mkdir()
-            server.httpd.hooks = {"new-pool": new_pool}
+            free, real_list = threading.Event(), server.cfg.pools.list      # the pool list, held back by a check
+            free.set()
+            server.cfg.pools.list = lambda: (free.wait(15), real_list())[1]
+            server.httpd.hooks = {"new-pool": new_pool, "hold-pools": free.clear, "free-pools": free.set,
+                                  "runner-gone": lambda: pool.path("status.d", "fixnode.777.json").unlink(missing_ok=True)}
             if hub is not None:
                 server.httpd.hooks.update({"far-down": far_down, "far-up": far_up})
             try:

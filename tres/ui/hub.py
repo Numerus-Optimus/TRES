@@ -6,7 +6,7 @@ list. For each machine of the local settings (`machines`, else the `cluster_*` k
 
   1. `ssh -O check HOST` (the user's ControlMaster; never a new login, never ssh-add);
   2. `ssh HOST 'cd CHECKOUT && PYTHON -m tres.ui.serve --socket [PATH] --ensure --json --no-llm
-     --public-port PORT [--pools-dir DIR]'` (the machine's pools_dirs; Build's new pools there go
+     --public-port PORT [--pools-dir DIR]'` (the machine's pools_dirs; new pools there go
      in the first): starts that machine's helper if needed and prints its
      socket, token (kept in this process's memory only), node and commit; a helper running older
      code than this hub is restarted (--restart);

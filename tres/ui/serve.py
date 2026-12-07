@@ -286,7 +286,7 @@ class Config:
     public_port: int | None = None                 # the port the browser uses (an ssh forward)
     pool: str | None = None                        # the pool Mission Control shows first
     pool_roots: list | None = None                 # folders of pools (default: this checkout's pools/)
-    new_pools_dir: str | None = None               # where Build's new pools go (None: nowhere)
+    new_pools_dir: str | None = None               # where new pools go (None: nowhere)
     pbs: dict | None = None                        # this machine's PBS settings (jobs; no runners here)
     hub: object | None = None                      # tres.ui.hub.Hub: the other machines (None: this one only)
 
@@ -805,7 +805,7 @@ def ensure_background(argv: list, sock: Path, public_port: int, as_json: bool = 
 
 
 def pool_folders(pools_dirs: list, new_pools_dir: str | None, settings_dirs: list) -> tuple[list, str]:
-    """The folders Mission Control finds pools in, and the one Build's new pools go in. One rule for
+    """The folders Mission Control finds pools in, and the one new pools go in. One rule for
     --pools-dir and the local settings' pools_dirs: new pools go in the first folder listed (the
     command line's before the settings'), unless --new-pools-dir names another; with none, in the
     checkout's pools/, which is always shown."""
@@ -878,7 +878,7 @@ def main(argv=None) -> int:
                     help="also look for pools in DIR (each folder in it with a pool.json); repeatable. Build's "
                          "new pools go in the first one, as with pools_dirs in the local settings")
     ap.add_argument("--new-pools-dir", metavar="DIR",
-                    help="where Build's new pools go, if not there (default: the first --pools-dir, else the "
+                    help="where new pools go, if not there (default: the first --pools-dir, else the "
                          "first pools_dirs of the local settings, else this checkout's pools/)")
     ap.add_argument("--ensure", action="store_true",
                     help="with --socket: start in the background unless already running")

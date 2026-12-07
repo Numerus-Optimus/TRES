@@ -19,7 +19,7 @@ T.main(async () => {
   const { w, d } = T;
   const A = () => w.tresAgent;
   const waitIdle = async (ms = 20000) => { const end = Date.now() + ms; await T.sleep(20); while (A().busy && Date.now() < end) await T.sleep(20); return !A().busy; };
-  T.check("the page found the pool", await until(() => w.tresMission.status && w.tres.pools.current()));
+  T.check("the page found the pool", await until(() => w.tres.state.overview && w.tres.pools.current()));
   T.check("the job limits are a person's command: no agent tool for them", w.tres.commands.get("jobs.set_limits").people
     && !w.tresAgentTools.some(t => t.command === "jobs.set_limits"));
   T.check("parity: every other command has a tool", [...w.tres.commands].every(([k, v]) => v.people || w.tresAgentTools.some(t => t.command === k)),

@@ -23,6 +23,9 @@ T.main(async () => {
   T.check("the pool switcher sits in the TRES bar", !!d.querySelector(".app-bar #pool-switch select#pool-select"));
   T.check("opens on Mission Control", !view("home").hidden && view("graph").hidden && tab("home").getAttribute("aria-selected") === "true"
     && d.querySelector("[data-tab-view=home] h2").textContent === "Mission Control");
+  const seen = id => d.getElementById(id).getClientRects().length > 0;
+  T.check("with no pools, Mission Control says so, and offers to add one", seen("mc-none") && d.getElementById("mc-none").textContent === "No pools found."
+    && seen("mc-add-open") && !seen("mc-loading") && !seen("mc-sorting") && !d.querySelector(".mc-box[data-pool]"));
   T.check("the URL is empty on the home tab", w.location.hash === "", w.location.hash);
   const chat = d.getElementById("chat"), c0 = box(chat);
   T.check("the chat sits across the whole bottom on Mission Control", !chat.hidden && T.w.innerHeight - c0.bottom < 2
@@ -66,9 +69,7 @@ T.main(async () => {
   w.tresGraph.node("hessian_model");
   T.check("reading does not switch tabs", !view("home").hidden);
 
-  // ---- the card; links to graph views --------------------------------------------------------------------
-  d.querySelector('[data-goto="graph"]').click();
-  T.check("the Mission Control card opens the graph tab", !view("graph").hidden);
+  // ---- links to graph views ---------------------------------------------------------------------------------
   // opened straight on the graph tab: once the chat has appeared, the graph is re-fitted above it
   await T.load("#tab=graph");
   await T.sleep(500);

@@ -94,29 +94,68 @@ header.app-bar {
 .app-tabs button:hover { color: var(--ink-1); }
 .app-tabs button[aria-selected="true"] { color: var(--ink-1); border-bottom-color: var(--ink-1); font-weight: 600; }
 /* the tabs' views: one shown at a time */
-.tab-views { min-height: 0; display: grid; }
-.tab-view { min-height: 0; min-width: 0; }
+.tab-views { min-height: 0; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+.app-banners { grid-row: 1; background: var(--page); }                 /* on every tab (js/pools.js) */
+.app-banners .mc-banner { margin: 6px 16px; }
+.tab-view { grid-row: 2; min-height: 0; min-width: 0; }
 .tab-view[hidden] { display: none; }
 /* Mission Control, Build, Queue, Results: scrolling pages */
 .tab-view.home { overflow: auto; background: var(--page); }
 .home-inner { max-width: 880px; padding: 28px 24px; }
 .home-inner h2 { margin: 0 0 4px; font-size: 20px; }
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; margin-top: 18px; }
-.card {
-  display: flex; flex-direction: column; gap: 4px; text-align: left; font: inherit; color: var(--ink-1);
-  background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; cursor: pointer;
-}
-.card:hover, .card:focus-visible { border-color: var(--ink-2); }
-.card span { color: var(--ink-2); }
-/* Mission Control (js/mission_control.js) */
+/* Mission Control (js/mission_control.js): a box per pool */
+.home-inner.pools { max-width: 1020px; }
+.mc-loading { margin: 20vh 0 0; text-align: center; color: var(--ink-2); font-size: 15px; }
+.mc-pools { display: grid; gap: 12px; margin: 10px 0 12px; }
+.mc-box { border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; background: var(--surface-1); }
+.mc-box[data-pool] { cursor: pointer; }
+.mc-box[data-pool]:hover { border-color: var(--ink-2); }
+.mc-box.current { border-left: 4px solid var(--ink-1); padding-left: 13px; }
+.mc-box.away { opacity: .6; }
+.mc-top { display: flex; align-items: baseline; gap: 10px; }
+.mc-name { font: inherit; font-size: 16px; font-weight: 600; color: var(--ink-1); background: none; border: 0; padding: 0;
+  cursor: pointer; text-align: left; overflow-wrap: anywhere; }
+.mc-name:hover { text-decoration: underline; }
+.mc-tag { font-size: 11px; color: var(--ink-2); border: 1px solid var(--border); border-radius: 10px; padding: 0 7px; white-space: nowrap; }
+.mc-status { margin-left: auto; font-weight: 600; white-space: nowrap; }
+.mc-status::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: var(--ink-2); }
+.mc-status.s-running::before { background: #2e8540; }
+.mc-status.s-starting::before, .mc-status.s-queued::before { background: none; border: 2px solid #2e8540; }
+.mc-status.s-paused::before, .mc-status.s-stopping::before { background: #d9822b; }
+.mc-status.s-completed::before { background: var(--o-solved); }
+.mc-status.s-unreachable::before { background: #c0392b; }
+.mc-where { color: var(--ink-2); margin: 1px 0 7px; }
+.mc-meter { display: flex; gap: 2px; height: 10px; border-radius: 4px; overflow: hidden; }     /* the gaps show the box */
+.mc-meter span { min-width: 2px; }
+.mc-meter .rest { background: var(--border); }
+.mc-count { margin: 5px 0 1px; }
+.mc-outcomes { display: flex; flex-wrap: wrap; gap: 2px 16px; font-size: 12px; }
+.mc-outcomes > span { white-space: nowrap; }
+.mc-outcomes .k { color: var(--ink-2); }
+.mc-outcomes i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; }
+.mc-outcomes .zero { opacity: .55; }
+.mc-acts, .mc-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; cursor: default; }
+.mc-ask { padding: 8px 10px; border: 1px solid var(--border); border-left: 4px solid #d9822b; border-radius: 6px; background: var(--page); }
+.mc-acts[hidden], .mc-ask[hidden], .mc-meter[hidden], .mc-outcomes[hidden], .mc-sorting[hidden] { display: none; }
+.mc-acts .gap { flex: 1; }
+.mc-acts button, .mc-ask button, .mc-add button, .mc-tools button { font: inherit; border: 1px solid var(--border); border-radius: 6px;
+  padding: 3px 12px; background: var(--page); color: var(--ink-1); cursor: pointer; }
+.mc-acts button:hover:enabled, .mc-ask button:hover:enabled, .mc-add button:hover { border-color: var(--ink-2); }
+.mc-acts button:disabled { color: var(--ink-2); cursor: not-allowed; opacity: .6; }
+.mc-acts input, .mc-ask input, .mc-ask select { font: inherit; font-size: 12px; border: 1px solid var(--border); border-radius: 6px;
+  padding: 2px 6px; background: var(--page); color: var(--ink-1); }
+.mc-box .mc-msg:empty { display: none; }
+.mc-box .mc-msg { margin-top: 6px; font-size: 12px; }
+.mc-add { border-style: dashed; background: none; padding: 0; }
+.mc-add #mc-add-open { width: 100%; border: 0; background: none; padding: 16px; font-size: 14px; border-radius: 10px; }
+.mc-add .mc-form { padding: 10px 16px; gap: 12px; }
+.mc-add .mc-form[hidden] { display: none; }
+.q-fold { border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; margin: 8px 0; background: var(--page); }
+.q-fold > summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+.q-fold > summary .muted { font-weight: normal; font-size: 12px; }
+.q-fold[open] > summary { margin-bottom: 6px; }
 .home-inner.wide { max-width: 1280px; }
 .mc h3 { margin: 18px 0 6px; font-size: 14px; }
-.mc-overview { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin: 8px 0; background: var(--surface-1); }
-.mc-title { font-size: 15px; margin-bottom: 6px; }
-.mc-progress { height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; margin: 4px 0 6px; }
-.mc-progress-fill { height: 100%; width: 0; background: var(--ink-1); border-radius: 4px; }
-.mc-outcomes { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 6px 0; font-size: 12px; }
-.mc-outcomes .k { color: var(--ink-2); }
 .mc-events { font-size: 12px; margin: 4px 0 4px 18px; padding: 0; max-height: 220px; overflow: auto; }
 .q-bar { display: inline-block; width: 120px; height: 7px; border-radius: 4px; background: var(--border);
   overflow: hidden; vertical-align: middle; }
@@ -224,12 +263,10 @@ body.q-dragging, body.q-dragging * { cursor: grabbing !important; }
 .mc-form textarea { width: 100%; min-height: 40px; }
 .mc pre { max-height: 360px; overflow: auto; background: var(--surface-1); border: 1px solid var(--border);
   border-radius: 6px; padding: 8px; font-size: 11px; white-space: pre-wrap; }
-#mc-poolsel { max-width: 46em; }
-#mc-poolpath { font-size: 11px; }
 .mc-livehead { display: flex; justify-content: space-between; align-items: center; }
 .mc .bad { color: #c0392b; }
 .mc .linkish { background: none; border: 0; padding: 0; color: var(--ink-1); text-decoration: underline; cursor: pointer; }
-.mc ol, .mc ul#mc-reports { font-size: 12px; margin: 4px 0 4px 18px; padding: 0; }
+.mc ol, .mc ul#r-reports { font-size: 12px; margin: 4px 0 4px 18px; padding: 0; }
 /* the graph tab: its own bar, then the graph and the side panel */
 .graph-tab { display: flex; flex-direction: column; }
 .graph-tab[hidden] { display: none; }
@@ -502,7 +539,7 @@ aside.side {
   <header class="app-bar">
     <div class="brand"><h1>TRES</h1><span class="tagline">Thorough Ranking of Every Strategy</span></div>
     <div class="pool-switch" id="pool-switch">
-      <label for="pool-select">Pool</label>
+      <label for="pool-select">Current Pool</label>
       <select id="pool-select" disabled></select>
       <span id="pool-state" class="muted"></span>
       <span id="pool-path" class="pool-path"></span>
@@ -516,90 +553,37 @@ aside.side {
     </nav>
   </header>
   <div class="tab-views">
+    <div class="app-banners" aria-live="polite">
+      <p id="app-helper" class="mc-banner" hidden></p>
+      <p id="app-error" class="mc-banner" hidden></p>
+      <div id="app-alerts" class="mc-banner" hidden></div>
+    </div>
     <section class="tab-view home" data-tab-view="home" aria-label="Mission Control">
-      <div class="home-inner wide">
-        <h2>Mission Control</h2>
-        <div id="mc" class="mc">
-          <p id="mc-helper" class="mc-banner" hidden></p>
-          <p id="mc-nopool" class="muted" hidden>No pool found yet. Mission Control shows the pools in
-            this checkout's <code>pools/</code>, those given with <code>--pool</code> or <code>--pools-dir</code>,
-            and every pool a runner has started on (they announce themselves in <code>~/.tres/pools</code>).
-            It looks again every few seconds: start a run (<code>python -m tres.core.run</code> or
-            <code>python -m tres.core.pool run DIR</code>) and it appears here.</p>
-          <div id="mc-banner" class="mc-banner" hidden></div>
-          <div id="mc-pool" hidden>
-            <div class="mc-overview">
-              <div class="mc-title"><strong id="mc-name"></strong> <span id="mc-where" class="muted"></span></div>
-              <div class="mc-progress" id="mc-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100">
-                <div class="mc-progress-fill" id="mc-progress-fill"></div></div>
-              <div id="mc-summary"></div>
-              <div id="mc-outcomes" class="mc-outcomes"></div>
-              <div class="mc-head">
-                <button type="button" data-mc-switch="pause">Pause</button>
-                <button type="button" data-mc-switch="unpause">Resume</button>
-                <button type="button" data-mc-switch="stop">Stop</button>
-                <button type="button" id="mc-refresh">Refresh</button>
-                <button type="button" id="mc-alerts">Desktop alerts</button>
-                <span id="mc-note" class="muted"></span></div>
-            </div>
-            <h3>Where it runs</h3>
-            <div id="mc-place">
-              <div id="mc-place-here" class="muted"></div>
-              <div id="mc-send" class="mc-head" hidden>Send its work to
-                <select id="mc-send-to" aria-label="the machine to send the pool's work to"></select>
-                <label>as <input id="mc-send-name" size="18" aria-label="the pool's name there"></label>
-                <button type="button" id="mc-send-go">Send</button>
-                <span class="muted">(requests and order, never results; this pool stays here)</span></div>
-              <ul id="mc-sends" class="mc-events"></ul></div>
-            <h3>Runners</h3><table id="mc-runners"></table>
-            <div id="mc-here" class="mc-head" hidden>Start a runner on this machine:
-              <label>cores <input id="mc-cores" type="number" min="1" value="4" style="width:60px"></label>
-              <button type="button" id="mc-start">Start</button></div>
-            <div id="mc-anyway" class="mc-banner" hidden><span id="mc-anyway-text"></span>
-              <button type="button" id="mc-anyway-go">Run here anyway</button>
-              <button type="button" id="mc-anyway-no">Cancel</button></div>
-            <div id="mc-pbs" hidden>
-              <h3>Jobs</h3>
-              <div id="mc-usage" class="muted"></div>
-              <div class="mc-head"><label>submit <input id="mc-submit-n" type="number" value="1" min="1" max="15" style="width:50px"> job(s)</label>
-                <button type="button" id="mc-submit">Submit</button></div>
-              <table id="mc-jobs"></table>
-              <details id="mc-limits"><summary>Job limits (set by people only)</summary>
-                <div class="mc-form">
-                  <label><input id="mc-l-chain" type="checkbox"> chain: each job queues its successor</label>
-                  <label>at most <input id="mc-l-max" type="number" min="1" max="15" style="width:50px"> jobs</label>
-                  <label>node-hour cap <input id="mc-l-cap" type="number" step="0.1" min="0.1" style="width:70px"></label>
-                  <label>total cap <input id="mc-l-total" type="number" step="1" min="1" style="width:70px"></label>
-                  <label>walltime <input id="mc-l-wall" size="9"></label>
-                  <label>queue <input id="mc-l-queue" size="9"></label>
-                  <label>select <input id="mc-l-select" size="14"></label>
-                  <label>cores <input id="mc-l-cores" type="number" min="1" style="width:60px"></label>
-                  <label>account <input id="mc-l-account" size="16"></label>
-                  <button type="button" id="mc-l-save">Save limits</button></div>
-                <ol id="mc-l-history" class="mc-events"></ol></details>
-              <div id="mc-ended" class="muted"></div>
-            </div>
-            <h3>Requests</h3><table id="mc-requests"></table>
-            <h3>Running solves <span class="muted">(click one to watch its output)</span></h3>
-            <table id="mc-running"></table>
-            <div id="mc-livebox" hidden>
-              <div class="mc-livehead"><strong id="mc-livetitle"></strong>
-                <button type="button" id="mc-liveclose">Close</button></div>
-              <pre id="mc-live"></pre></div>
-            <h3>Next up <span class="muted">(the whole order is on the Queue tab)</span></h3><table id="mc-next"></table>
-            <h3>Events</h3><ol id="mc-events" class="mc-events"></ol>
-            <h3>Reports</h3><ul id="mc-reports"></ul><pre id="mc-report" hidden></pre>
-          </div>
-        </div>
-        <div class="cards">
-          <button type="button" class="card" data-goto="queue">
-            <strong>Queue</strong>
-            <span>The chosen pool's order, what runs next, its requests and the history of its order; change the order and add work.</span>
-          </button>
-          <button type="button" class="card" data-goto="graph">
-            <strong>UNO options</strong>
-            <span>Which of UNO's run-time options it reads when, what depends on what, and why, as a graph you can explore with the agent.</span>
-          </button>
+      <div class="home-inner pools">
+        <p id="mc-loading" class="mc-loading" role="status">Loading pools…</p>
+        <div id="mc" class="mc" hidden>
+          <h2>Mission Control</h2>
+          <div class="mc-head mc-tools">
+            <span class="mc-sorting mc-head" id="mc-sorting"><label>Sort by <select id="mc-sort">
+              <option value="run">Last run</option>
+              <option value="updated">Last updated</option>
+              <option value="added">Last added</option>
+              <option value="name">Alphabetically</option></select></label>
+            <button type="button" id="mc-reverse" title="Reverse the order"></button></span>
+            <span id="mc-machines" class="muted"></span></div>
+          <div class="mc-head" id="mc-notes" hidden><span id="mc-note" aria-live="polite"></span>
+            <button type="button" id="mc-undo" hidden>Undo</button></div>
+          <p id="mc-none" hidden>No pools found.</p>
+          <div id="mc-pools" class="mc-pools"></div>
+          <section id="mc-add" class="mc-box mc-add" aria-label="Add a pool">
+            <button type="button" id="mc-add-open">+ Add pool</button>
+            <form id="mc-add-form" class="mc-form" hidden>
+              <label>Name <input id="mc-add-name" size="22" maxlength="64" autocomplete="off" placeholder="e.g. cute-large"></label>
+              <label>Build it on <select id="mc-add-where"></select></label>
+              <button type="submit" id="mc-add-go" class="b-primary">Add pool</button>
+              <button type="button" id="mc-add-cancel">Cancel</button>
+              <span id="mc-add-note" aria-live="polite"></span></form>
+          </section>
         </div>
       </div>
     </section>
@@ -608,8 +592,7 @@ aside.side {
         <h2>Build</h2>
         <div id="b-form" class="mc build-form">
           <div class="mc-head">
-            <span class="muted">Into the pool chosen in the TRES bar, or a new one:</span>
-            <input id="b-newpool" placeholder="new pool name" size="16"><button type="button" id="b-create">Create</button>
+            <span id="b-into"></span>
             <span class="b-sep"></span>
             <select id="b-sels"></select><button type="button" id="b-load">Load</button><button type="button" id="b-delete">Delete</button>
             <input id="b-selname" placeholder="save as" size="14"><button type="button" id="b-save">Save</button>
@@ -744,6 +727,52 @@ aside.side {
                 <ol class="q-list" id="q-list-completed" role="listbox" aria-multiselectable="true" aria-label="Completed" tabindex="0"></ol>
                 <div class="q-pager" id="q-pager-completed"></div></section>
             </div>
+            <p id="q-d-note" class="muted" aria-live="polite"></p>
+            <details class="q-fold" id="q-d-run"><summary>Runners and jobs <span id="q-d-run-sum" class="muted"></span></summary>
+              <div id="q-d-place" class="muted"></div>
+              <ul id="q-d-sends" class="mc-events"></ul>
+              <table id="q-d-runners"></table>
+              <div id="q-d-here" class="mc-head" hidden>Start a runner there:
+                <label>cores <input id="q-d-cores" type="number" min="1" value="4" style="width:60px"></label>
+                <button type="button" id="q-d-start">Start</button></div>
+              <div id="q-d-anyway" class="mc-banner" hidden><span id="q-d-anyway-text"></span>
+                <button type="button" id="q-d-anyway-go">Run here anyway</button>
+                <button type="button" id="q-d-anyway-no">Cancel</button></div>
+              <div id="q-d-pbs" hidden>
+                <h3>Jobs</h3>
+                <div id="q-d-usage" class="muted"></div>
+                <div class="mc-head"><label>submit <input id="q-d-submit-n" type="number" value="1" min="1" max="15" style="width:50px"> job(s)</label>
+                  <button type="button" id="q-d-submit">Submit</button></div>
+                <table id="q-d-jobs"></table>
+                <details id="q-d-limits"><summary>Job limits (set by people only)</summary>
+                  <div class="mc-form">
+                    <label><input id="q-d-l-chain" type="checkbox"> chain: each job queues its successor</label>
+                    <label>at most <input id="q-d-l-max" type="number" min="1" max="15" style="width:50px"> jobs</label>
+                    <label>node-hour cap <input id="q-d-l-cap" type="number" step="0.1" min="0.1" style="width:70px"></label>
+                    <label>total cap <input id="q-d-l-total" type="number" step="1" min="1" style="width:70px"></label>
+                    <label>walltime <input id="q-d-l-wall" size="9"></label>
+                    <label>queue <input id="q-d-l-queue" size="9"></label>
+                    <label>select <input id="q-d-l-select" size="14"></label>
+                    <label>cores <input id="q-d-l-cores" type="number" min="1" style="width:60px"></label>
+                    <label>account <input id="q-d-l-account" size="16"></label>
+                    <button type="button" id="q-d-l-save">Save limits</button></div>
+                  <ol id="q-d-l-history" class="mc-events"></ol></details>
+                <div id="q-d-ended" class="muted"></div>
+              </div>
+            </details>
+            <details class="q-fold" id="q-d-live"><summary>Live output <span id="q-d-live-sum" class="muted"></span></summary>
+              <p class="muted">Click a running solve to watch its output.</p>
+              <table id="q-d-running"></table>
+              <div id="q-d-livebox" hidden>
+                <div class="mc-livehead"><strong id="q-d-livetitle"></strong>
+                  <button type="button" id="q-d-liveclose">Close</button></div>
+                <pre id="q-d-liveout"></pre></div>
+            </details>
+            <details class="q-fold" id="q-d-events"><summary>Events <span id="q-d-events-sum" class="muted"></span></summary>
+              <div class="mc-head"><button type="button" id="q-d-alerts">Desktop alerts</button>
+                <span class="muted">a notification when a pool starts or stops, or a runner of this one goes idle, leaves or fails</span></div>
+              <ol id="q-d-eventlist" class="mc-events"></ol>
+            </details>
             <h3>Requests</h3><table id="q-requests"></table>
             <h3>History of the order</h3><ol id="q-history"></ol>
           </div>
@@ -777,6 +806,7 @@ aside.side {
             <div class="r-gridbox"><canvas id="r-grid"></canvas><p id="r-grid-empty" class="muted" hidden>none yet</p></div>
             <pre id="r-log" hidden></pre>
           </div>
+          <div id="r-saved" hidden><h3>Saved reports</h3><ul id="r-reports"></ul><pre id="r-report" hidden></pre></div>
           <div id="r-tip" class="r-tip" hidden></div>
         </div>
       </div>
@@ -903,6 +933,7 @@ aside.side {
 <script src="js/pools.js"></script>
 <script src="js/mission_control.js"></script>
 <script src="js/queue.js"></script>
+<script src="js/pool_details.js"></script>
 <script src="js/build.js"></script>
 <script src="js/results.js"></script>
 <script>

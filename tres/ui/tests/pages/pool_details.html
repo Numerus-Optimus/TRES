@@ -1,0 +1,69 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Queue folds checks</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// The Queue tab's folds (js/pool_details.js) against a fixture pool: closed at first, and then no jobs
+// asked for (they cost a qstat each); the runners still there, a running solve's live output, the
+// events; another pool's, with a colleague's runner; a runner started here; and the saved report, on
+// Results. Run by tres.ui.tests.run (group pool_details).
+
+async function until(pred, ms = 8000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { try { if (await pred()) return true; } catch (e) { /* not yet */ } await T.sleep(80); }
+  return false;
+}
+
+T.main(async () => {
+  Object.keys(localStorage).filter(k => k.startsWith("tres-")).forEach(k => localStorage.removeItem(k));   // a first visit
+  await T.load("#tab=queue");
+  const { w, d } = T;
+  const $ = id => d.getElementById(id);
+  let jobs = 0;
+  const realFetch = w.fetch;
+  w.fetch = (u, o) => { if (/\/pool\/jobs\?/.test(String(u))) jobs++; return realFetch(u, o); };
+  const folds = ["q-d-run", "q-d-live", "q-d-events"];
+  T.check("three folds under the board, closed, each saying what is in it", await until(() => w.tresDetails.status && /\(1 runner\)/.test($("q-d-run-sum").textContent))
+    && folds.every(id => !$(id).open) && /\(1 solve running\)/.test($("q-d-live-sum").textContent) && /since your last visit/.test($("q-d-events-sum").textContent),
+    folds.map(id => $(id).querySelector("summary").textContent));
+  await w.tresPools.tick(false);
+  await w.tresPools.tick(false);
+  T.check("…no jobs asked for while they are", jobs === 0, jobs);
+
+  $("q-d-run").open = true;
+  T.check("Runners and jobs: no PBS here, so a runner can be started; the jobs were asked for", await until(() => !$("q-d-here").hidden) && $("q-d-pbs").hidden && jobs > 0, jobs);
+  const rows = () => [...$("q-d-runners").querySelectorAll("tr")].slice(1).map(r => r.textContent);
+  T.check("…the runners still there (the one that exited is gone)", rows().length === 1 && rows()[0].includes("fixnode.777") && !/exited/.test(rows()[0]), rows());
+  T.check("…where the pool is", /^On workstation: .*\/fx\/pool$/.test($("q-d-place").textContent), $("q-d-place").textContent);
+
+  $("q-d-live").open = true;
+  const run = [...$("q-d-running").querySelectorAll("tr.clickable")];
+  T.check("Live output: the running solve", run.length === 1 && run[0].textContent.includes("fixnode.777/slot-000"));
+  run[0].click();
+  T.check("…clicking it shows its output", await until(() => !$("q-d-livebox").hidden && /OPT/.test($("q-d-liveout").textContent)), $("q-d-liveout").textContent.slice(0, 200));
+  $("q-d-events").open = true;
+  T.check("Events", /idle: test idle/.test($("q-d-eventlist").textContent), $("q-d-eventlist").textContent);
+
+  await fetch("/_tests/hook/new-pool");
+  await w.tresPools.tick(false);
+  const pick = re => { const s = $("pool-select"); s.value = [...s.options].find(o => re.test(o.textContent)).value; s.dispatchEvent(new w.Event("change")); };
+  pick(/^second/);
+  T.check("another pool: its runner, named with its user (a collaborator's), and nothing of the last one", await until(() => /othernode\.888 \(colleague\)/.test($("q-d-runners").textContent)
+    && !/fixnode/.test($("q-d-runners").textContent) && $("q-d-livebox").hidden && !/test idle/.test($("q-d-eventlist").textContent)), $("q-d-runners").textContent);
+  pick(/^fixture/);
+  T.check("and back", await until(() => /fixnode\.777/.test($("q-d-runners").textContent) && !$("q-d-here").hidden));
+  $("q-d-cores").value = "1";
+  $("q-d-start").click();
+  T.check("Start: a runner starts here, logged as the user's", await until(() => /^started .*\.pid\d+ \(1 cores\)/.test($("q-d-note").textContent)
+    && w.tresPage.eventLog.items.some(e => e.type === "runner" && e.value === "started" && e.actor === "user")), $("q-d-note").textContent);
+  T.check("…and does the 4 pending solves", await until(async () => { await w.tresPools.tick(false); return w.tres.state.overview.status.done === 9; }, 25000),
+    w.tres.state.overview.status.done);
+
+  w.tresShell.show("results");
+  const rep = () => $("r-reports").querySelector("button");
+  T.check("Results lists the saved reports", await until(() => !$("r-saved").hidden && rep() && /^fx /.test(rep().textContent)));
+  rep().click();
+  T.check("…clicking one shows its ranking", await until(() => !$("r-report").hidden && /^# Report: fx/.test($("r-report").textContent)));
+  T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
+});
+</script></body></html>

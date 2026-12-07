@@ -25,7 +25,7 @@ if ! ssh -O check "$HOST" 2>/dev/null; then
   exit 1
 fi
 extra=""
-[ -n "$POOLS" ] && extra="--pools-dir '$POOLS'"   # Build's new pools go there too (shared with the group)
+[ -n "$POOLS" ] && extra="--pools-dir '$POOLS'"   # new pools go there too (shared with the group)
 SETUP=${TRES_REMOTE_SETUP:-module load miniforge3/25.3.0}                  # how the cluster's python3 is found
 out=$(ssh -o BatchMode=yes "$HOST" "bash -lc \"cd '$CHECKOUT' && $SETUP && \
   python3 -m tres.ui.serve --socket --ensure --json --no-llm --public-port $PORT $extra\"")

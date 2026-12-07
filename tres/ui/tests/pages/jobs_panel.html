@@ -3,9 +3,11 @@
 <script src="harness.js"></script>
 <script>
 "use strict";
-// Mission Control's Jobs panel on a PBS machine (the fake PBS; jobs stay queued): the limits as
+// A PBS machine (the fake PBS; jobs stay queued). On the Queue tab, Runners and jobs: the limits as
 // the machine's settings give them, a person changing them (a new version, in the history),
-// submitting a job, a second one refused by the limit, stopping it now; no "start a runner here".
+// submitting a job, a second one refused by the limit, stopping it now; no "start a runner there".
+// On Mission Control, Run: what it costs first, then a job; the pool is queued; with a job there
+// already, Run only lifts the pause.
 // Run by tres.ui.tests.run (group jobs_panel).
 
 async function until(pred, ms = 10000) {
@@ -15,32 +17,63 @@ async function until(pred, ms = 10000) {
 }
 
 T.main(async () => {
-  await T.load("");
+  await T.load("#tab=queue");
   const { w, d } = T;
   const $ = id => d.getElementById(id);
-  const M = w.tresMission;
-  T.check("the Jobs panel, on a PBS machine (no runner here)", await until(async () => { await M.loadJobs(); return M.jobs && !$("mc-pbs").hidden; })
-    && $("mc-here").hidden, M.jobs);
-  T.check("the usage line: limits from the machine's settings", /0\.00 of 5 node hours .* at most 2 job\(s\) at once; 00:10:00 each in debug .*chaining off/.test($("mc-usage").textContent),
-    $("mc-usage").textContent);
-  $("mc-limits").open = true;
-  $("mc-l-max").value = "1";
-  $("mc-l-save").click();
-  T.check("a person changes the limits: version 1, in the history, via the page", await until(() => /job limits: version 1/.test($("mc-note").textContent)
-    && /v1 .* via page: /.test($("mc-l-history").textContent)), [$("mc-note").textContent, $("mc-l-history").textContent]);
-  $("mc-submit").click();
-  T.check("submit: the job, queued, in the table", await until(() => /^submitted \d+\.fake/.test($("mc-note").textContent)
-    && /\d+\.fake\s*Q/.test($("mc-jobs").textContent)), [$("mc-note").textContent, $("mc-jobs").textContent]);
-  $("mc-submit").click();
-  T.check("a second job is refused by the limit", await until(() => /at most 1 at once/.test($("mc-note").textContent)
-    && $("mc-note").classList.contains("bad")), $("mc-note").textContent);
-  const stop = [...$("mc-jobs").querySelectorAll("button")].find(b => b.textContent === "Stop now");
+  const M = w.tresDetails;
+  await until(() => w.tres.state.overview);
+  $("q-d-run").open = true;
+  T.check("the jobs, on a PBS machine (no runner there)", await until(() => M.jobs && !$("q-d-pbs").hidden) && $("q-d-here").hidden, M.jobs);
+  T.check("the usage line: limits from the machine's settings", /0\.00 of 5 node hours .* at most 2 job\(s\) at once; 00:10:00 each in debug .*chaining off/.test($("q-d-usage").textContent),
+    $("q-d-usage").textContent);
+  $("q-d-limits").open = true;
+  $("q-d-l-max").value = "1";
+  $("q-d-l-save").click();
+  T.check("a person changes the limits: version 1, in the history, via the page", await until(() => /job limits: version 1/.test($("q-d-note").textContent)
+    && /v1 .* via page: /.test($("q-d-l-history").textContent)), [$("q-d-note").textContent, $("q-d-l-history").textContent]);
+  $("q-d-submit").click();
+  T.check("submit: the job, queued, in the table", await until(() => /^submitted \d+\.fake/.test($("q-d-note").textContent)
+    && /\d+\.fake\s*Q/.test($("q-d-jobs").textContent)), [$("q-d-note").textContent, $("q-d-jobs").textContent]);
+  $("q-d-submit").click();
+  T.check("a second job is refused by the limit", await until(() => /at most 1 at once/.test($("q-d-note").textContent)
+    && $("q-d-note").classList.contains("bad")), $("q-d-note").textContent);
+  const stop = [...$("q-d-jobs").querySelectorAll("button")].find(b => b.textContent === "Stop now");
   stop.click();
-  T.check("stop it now: its row goes", await until(async () => { await M.loadJobs(); return !/\d+\.fake/.test($("mc-jobs").textContent); }),
-    $("mc-jobs").textContent);
-  T.check("…and it is listed as ended", /1 ended job\(s\)/.test($("mc-ended").textContent), $("mc-ended").textContent);
+  T.check("stop it now: its row goes", await until(async () => { await M.loadJobs(true); return !/\d+\.fake/.test($("q-d-jobs").textContent); }),
+    $("q-d-jobs").textContent);
+  T.check("…and it is listed as ended", /1 ended job\(s\)/.test($("q-d-ended").textContent), $("q-d-ended").textContent);
   const ev = w.tresPage.eventLog.items.filter(e => ["job", "limits"].includes(e.type));
   T.check("the user's job actions are in the event log", ev.length === 3 && ev.every(e => e.actor === "user"), ev.map(e => [e.type, e.value]));
+  // ---- Run, on the pool's box ----
+  await fetch("/_tests/hook/runner-gone");
+  w.tresShell.show("home");
+  await w.tresPools.tick(false);
+  const b = w.tresMission.box(w.tres.refText(w.tres.state.pools[0].ref));
+  const button = act => b.el.querySelector(`[data-act="${act}"]`), asked = t => [...b.ask.querySelectorAll("button")].find(x => x.textContent === t);
+  await w.tres.queue.order({ pool: b.ref, op: "pause" }, { via: "page" });
+  T.check("a pool with no runner, paused: Run… (a job, so it asks first; no cores here)", await until(() => b.status.textContent === "Paused" && button("run")
+    && button("run").textContent === "Run…") && !b.el.querySelector("[data-cores]"), [b.status.textContent, b.acts.textContent]);
+  button("run").click();
+  T.check("Run…: what it costs, from the pool's limits", await until(() => asked("Submit"))
+    && /job: up to 0\.17 node hours \(00:10:00 each, debug\); \d\.\d\d of this pool's 5 used\./.test(b.ask.textContent), b.ask.textContent);
+  const n = b.ask.querySelector("input");
+  n.value = "3";
+  n.dispatchEvent(new w.Event("input"));
+  T.check("…of as many as asked", /jobs: up to 0\.50 node hours/.test(b.ask.textContent), b.ask.textContent);
+  n.value = "1";
+  n.dispatchEvent(new w.Event("input"));
+  asked("Submit").click();
+  T.check("Submit: the pause is lifted and the job submitted; the box says queued", await until(() => /^Submitted \d+\.fake/.test(b.msg.textContent) && b.status.textContent === "Queued")
+    && !w.tres.state.pools[0].tally.pause, [b.msg.textContent, b.status.textContent]);
+  button("delete").click();
+  asked("Move to trash").click();
+  T.check("…it cannot be deleted while its job is queued", await until(() => /in use: job \d+\.fake is queued or running/.test(b.msg.textContent)), b.msg.textContent);
+  button("pause").click();
+  T.check("Pause", await until(() => b.status.textContent === "Paused"));
+  await until(() => button("run"));
+  button("run").click();
+  T.check("Run, with a job there already: no second one, the pause is lifted", await until(() => /^It already has 1 job: \d+\.fake/.test(b.msg.textContent) && b.status.textContent === "Queued"),
+    [b.msg.textContent, b.status.textContent]);
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
 });
 </script></body></html>

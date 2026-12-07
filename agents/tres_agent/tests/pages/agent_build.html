@@ -18,7 +18,7 @@ T.main(async () => {
   const { w, d } = T;
   const A = () => w.tresAgent;
   const waitIdle = async (ms = 20000) => { const end = Date.now() + ms; await T.sleep(20); while (A().busy && Date.now() < end) await T.sleep(20); return !A().busy; };
-  T.check("the page found the pool", await until(() => w.tresMission.status && w.tres.pools.current()));
+  T.check("the page found the pool", await until(() => w.tres.state.overview && w.tres.pools.current()));
   T.check("Build's tools wait for the skill", !A().toolDefs().some(t => t.function.name === "build_add"));
   const commands = [...w.tres.commands.keys()];
   const covered = new Set(w.tresAgentTools.map(t => t.command));
@@ -112,6 +112,33 @@ T.main(async () => {
     && tr.duplicates > 0 && tr.reason === "not read", r2.inactive);
   T.check("why, on the graph: TR_radius focused", w.tresGraph.view().focus === "TR_radius", w.tresGraph.view().focus);
   T.check("logged as the agent's", w.tresPage.eventLog.items.some(e => e.type === "build-vary" && e.actor === "agent"));
+
+  // a pool deleted on the user's word, then brought back
+  const scrap = await w.tres.pools.create({ name: "scrap" }, { via: "page" });
+  const ref = `local:${scrap.key}`;
+  const last = msgs => JSON.parse(msgs.filter(m => m.role === "tool").at(-1).content);
+  const listed = () => w.tres.state.pools.some(x => x.name === "scrap");
+  let gone = false;
+  const fake4 = w.fakeAdapter((messages, n) => {
+    if (n === 1) return { content: "", tool_calls: [{ name: "use_skill", arguments: { name: "jobs" } }] };
+    if (n === 2) return { content: "", tool_calls: [{ name: "list_pools", arguments: {} }] };
+    if (n === 3) return { content: "", tool_calls: [{ name: "delete_pool", arguments: { pool: ref } }] };
+    if (n === 4) return { content: "", tool_calls: [{ name: "delete_pool", arguments: { pool: ref, name: "fixture" } }] };
+    if (n === 5) return { content: "", tool_calls: [{ name: "delete_pool", arguments: { pool: ref, name: "scrap" } }] };
+    if (n === 6) { gone = !listed(); const r = last(messages); return { content: "", tool_calls: [{ name: "restore_pool", arguments: { machine: r.machine, trash: r.trash } }] }; }
+    return { content: "It is back." };
+  });
+  A().useAdapter(fake4, "fake-model");
+  d.getElementById("chat-input").value = "delete the pool scrap; no, bring it back";
+  d.getElementById("chat-form").requestSubmit();
+  T.check("the delete turn ends", await waitIdle());
+  const lp = last(fake4.calls[2].messages), mine4 = lp.pools.find(x => x.name === "scrap"), fx = lp.pools.find(x => x.name === "fixture");
+  T.check("list_pools: each pool's machine, status, unique solves and outcomes", mine4 && mine4.status === "empty" && mine4.machine === "local" && mine4.pool === ref
+    && fx.solves > 9 && fx.outcomes.solved === 5 && lp.current === ref && lp.machines[0].label === "workstation", [mine4, fx]);
+  T.check("delete_pool needs the pool's name, and the right one", /name is required/.test(last(fake4.calls[3].messages).error || "")
+    && /is called scrap, not fixture/.test(last(fake4.calls[4].messages).error || ""), [last(fake4.calls[3].messages), last(fake4.calls[4].messages)]);
+  T.check("…deleted, then brought back; both logged as the agent's", gone && listed() && last(fake4.calls[6].messages).pool === ref
+    && ["delete", "restore"].every(t => w.tresPage.eventLog.items.filter(e => e.type === t && e.actor === "agent").length === 1), last(fake4.calls[6].messages));
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
 });
 </script></body></html>

@@ -96,7 +96,7 @@ class PoolIndex:
         self.pbs = pbs or None                           # this machine's PBS settings: jobs, not local runners
         self.default_root = str(Path(default).expanduser().resolve()) if default else None
         self.roots = [Path(r) for r in ([REPO_ROOT / "pools"] if roots is None else roots)]
-        self.create_dir = Path(create_dir) if create_dir else None    # where new pools go (Build)
+        self.create_dir = Path(create_dir) if create_dir else None    # where new pools go
         self._apis: collections.OrderedDict[str, PoolApi] = collections.OrderedDict()
         self._lock = threading.Lock()
         self._tallies: dict = {}                         # key -> (which pool, its Tally)
@@ -241,7 +241,7 @@ class PoolIndex:
             return self._apis[key]
 
     def create(self, body) -> dict:
-        """A new pool (Build's "new pool"), in create_dir, linked to this machine's UNO; shared with
+        """A new pool (Mission Control's "Add pool"), in create_dir, linked to this machine's UNO; shared with
         its group when create_dir is a setgid folder (a project directory)."""
         from tres.core.utils import select_uno_bin
         from tres.ui import settings

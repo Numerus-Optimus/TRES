@@ -93,13 +93,13 @@ const tres = (() => {
         return { pools: list, default: refText(state.defaultPool), machines: state.machines };
       }),
     current: () => state.pool,
-    choose: command("pools", "choose", "Show this pool on every tab (Mission Control, Queue, ...).",
+    choose: command("pools", "choose", "Make this the current pool: the one Build, Queue and Results show.",
       async ({ pool } = {}, { via = "page" } = {}) => {
         const r = parseRef(pool);
         if (!r) throw new Error("give a pool (machine:key)");
         if (state.pools.length && !poolInfo(r)) throw new Error(`no pool ${refText(r)}; list_pools shows them`);
         const changed = !sameRef(r, state.pool);
-        state.pool = r;
+        if (changed) state.pool = r;             // (the same one again is no news to the views)
         try { localStorage.setItem(POOL_KEY, refText(r)); } catch (e) { /* private window */ }
         if (changed) {
           const info = poolInfo(r);
@@ -148,6 +148,25 @@ const tres = (() => {
         await pools.list();
         emit("changed", r);
         return d;
+      }),
+    trash: command("pools", "trash", "Delete a pool (named, never the chosen one by default): its whole folder moves to the trash beside it; nothing is erased, and restore brings it back. Refused while a runner or a job uses it.",
+      async ({ pool, name } = {}, { via = "page" } = {}) => {
+        const r = pool ? parseRef(pool) : null, info = r && poolInfo(r);
+        if (!info) throw new Error("say which pool to delete (machine:key)");
+        if (name !== undefined && name !== info.name) throw new Error(`${refText(r)} is called ${info.name}, not ${name}`);
+        const d = await api(`/api/m/${encodeURIComponent(r.machine)}/pools/trash`, { method: "POST", body: { key: r.key, name: info.name, via } });
+        log("delete", { value: info.name, pool: refText(r) }, via);
+        await pools.list();
+        emit("changed", r);
+        return { name: d.name, machine: r.machine, trash: d.trash, path: d.path };
+      }),
+    restore: command("pools", "restore", "Bring a deleted pool back from the trash, as it was (machine and trash: what deleting it returned).",
+      async ({ machine = "local", trash } = {}, { via = "page" } = {}) => {
+        const d = await api(`/api/m/${encodeURIComponent(machine)}/pools/restore`, { method: "POST", body: { trash, via } });
+        log("restore", { value: d.name, pool: `${machine}:${d.key}` }, via);
+        await pools.list();
+        emit("changed", { machine, key: d.key });
+        return { name: d.name, pool: `${machine}:${d.key}` };
       }),
   };
 
@@ -257,6 +276,7 @@ const tres = (() => {
     add: command("build", "add", "Add the work (the form, or a spec) to a pool, with a tag: to the Queue (runners start it by themselves) or to Stage (held until moved into the Queue).",
       async ({ pool, spec, key, to = "queue" } = {}, { via = "page" } = {}) => {
         const r = parseRef(pool), sp = spec || (await build.form());
+        if (!r) throw new Error("no pool to add the work to: add one on Mission Control");
         if (!["queue", "stage"].includes(to)) throw new Error("to is stage or queue");
         const m = state.machines.find(x => x.name === r.machine);
         if (to === "stage" && m && m.reachable !== false && !(m.features || []).includes("stage"))
@@ -451,6 +471,8 @@ registerEventDescriber("job", e => `${e.value} PBS job(s) ${(e.jobs || []).join(
 registerEventDescriber("limits", e => `changed the job limits of ${e.pool}: ${e.value} (version ${e.version})`);
 registerEventDescriber("send", e => `sent the work of ${e.from} to ${e.to} (${e.value}): ${e.requests} request(s), ${e.solves} solves`
   + `${e.created ? ", a new pool there" : ", into the pool it was sent to before"}${e.pushed ? `; ${e.pushed} problem file(s) pushed` : ""}`);
+registerEventDescriber("delete", e => `deleted the pool ${e.value} (${e.pool}; it is in the trash)`);
+registerEventDescriber("restore", e => `brought the pool ${e.value} back from the trash (${e.pool})`);
 registerEventDescriber("create", e => `created the pool ${e.value} (${e.pool})${e.shared ? ", shared with its group" : ""}`);
 registerEventDescriber("selection", e => `${e.value} the Build selection ${e.name}`);
 registerEventDescriber("build-graph", e => `showed the Build form's options on the graph: ${(e.ids || []).join(", ")}`);

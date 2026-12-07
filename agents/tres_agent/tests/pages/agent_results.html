@@ -18,7 +18,7 @@ T.main(async () => {
   const { w, d } = T;
   const A = () => w.tresAgent;
   const waitIdle = async (ms = 20000) => { const end = Date.now() + ms; await T.sleep(20); while (A().busy && Date.now() < end) await T.sleep(20); return !A().busy; };
-  T.check("the page found the pool", await until(() => w.tresMission.status && w.tres.pools.current()));
+  T.check("the page found the pool", await until(() => w.tres.state.overview && w.tres.pools.current()));
   T.check("Results tools wait for the skill", !A().toolDefs().some(t => t.function.name === "results_ranking"));
   const tr = msgs => msgs.filter(m => m.role === "tool").map(m => JSON.parse(m.content));
   const fake = w.fakeAdapter((messages, n) => {

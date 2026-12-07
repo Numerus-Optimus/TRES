@@ -85,17 +85,22 @@ const tresAgentDef = (() => {
 
   const poolTools = [
     tool("list_pools", "pools.list", "read",
-      "Every solve pool the page can show (on every machine the helper reaches): its key, name, state (running, stopped, not run yet), runners alive and progress; and which one is chosen.",
+      "Every solve pool the page can show, on every machine it reaches, as Mission Control's boxes do: its name and machine; status (running, paused, stopping, stopped, completed, queued = a job waits, staged = only held-back work is left, ready = not started, empty = no work yet); its unique solves (problem × configuration), how many finished, the outcome counts, how many are still to run, in Stage or to run again; runners alive; when it was made, last run and last changed. And the current pool, and the machines.",
       obj({}), async () => {
         const d = await tres.pools.list();
-        return { chosen: tres.refText(tres.pools.current()), pools: d.pools.map(x => ({ pool: tres.refText(x.ref), name: x.name,
-          state: x.state, runners_alive: x.alive, done: x.done, pending: x.pending, parked: x.parked, path: x.path })) };
+        return { current: tres.refText(tres.pools.current()),
+          machines: d.machines.map(m => ({ name: m.name, label: m.label || m.name, reachable: m.reachable !== false, runs_jobs: m.pbs })),
+          pools: d.pools.map(x => Object.assign({ pool: tres.refText(x.ref), name: x.name, machine: x.ref.machine,
+            status: x.unreachable ? "unreachable" : x.status || x.state, runners_alive: x.alive, made: x.created, last_run: x.last_run, last_changed: x.updated },
+          x.tally ? { solves: x.tally.solves, problems: x.tally.problems, configurations: x.tally.configs, finished: x.tally.finished,
+            outcomes: x.tally.outcomes, to_run: x.tally.to_run, in_stage: x.tally.staged, to_run_again: x.tally.again } : {},
+          x.sent ? { work_sent_to: `${x.sent.machine}:${x.sent.name}` } : {}, { path: x.path })) };
       }),
     tool("pool_overview", "pools.overview", "read",
-      "What Mission Control shows for a pool: progress, outcome counts, runners, its order (tiers, parked, pause, stop), its requests with their progress, the running solves, what runs next, recent events, saved reports.",
+      "One pool in detail: progress, outcome counts, runners, its order (tiers, parked, pause, stop), its requests with their progress, the running solves, what runs next, recent events, saved reports (on the page: the Queue tab and the folds under its board; reports on Results).",
       obj({ pool: POOL }), async a => { const r = poolOf(a); return compactOverview(await tres.pools.overview({ pool: r }), r); }),
     tool("choose_pool", "pools.choose", "pool",
-      "Choose the pool every tab shows (as the user does with the switcher in the TRES bar).",
+      "Make a pool the current one, which Build, Queue and Results show (as the user does with Current Pool in the TRES bar, or by clicking its box on Mission Control).",
       obj({ pool: POOL }, ["pool"]), async a => tres.pools.choose({ pool: a.pool }, AGENT)),
     tool("show_tab", "page.show", "pool",
       "Bring a tab forward: home (Mission Control), build, queue, results or graph (UNO options). Graph actions bring the graph forward by themselves.",
@@ -296,6 +301,13 @@ const tresAgentDef = (() => {
       "Create a new pool on a machine (default: the chosen pool's; in a project folder, shared with the project's group) and choose it.",
       obj({ name: str("The pool's name (letters, digits, . _ -)."), machine: str("The machine (list_pools names them; local is this one).") }, ["name"]),
       async a => tres.pools.create({ name: a.name, machine: a.machine }, AGENT), "build"),
+    tool("delete_pool", "pools.trash", "pool",
+      "Delete a pool: its whole folder, results included, moves to the trash beside it (nothing is erased; restore_pool brings it back). Only when the user asked to delete that pool; if it is not certain which one they mean, ask. Refused while a runner or a job uses it (pause or stop it first, if they want that).",
+      obj({ pool: str("The pool, machine:key (list_pools)."), name: str("Its name, as the user said it (checked against the pool).") }, ["pool", "name"]),
+      async a => tres.pools.trash({ pool: a.pool, name: a.name }, AGENT), "jobs"),
+    tool("restore_pool", "pools.restore", "pool", "Bring back a pool deleted in this conversation, as it was.",
+      obj({ machine: str("The machine (delete_pool returned it)."), trash: str("The trash key delete_pool returned.") }, ["machine", "trash"]),
+      async a => tres.pools.restore({ machine: a.machine, trash: a.trash }, AGENT), "jobs"),
     tool("push_missing_problems", "build.push_missing", "pool",
       "Send the problem files a far machine's dry run says it is missing, from this machine (through the user's ssh connection). Give their paths (problem_list).",
       obj({ machine: str("The far machine (default: the chosen pool's)."), paths: strs("The problem files, repo-relative (problems/...).") }, ["paths"]),
@@ -364,11 +376,11 @@ const tresAgentDef = (() => {
     else {
       const info = tres.poolInfo(r) || {};
       const p = (s && s.priority) || {};
-      lines.push(`Chosen pool: ${info.name || r.key} (${tres.refText(r)}), ${info.state || "state unknown"}`
+      lines.push(`Chosen pool: ${info.name || r.key} (${tres.refText(r)}), ${info.status || info.state || "state unknown"}`
         + (s ? `; ${s.done} of ${s.attempts} solves done, ${s.pending} to go${s.parked ? `, ${s.parked} held back (${s.staged || 0} in Stage)` : ""}; ${s.alive} runner(s) alive; order version ${p.version || 0}`
           + `${p.pause ? ", PAUSED" : ""}${p.stop ? ", STOP" : ""}` : ""));
       const others = tres.state.pools.filter(x => !tres.sameRef(x.ref, r));
-      if (others.length) lines.push(`Other pools: ${others.slice(0, 6).map(x => `${x.name} (${tres.refText(x.ref)}, ${x.state})`).join("; ")}`);
+      if (others.length) lines.push(`Other pools: ${others.slice(0, 6).map(x => `${x.name} (${tres.refText(x.ref)}, ${x.unreachable ? "unreachable" : x.status || x.state})`).join("; ")}`);
     }
     const down = (tres.state.machines || []).filter(m => m.reachable === false);
     if (down.length) lines.push(`Machines not reachable now: ${down.map(m => `${m.name} (${m.error || "no answer"})`).join("; ")}`);
@@ -408,6 +420,9 @@ const tresAgentDef = (() => {
       case "show_build_on_graph": return a.option ? `showed on the graph why UNO ignores ${a.option}` : "showed the Build options on the graph";
       case "build_vary": return `varied in Build: ${(a.options || []).map(x => (typeof x === "string" ? x : Object.keys(x)[0])).join(", ") || "nothing"}${(a.remove || []).length ? `; removed ${a.remove.join(", ")}` : ""}`;
       case "create_pool": return `created the pool ${a.name}${a.machine ? ` on ${a.machine}` : ""}`;
+      case "delete_pool": return `moved the pool ${a.name || a.pool} to the trash`;
+      case "restore_pool": return "brought a pool back from the trash";
+      case "send_pool": return `sent the pool's work to ${a.to}`;
       case "push_missing_problems": return `pushed ${(a.paths || []).length} problem file(s)${a.machine ? ` to ${a.machine}` : ""}`;
       case "jobs_status": return `looked at the jobs${where}`;
       case "results_groups": return "listed the result groups";
