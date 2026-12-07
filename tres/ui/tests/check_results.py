@@ -63,6 +63,17 @@ def run(ctx) -> Checks:
             st, cell = api("GET", f"/api/pool/results-cell?config={ids[0]}&problem=ra")
             st2, lg = api("GET", f"/api/pool/log?attempt={cell.get('attempt', '')}")
             c("a cell's attempt, and its log", st == 200 and st2 == 200 and "Optimization status" in lg["logs"][0]["text"], (cell, st2))
+            f = next(iter(pool.path("results.d").glob("*.csv")))
+            with open(f, newline="") as fh:
+                row = next(r for r in csv.DictReader(fh))
+            newer = pool.path("results.d", "zz.1.csv")
+            with open(newer, "w", newline="") as fh:
+                w = csv.DictWriter(fh, fieldnames=list(row))
+                w.writeheader()
+                w.writerow({**row, "round": "29990101_000000", "attempt": row["solve"] + "@29990101_000000", "rewritten": "globalization_strategy;hessian_model"})
+            st, rr = api("GET", "/api/pool/results-ranking")
+            c("a solve whose strategies UNO rewrote is counted as such", st == 200 and [r["n_rewritten"] for r in rr["rows"] if r["config_id"] == row["config_id"]] == [1], rr["rows"])
+            newer.unlink()
             st, d = api("GET", "/api/pool/results-ranking?time_source=bogus")
             c("a bad time source is refused", st == 400, d)
             pool.add_request(make_problems(tmp / "probs2", ["rz"]), CFGS[:1], tags=["r2"])

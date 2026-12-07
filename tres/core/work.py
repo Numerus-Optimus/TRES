@@ -469,7 +469,7 @@ class Work:
         if not self.slim:
             return row
         g = row.get
-        return Done(sys.intern(g("category") or ""), g("rewritten") == "True", _num(g("cpu_time")),
+        return Done(sys.intern(g("category") or ""), bool(g("rewritten")), _num(g("cpu_time")),
                     _num(g("solve_time")), _num(g("wall_time")), _num(g("proc_cpu_time")), g("finished") or "",
                     sys.intern(g("node") or ""), sys.intern(g("job") or ""))
 

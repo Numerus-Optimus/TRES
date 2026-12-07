@@ -65,7 +65,7 @@ class Group:
                                    solve_time=_num(row.get("solve_time")), wall_time=_num(row.get("wall_time")))
                       for s in TIME_SOURCES)
         cat = row.get("category") if row.get("category") in CODE else "crash"
-        cell = (rnd, row.get("attempt"), cat, row.get("rewritten") in ("1", "True"), times)
+        cell = (rnd, row.get("attempt"), cat, bool(row.get("rewritten")), times)       # (it names what UNO rewrote)
         if old is not None:
             self._apply(cid, old, -1)
         else:
