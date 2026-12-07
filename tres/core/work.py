@@ -16,6 +16,7 @@ small pools, and for the checks. Above BY_HAND solves they refuse. Stdlib only.
 from __future__ import annotations
 
 import csv
+import itertools
 import json
 import sys
 from collections.abc import Mapping
@@ -23,7 +24,7 @@ from collections.abc import Mapping
 from . import bits
 from .bits import NONE, Mask
 from .configs import Configs
-from .pool import Done, Pool, PoolError, _complete_lines, _num, solve_id
+from .pool import Done, Pool, PoolError, _complete_lines, _num, slot_id, solve_id
 
 BY_HAND = 300_000             # more solves than this are never made into records
 FIND_MAX = 1_000_000          # an id of a pool of format 1 is found by making them all, up to this many
@@ -86,7 +87,7 @@ class Round:
 
 
 class Slot:
-    __slots__ = ("sha", "skey", "repeat", "rounds", "named", "all", "ids")
+    __slots__ = ("sha", "skey", "repeat", "rounds", "named", "all", "ids", "id")
 
     def __init__(self, sha: str, skey: str, repeat: int):
         self.sha, self.skey, self.repeat = sha, skey, repeat
@@ -94,6 +95,7 @@ class Slot:
         self.named: list = []                # (the request's place in Work.requests, its configurations)
         self.all = NONE                      # every configuration asked for, in any round
         self.ids: dict = {}                  # number -> solve id (pools of format 1: a hash, made once)
+        self.id = None                       # the first half of its solves' ids (format 2)
 
     def round(self, name: str) -> Round | None:
         return next((r for r in self.rounds if r.name == name), None)
@@ -177,6 +179,8 @@ class Work:
         self.configs = Configs()             # id -> {"label", "options", "preset_match"}
         self.settings: dict = {}             # key -> {"uno", "build", "time_limit", "threads"}
         self.slots: dict = {}                # (sha, settings key, repeat) -> Slot
+        self._by_id: dict = {}               # Slot.id -> Slot (format 2)
+        self.fmt = 1
         self.requests: list[Request] = []
         self.request_ids: list = []
         self._request_seen: set = set()      # the same ids, for membership (a list was quadratic)
@@ -207,6 +211,8 @@ class Work:
             self.read_results()
             return max(1, n)
         new = 0
+        if not self.requests and self.pool.exists:
+            self.fmt = self.pool.format
         for f in self.pool.request_files():
             if f.stem in self._request_seen:
                 continue
@@ -309,6 +315,10 @@ class Work:
             part = self._asks(slot, req, mask, memo)
             if slot is None:
                 slot = self.slots[key] = Slot(sha, skey, repeat)
+                if self.fmt >= 2:
+                    slot.id = slot_id(sha, skey, repeat)
+                    if self._by_id.setdefault(slot.id, slot) is not slot:
+                        raise PoolError(f"two problems of this pool have the same short id ({slot.id}): put one of them into another pool")
             slot.named.append((no, mask))
             me.solves += mask.count
             if not part.count:
@@ -354,11 +364,13 @@ class Work:
                 rd = slot.round(req["round"])
                 if not req.get("again") or (rd is not None and n in rd.asked):
                     continue
-            out.append(solve_id(p["sha1"], c["options"], skey, r))
+            out.append(solve_id(p["sha1"], c["options"], skey, r, self.fmt))
         return out
 
     # ---- solves and their ids ----
     def sid(self, slot: Slot, n: int) -> str:
+        if self.fmt >= 2:
+            return slot.id + self.configs.cid(n)
         s = slot.ids.get(n)
         if s is None:
             s = slot.ids[n] = sys.intern(solve_id(slot.sha, self.configs.at(n)["options"], slot.skey, slot.repeat))
@@ -367,6 +379,9 @@ class Work:
 
     def place(self, sid: str):
         """(Slot, configuration number) of a solve, or None if the pool has no such solve."""
+        if self.fmt >= 2:
+            slot, n = self._by_id.get(sid[:12]), self.configs.number(sid[12:])
+            return (slot, n) if slot is not None and n is not None and n in slot.all else None
         hit = self._ids.get(sid)
         if hit is None and self._ids_at != len(self.requests) and self.n_solves <= FIND_MAX:
             for s in self.slots.values():
@@ -496,7 +511,8 @@ class Work:
             if size <= off:
                 continue
             state = {"tail": size - off}
-            rows = csv.reader(_complete_lines(f, off, size, state))   # streamed, a block at a time
+            lines = _complete_lines(f, off, size, state)              # streamed, a block at a time
+            rows = csv.reader(lines)
             if f not in self._headers:
                 first = next(rows, None)
                 if first is None:
@@ -504,6 +520,11 @@ class Work:
                 self._headers[f] = (first, self._columns(first))
             header, (ia, say) = self._headers[f]
             width = len(header)
+            if self.fmt >= 2 and self.bits and ia == 0 and on_row is None:
+                new_rows += self._first_column(lines, width)
+                self._offsets[f] = size - state["tail"]
+                continue
+            say = None if self.fmt >= 2 else say
             for vals in rows:
                 if len(vals) != width or ia is None or not vals[ia]:
                     continue
@@ -517,8 +538,7 @@ class Work:
                 said = tuple(vals[i] for i in say) if say else None
                 p = self._row_place(said) if say else self.locate(a)
                 if p is None:                     # no request names it (yet)
-                    if a not in self._orphans and len(self._orphans) < ORPHANS_MAX:
-                        self._orphans[sys.intern(a)] = (said, None if self.bits else self._record(row))
+                    self._orphan(a, said, None if self.bits else self._record(row))
                 elif p[0].mark(p[1]):
                     self.n_done += 1
                     a = sys.intern(a) if not self.bits else a
@@ -535,6 +555,40 @@ class Work:
         if self.n_done != before:
             self.version += 1
         return new_rows
+
+    def _orphan(self, attempt: str, said, record) -> None:
+        if attempt not in self._orphans and len(self._orphans) < ORPHANS_MAX:
+            self._orphans[sys.intern(attempt)] = (said, record)
+
+    def _first_column(self, lines, width: int) -> list:
+        """Rows of which only the attempt matters (a runner's): several times as fast. A line counts only if
+        it is a whole row: one with quotes goes to the csv reader, with the lines it may go on over."""
+        commas, new = width - 1, []
+        mine, locate = self._mine, self.locate
+        for line in lines:
+            if '"' in line:
+                vals = next(csv.reader(itertools.chain([line], lines)), [])
+                if len(vals) != width:
+                    continue
+                a = vals[0]
+            elif line.count(",") != commas:
+                continue
+            else:
+                a = line[:line.index(",")]
+            if not a:
+                continue
+            if a in mine:
+                mine.discard(a)
+                continue
+            p = locate(a)
+            if p is None:
+                self._orphan(a, None, None)
+            elif p[0].mark(p[1]):
+                self.n_done += 1
+                new.append(a)
+            else:
+                self.duplicates[a] = self.duplicates.get(a, 0) + 1
+        return new
 
     @staticmethod
     def _columns(header: list):

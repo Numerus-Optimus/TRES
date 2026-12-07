@@ -22,7 +22,7 @@ from pathlib import Path
 from tres.core.pool import RESULT_COLUMNS, Pool, Work, config_id, config_label, iso, write_atomic
 from tres.core.search_space import all_configs, match_preset
 
-RECIPE = {"version": 2, "problems": 727, "split": 600, "done": 100_000, "seed": 11}
+RECIPE = {"version": 3, "problems": 727, "split": 600, "done": 100_000, "seed": 11}
 # TRES_SYNTH_CACHE moves it (e.g. to node-local /tmp on a cluster's login node)
 CACHE = Path(os.environ.get("TRES_SYNTH_CACHE") or Path(__file__).resolve().parent / ".cache") / "synth-pool"
 CATEGORIES = [("solved", 0.80), ("unsolved", 0.08), ("timeout", 0.05), ("invalid", 0.05), ("crash", 0.02)]

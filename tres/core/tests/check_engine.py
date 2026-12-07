@@ -38,6 +38,9 @@ class RandomPool:
     def __init__(self, root: Path, problems: list, seed: int):
         self.rng = random.Random(seed)
         self.pool = Pool.init(root, seed=seed, share="private")
+        fmt = 1 + seed % 2                                          # pools of both formats
+        self.pool.path("pool.json").write_text(json.dumps({**self.pool.meta(), "format": fmt}))
+        oracle.solve_id = lambda *a: pool_mod.solve_id(*a, fmt)     # (the old engine knows only format 1)
         self.pool.path("uno.d", "2.9.3.json").write_text(json.dumps(
             {"label": "2.9.3", "version": "2.9.3", "bin": "/bin/true", "build": BUILD, "added": "x"}))
         self.problems = problems                                    # (path, name, sha)
@@ -88,6 +91,8 @@ class RandomPool:
             out = csv.DictWriter(fh, fieldnames=RESULT_COLUMNS, restval="", extrasaction="ignore")
             if new:
                 out.writeheader()
+            if r.random() < .15 and todo:                           # a runner killed while it wrote a row, and back
+                fh.write(f"{todo[0]},x,y" + r.choice(["", ',"half a ']))
             for a in todo:
                 sid, rnd = w.attempts[a]
                 s = w.solves[sid]
@@ -95,7 +100,7 @@ class RandomPool:
                 self.t += 1
                 row = {"attempt": a, "solve": sid, "round": rnd, "repeat": s["repeat"], "problem": w.problems[s["problem"]]["name"],
                        "problem_sha": s["problem"], "config_id": s["config"], "uno_build": st["build"], "time_limit": st["time_limit"], "threads": st["threads"],
-                       "cpu_model": "Some, CPU", "core_kind": "uniform", "node": f"n{self.node}", "job": str(self.node),
+                       "cpu_model": self.rng.choice(["Some, CPU", "Some CPU"]), "core_kind": "uniform", "node": f"n{self.node}", "job": str(self.node),
                        "started": "x", "finished": f"2026-12-06T00:{self.t // 60 % 60:02d}:{self.t % 60:02d}Z", "category": r.choice(CATS),
                        "detail": "two\nlines" if r.random() < .02 else "", "wall_time": round(r.random(), 4), "solve_time": round(r.random(), 4),
                        "proc_cpu_time": round(r.random(), 4), "timed_out": "False", "optimization_status": "Success"}
@@ -226,7 +231,8 @@ def run(ctx) -> Checks:
         probs = [(p, p.stem, problem_hash(p)) for p in make_problems(tmp / "pr", [f"p{i}" for i in range(5)])]
         small_sets(c)
         random_pools(c, tmp, probs)
-        by_design(c, tmp, probs)
+        for seed in (5, 6):                          # format 2, format 1
+            by_design(c, tmp, probs, seed)
     return c
 
 
@@ -245,9 +251,9 @@ def small_sets(c) -> None:
     c("sets of numbers as bits: in, how many, in order, the k-th, how many before", not bad, bad[:2])
 
 
-def by_design(c, tmp: Path, probs: list) -> None:
+def by_design(c, tmp: Path, probs: list, seed: int) -> None:
     """What the new engine does that the old one did not."""
-    rp = RandomPool(tmp / "late", probs, 5)
+    rp = RandomPool(tmp / f"late{seed}", probs, seed)
     pool = rp.pool
     e = rp.entries[0]
     req = {"format": 1, "created": "x", "by": "x", "tags": ["t"], "problems": [{"path": str(probs[0][0]), "name": "p0", "sha1": probs[0][2]}],
@@ -267,7 +273,7 @@ def by_design(c, tmp: Path, probs: list) -> None:
                 out.writeheader()
             out.writerow({"attempt": attempt, "round": rnd, "repeat": 0, "problem": "p0", "problem_sha": probs[0][2], "config_id": e["id"],
                           "uno_build": BUILD, "time_limit": 5.0, "threads": 1, "category": "solved"})
-    sid = pool_mod.solve_id(probs[0][2], e["options"], f"{BUILD}|5|1", 0)
+    sid = pool_mod.solve_id(probs[0][2], e["options"], f"{BUILD}|5|1", 0, pool.format)
     w = pool_mod.Work(pool, bits=True)
     row(f"{sid}@20261202_000000", "20261202_000000")
     w.read_results()
@@ -288,7 +294,7 @@ def by_design(c, tmp: Path, probs: list) -> None:
     with open(pool.path("results.d", "n.1.csv"), "a") as fh:
         fh.write("0123456789abcdef@20261202_000000,0123456789abcdef,20261202_000000,0,px," + "0" * 40 + ",000000000000,x,5,1," + "," * 21 + "\n")
     n = pool_mod.Work(pool)
-    c("rows no request names are no done solves", n.n_done == 1 and len(n.done) == 1 and n.n_attempts - n.n_done == len(n.pending()) == 1 and len(n._orphans) == 1, (n.n_done, n._orphans))
+    c("rows no request names are no done solves", n.n_done == 1 and len(n.done) == 1 and n.n_attempts - n.n_done == len(n.pending()) == 1 and n._orphans, (n.n_done, list(n._orphans)))
 
     link = pool.path("uno.d", "2.9.3.json")
     text = link.read_text()
@@ -311,29 +317,33 @@ def by_design(c, tmp: Path, probs: list) -> None:
 
 
 def random_pools(c, tmp: Path, probs: list, pools: int = POOLS) -> None:
-    wrong: dict = {"fresh": [], "kept up": [], "order": []}
+    wrong: dict = {"fresh": [], "kept up": [], "order": [], "runner": []}
     solves = 0
     for seed in range(pools):
         with tempfile.TemporaryDirectory(dir=tmp) as d:
             rp = RandomPool(Path(d) / "pool", probs, seed)
             rp.add()
-            live_o, live_n = oracle.Work(rp.pool), pool_mod.Work(rp.pool)
+            live_o, live_n, live_b = oracle.Work(rp.pool), pool_mod.Work(rp.pool), pool_mod.Work(rp.pool, bits=True)
             for k in range(rp.rng.randint(2, 7)):
                 rp.step()
                 if rp.rng.random() < .6:                     # a process that stays open sees it bit by bit
-                    for w in (live_o, live_n):
+                    for w in (live_o, live_n, live_b):
                         w.load_requests()
                         w.read_results()
-            for w in (live_o, live_n):
+            for w in (live_o, live_n, live_b):
                 w.load_requests()
                 w.read_results()
             o, n = oracle.Work(rp.pool), pool_mod.Work(rp.pool)
+            for kind, w, like in (("opened", pool_mod.Work(rp.pool, bits=True), n), ("kept up", live_b, live_n)):
+                if set(w.pending()) != set(like.pending()) or (w.n_done, w.n_attempts) != (like.n_done, like.n_attempts) or w.duplicates != like.duplicates:
+                    wrong["runner"].append(f"seed {seed}, {kind}: {w.n_done} {like.n_done} of {w.n_attempts} {like.n_attempts}")
             solves += len(o.solves)
             wrong["fresh"] += [f"seed {seed}: {x}" for x in same_work(o, n)]
             wrong["kept up"] += [f"seed {seed}: {x}" for x in same_work(live_o, live_n)]
             wrong["order"] += [f"seed {seed}: {x}" for x in same_order(rp.pool, o, n, rp.rng, rp.selector)]
     c(f"{pools} random pools, opened: solves, attempts, tags, rounds, requests, what is done and waiting, as before", not wrong["fresh"] and solves > 10 * pools, (solves, wrong["fresh"][:3]))
     c("... kept up as requests and results arrive", not wrong["kept up"], wrong["kept up"][:3])
+    c("... and as a runner reads it (only what is done)", not wrong["runner"], wrong["runner"][:3])
     c("... selectors, tiers, Stage, hand-placed solves, the Queue and Stage columns, as before", not wrong["order"], wrong["order"][:3])
 
 

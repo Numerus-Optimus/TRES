@@ -75,6 +75,7 @@ class Tally:
         if names == self._req_names:
             return
         builds = {k: b.get("build") for k, b in self.pool.uno_bindings().items()}
+        fmt = self.pool.format
         pno: dict = {}                     # problem -> its number; configuration -> its number
         cno: dict = {}
         options: dict = {}                 # configuration number -> its options
@@ -105,7 +106,7 @@ class Tally:
                 new = len(named - have)
                 if req.get("again"):       # a new round of those there already
                     shas = list(pno)
-                    again += [(int(solve_id(shas[x >> _SHIFT], options[x & _LOW], skey, r), 16), req.get("round")) for x in named & have]
+                    again += [(int(solve_id(shas[x >> _SHIFT], options[x & _LOW], skey, r, fmt), 16), req.get("round")) for x in named & have]
                     new = len(named)
                 attempts += new
                 have |= named

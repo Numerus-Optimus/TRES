@@ -935,8 +935,8 @@ class PoolApi:
         ids = body.get("solves")
         if ids is not None:
             if not isinstance(ids, list) or not ids or len(ids) > 10000 \
-                    or not all(isinstance(x, str) and _re.fullmatch(r"[0-9a-f]{16}", x) for x in ids):
-                raise ApiFail(400, "solves: 1 to 10,000 solve ids (16 hex characters)")
+                    or not all(isinstance(x, str) and _re.fullmatch(r"[0-9a-f]{16}|[0-9a-f]{24}", x) for x in ids):
+                raise ApiFail(400, "solves: 1 to 10,000 solve ids (16 or 24 hex characters)")
             return ids
         sel = body.get("select")
         if not isinstance(sel, dict):

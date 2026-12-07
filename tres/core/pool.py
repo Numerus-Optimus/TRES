@@ -53,7 +53,11 @@ from .solving import RESULT_FIELDS, config_errors
 from .uno_runner import DEFAULT_TIME_LIMIT, uno_build_id, uno_version
 from .utils import REPO_ROOT, project_path
 
-POOL_FORMAT = 1
+# How a pool names its solves (solve_id). 2, since 2026-12-07: names that say which problem and configuration
+# they mean, so that nothing needs to look them up. Pools made before keep 1.
+POOL_FORMATS = (1, 2)
+POOL_FORMAT = 2
+REQUEST_FORMAT = 1
 DIRS = ("uno.d", "requests.d", "priority.d", "priority.d/first", "claims", "results.d",
         "logs.d", "live.d", "status.d", "events.d", "log.d", "reports", "drain.d")
 ID_COLUMNS = ["attempt", "solve", "round", "repeat", "problem", "problem_sha", "config_id",
@@ -309,11 +313,14 @@ class Pool:
     def require(self) -> "Pool":
         if not self.exists:
             raise PoolError(f"{self.root} is not a pool (no pool.json); create it with `pool init`")
-        meta = self.meta()
-        if int(meta.get("format", 0)) != POOL_FORMAT:
-            raise PoolError(f"{self.root} has pool format {meta.get('format')}; this TRES reads "
-                            f"format {POOL_FORMAT}")
+        if self.format not in POOL_FORMATS:
+            raise PoolError(f"{self.root} has pool format {self.meta().get('format')}; this TRES reads "
+                            f"formats {', '.join(map(str, POOL_FORMATS))}")
         return self
+
+    @property
+    def format(self) -> int:
+        return int(self.meta().get("format", 0))
 
     def meta(self) -> dict:
         return json.loads(self.path("pool.json").read_text())
@@ -374,7 +381,7 @@ class Pool:
         if share not in ("group", "private"):
             raise PoolError(f"share must be group or private, not {share!r}")
         pool.root.mkdir(parents=True, exist_ok=True)
-        meta = {"format": POOL_FORMAT, "name": name or pool.root.name,
+        meta = {"format": int(os.environ.get("TRES_POOL_FORMAT") or POOL_FORMAT), "name": name or pool.root.name,
                 "seed": int(seed if seed is not None else random.SystemRandom().randrange(2**31)),
                 "created": iso(), "by": getpass.getuser(), "share": share}
         write_atomic(pool.path("pool.json"), json.dumps(meta, indent=1) + "\n",
@@ -485,7 +492,7 @@ class Pool:
         rnd, n = round_stamp(now), 2
         while rnd in rounds:                  # two requests in the same second: _2, _3, ...
             rnd, n = f"{round_stamp(now)}_{n}", n + 1
-        req = {"format": POOL_FORMAT, "created": iso(now), "round": rnd,
+        req = {"format": REQUEST_FORMAT, "created": iso(now), "round": rnd,
                "again": bool(again), "tags": sorted(set(tags)), "by": by or getpass.getuser(),
                "via": via or "cli",
                "problems": probs,
@@ -556,7 +563,7 @@ class Pool:
                 rnd, n = f"{round_stamp(now)}_{n}", n + 1
             made.add(rnd)
             sol = [work.solve(sid) for sid in ok]
-            req = {"format": POOL_FORMAT, "kind": "rerun", "created": iso(now), "round": rnd, "again": True,
+            req = {"format": REQUEST_FORMAT, "kind": "rerun", "created": iso(now), "round": rnd, "again": True,
                    "tags": [], "by": by or getpass.getuser(), "via": via,
                    "problems": [probs[x][1] for x in dict.fromkeys(s["problem"] for s in sol)],
                    "configs": {cid: work.configs[cid] for cid in dict.fromkeys(s["config"] for s in sol)},
@@ -673,7 +680,7 @@ class Pool:
         prio = Priority(self)
         cur = prio.current()
         with tarfile.open(out, "w:gz") as tar:
-            manifest = {"format": POOL_FORMAT, "seed": self.seed, "from": self.meta()["name"],
+            manifest = {"format": self.format, "seed": self.seed, "from": self.meta()["name"],
                         "exported": iso(), "priority": cur}
             data = json.dumps(manifest, indent=1).encode()
             ti = tarfile.TarInfo("manifest.json")
@@ -706,8 +713,15 @@ class Pool:
         with tarfile.open(bundle, "r:gz") as tar:
             names = tar.getnames()
             manifest = json.loads(tar.extractfile("manifest.json").read())
-            if int(manifest.get("format", 0)) != POOL_FORMAT:
+            fmt = int(manifest.get("format", 0))
+            if fmt not in POOL_FORMATS:
                 raise PoolError("the bundle has another pool format")
+            if fmt != self.format and not check:
+                if not self.request_files() and not self.results_files():
+                    write_atomic(self.path("pool.json"), json.dumps({**self.meta(), "format": fmt}, indent=1) + "\n")
+                elif order != "keep" and any(n.startswith(("first/", "stage/")) for n in names):
+                    raise PoolError("the bundle's hand-made order (or Stage) names solves as a pool of another format does: "
+                                    "import it into a new pool, or leave its order (--order keep)")
             reqs = []
             for n in names:
                 if n.startswith("requests.d/") and n.endswith(".json"):
@@ -867,8 +881,16 @@ class Pool:
 Done = collections.namedtuple("Done", "category rewritten cpu solve wall proc finished node job")
 
 
-def solve_id(problem_sha: str, options: dict, skey: str, repeat: int) -> str:
-    """A solve's id: the problem (content hash), the options, the settings key, the repeat."""
+def slot_id(problem_sha: str, skey: str, repeat: int) -> str:
+    """The first half of a solve's id in format 2: its problem, settings and repeat."""
+    return hashlib.sha1(f"{problem_sha}|{skey}|{repeat}".encode()).hexdigest()[:12]
+
+
+def solve_id(problem_sha: str, options: dict, skey: str, repeat: int, fmt: int = 1) -> str:
+    """A solve's id: the problem (content hash), the options, the settings key, the repeat. In a pool of
+    format 1 one hash of them all (16 hex digits), in format 2 slot_id and the configuration's id (24)."""
+    if fmt >= 2:
+        return slot_id(problem_sha, skey, repeat) + config_id(options)
     canon = json.dumps(options, sort_keys=True, default=str)
     return hashlib.sha1(json.dumps({"p": problem_sha, "o": canon, "s": skey, "r": repeat},
                                    sort_keys=True).encode()).hexdigest()[:16]
