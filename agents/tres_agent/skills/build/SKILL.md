@@ -44,7 +44,8 @@ New work is **problems × configurations × settings**, added to a pool as one r
     UNO's enforced constraints refuse bad values (e.g. TR_radius = -1 with a trust region): the
     dry run's errors say which.
 - **Settings**: `time_limit` seconds per solve, `threads` per solve, `repeats`, `again` (solve what
-  is done once more, in a new round), and a `tag` (needed to add).
+  is done once more, in a new round), and a `tag` (optional: without one the work is tagged
+  `build-<date>-<time>`; suggest a meaningful one when the user will want to find the work again).
 
 How to work:
 1. Fill the form with `build_fill` (the user sees it on the Build tab and can change it), or pass a

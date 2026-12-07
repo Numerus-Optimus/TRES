@@ -161,6 +161,16 @@ def run(ctx) -> Checks:
             st, d = api("POST", "/api/pool/add", {"problems": {"set": "problems/sets/hs_model_all.json", "names": ["hs071"]},
                                                   "configs": {"matrix": None}, "tag": "x"})
             c("add refuses no configuration", st == 400, d)
+            if have_hs:
+                st, d = api("POST", "/api/pool/add", {"problems": {"set": "problems/sets/hs_model_all.json", "names": ["hs071"]},
+                                                      "configs": [{"linear_solver": "MA27"}], "via": "page"})
+                st2, rq = api("GET", "/api/pool/requests")
+                import re as _re
+                c("add without a tag: the work is tagged build-<date>-<time>", st == 200 and _re.fullmatch(r"build-\d{8}-\d{4}", d.get("tag", ""))
+                  and any(d["tag"] in (r.get("tags") or []) for r in rq.get("requests", [])), (st, d.get("tag")))
+                st, d = api("POST", "/api/pool/add", {"problems": {"set": "problems/sets/hs_model_all.json", "names": ["hs071"]},
+                                                      "configs": [{"linear_solver": "MA27"}], "tag": "bad tag!", "via": "page"})
+                c("…a tag given is still checked", st == 400 and "letters, digits" in d.get("error", ""), (st, d))
 
             # saved selections
             spec = {"problems": {"set": "problems/sets/hs_model_all.json", "paths": None}, "configs": {"matrix": "all"},

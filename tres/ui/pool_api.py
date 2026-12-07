@@ -206,6 +206,12 @@ class PoolIndex:
         return api.handle(method, sub, q, body)
 
 
+def default_tag() -> str:
+    """The tag of work added without one: build-<date>-<time> (this machine's clock, to the minute;
+    the page writes the same, tres.build.defaultTag)."""
+    return time.strftime("build-%Y%m%d-%H%M")
+
+
 class PoolApi:
     """One pool's endpoints. Light enough for a login node (plans/frontend.md): a slim Work read
     incrementally; the order of every attempt computed once per (requests, order version, first
@@ -1073,9 +1079,9 @@ class PoolApi:
 
     def _add(self, body):
         a = self._work_args(body)
-        tag = body.get("tag", "")
+        tag = body.get("tag") or default_tag()              # none given: named by the date and time
         if not isinstance(tag, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", tag):
-            raise ApiFail(400, "give a tag (letters, digits, . _ -)")
+            raise ApiFail(400, "a tag is letters, digits, . _ - (at most 64); or give none: the work is tagged build-<date>-<time>")
         missing = [f.stem for f in a["files"] if not f.is_file()]
         if missing:
             raise ApiFail(409, f"{len(missing)} problem file(s) are not on this machine ({', '.join(missing[:8])}"
@@ -1097,4 +1103,4 @@ class PoolApi:
                                     tags=[tag], via=via_of(body), work=self.work(),
                                     before_write=hold if to == "stage" else None, **st)
         self._after_write()
-        return {**out, "to": to, "staged": len(staged)}
+        return {**out, "to": to, "staged": len(staged), "tag": tag}

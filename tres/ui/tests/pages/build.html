@@ -72,7 +72,10 @@ T.main(async () => {
   setInput("b-again", false);
   setInput("b-repeats", "1");
   setInput("b-tag", "");
-  T.check("no tag: needed to add, marked", [...$("b-settings-sum").querySelectorAll("li.bad")].some(x => /No tag yet: needed to add/.test(x.textContent)), sum());
+  T.check("no tag: optional, Add names it build-<date>-<time> (not marked as a problem)", /No tag given: Add tags this work build-\d{8}-\d{4}/.test(sum())
+    && ![...$("b-settings-sum").querySelectorAll("li.bad")].some(x => /tag/i.test(x.textContent)), sum());
+  const body = w.tres.build.addBody(w.tresBuild.spec());
+  T.check("…and the request the page sends carries it", /^build-\d{8}-\d{4}$/.test(body.tag) && body.tag === w.tres.build.defaultTag(), body.tag);
   setInput("b-tag", "bad tag!");
   T.check("a tag the helper refuses: its rule, marked", [...$("b-settings-sum").querySelectorAll("li.bad")].some(x => /only letters, digits/.test(x.textContent)), sum());
   setInput("b-tag", "page-build");

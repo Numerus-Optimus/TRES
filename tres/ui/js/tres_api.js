@@ -217,6 +217,13 @@ const tres = (() => {
     return { matrix, fixed, list: configs.list || [], include_deferred: !!configs.include_deferred };
   }
 
+  /** The tag of work added without one: build-<date>-<time>, to the minute (the helper writes the
+   *  same when a body has none: pool_api.default_tag). */
+  function defaultTag(d = new Date()) {
+    const z = n => String(n).padStart(2, "0");
+    return `build-${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}`;
+  }
+
   /** A Build spec ({problems, configs, settings}) as the body of POST add. */
   function addBody(spec) {
     const p = (spec && spec.problems) || {}, st = (spec && spec.settings) || {};
@@ -224,13 +231,14 @@ const tres = (() => {
       : Array.isArray(p.names) ? { set: p.set, names: p.names }
       : p.filters ? { set: p.set, filters: p.filters } : { set: p.set };
     return { problems, configs: configsFor(state.pool, (spec && spec.configs) || "all"), time_limit: st.time_limit ?? 20, threads: st.threads ?? 1,
-      repeats: st.repeats ?? 1, again: !!st.again, tag: st.tag || "" };
+      repeats: st.repeats ?? 1, again: !!st.again, tag: st.tag || defaultTag() };
   }
   const form = () => (window.tresBuild ? tresBuild.spec() : null);
   // the library of the machine the work goes to (its problem files, its UNO)
   const lib = what => `/api/m/${encodeURIComponent((state.pool && state.pool.machine) || "local")}/library/${what}`;
   const build = {
     addBody,
+    defaultTag,
     sets: command("build", "sets", "The problem sets (problems/sets/*.json): name, description, how many problems, how many are on this machine.",
       async () => api(lib("sets"))),
     problems: command("build", "problems", "A problem set's problems: name, variables, constraints, CUTE class, best known objective, in UNO's benchmark subset, file here.",

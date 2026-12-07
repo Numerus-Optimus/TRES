@@ -48,7 +48,7 @@ const tresAgentDef = (() => {
   CONFIGS.description = "Which configurations.";
   const SETTINGS = obj({ time_limit: { type: "number", description: "Seconds per solve (default 20).", minimum: 1 },
     threads: int("Threads per solve (default 1).", { minimum: 1 }), repeats: int("Repeats (default 1).", { minimum: 1 }),
-    again: { type: "boolean", description: "Solve what is done once more, in a new round." }, tag: str("A tag for the work (letters, digits, . _ -).") });
+    again: { type: "boolean", description: "Solve what is done once more, in a new round." }, tag: str("A tag for the work (letters, digits, . _ -). Left out, the work is tagged build-<date>-<time>.") });
   SETTINGS.description = "Run settings.";
   const SPEC = obj({ problems: PROBLEMS, configs: CONFIGS, settings: SETTINGS });
   SPEC.description = "The work: problems × configurations × settings. Leave it out to use what the Build form says.";
@@ -212,7 +212,7 @@ const tresAgentDef = (() => {
       "Dry run in a pool: problems (and files missing here), configurations (deferred left out), solves new, already done, already pending, and an estimate (CPU hours, Improv node hours).",
       obj({ pool: POOL, spec: SPEC }), async a => tres.build.preview({ pool: poolOf(a), spec: a.spec }), "build"),
     tool("build_add", "build.add", "pool",
-      "Add the work (the Build form, or a spec) to a pool, with a tag: to the Queue (runners start it by themselves, in the order) or to Stage (held until moved into the Queue). Do a build_preview first and say what it adds and where.",
+      "Add the work (the Build form, or a spec) to a pool, with its tag (none: build-<date>-<time>): to the Queue (runners start it by themselves, in the order) or to Stage (held until moved into the Queue). Do a build_preview first and say what it adds and where.",
       obj({ pool: POOL, spec: SPEC, to: str("queue or stage: as the user said; if they did not, the Build tab's remembered choice (the context says it), else ask.", { enum: ["queue", "stage"] }) }, ["to"]),
       async a => tres.build.add({ pool: poolOf(a), spec: a.spec, to: a.to }, AGENT), "build"),
     tool("list_selections", "build.selections", "read", "The saved Build selections.", obj({}), async () => tres.build.selections({}), "build"),

@@ -613,7 +613,7 @@ const tresBuild = (() => {
     li(`${fmt(tl)} s per solve: a solve still running then is a timeout, and costs the full ${fmt(tl)} s`);
     li(`${fmt(th)} thread${th === 1 ? "" : "s"} per solve; each solve ${r === 1 ? "once" : `${fmt(r)} times`}`);
     li(s.again ? "A new round: solves this pool has already done run again" : "Solves this pool has already done are skipped");
-    if (!s.tag) li("No tag yet: needed to add", true);
+    if (!s.tag) li(`No tag given: Add tags this work ${tres.build.defaultTag()} (the date and time you add it)`);
     else if (!TAG_RE.test(s.tag)) li(`Tag ${s.tag}: only letters, digits, . _ - (at most 64)`, true);
     else li(`Tag ${s.tag}: names this work in the Queue and Results`);
     const np = chosenPaths().length, nc = configCount().configs;
@@ -661,7 +661,7 @@ const tresBuild = (() => {
     [[`Problems: ${fmt(pv.problems)}${pv.missing.length ? ` (${pv.missing.length} missing on this machine: ${pv.missing.slice(0, 8).join(", ")}${pv.missing.length > 8 ? ", …" : ""})` : ""}`],
      [`Configurations: ${fmt(pv.configs)}${pv.deferred ? `; ${fmt(pv.deferred)} deferred left out` : ""}${pv.config_counts && pv.config_counts.merged ? `; ${fmt(pv.config_counts.merged)} duplicates merged` : ""}${pv.errors.length ? `; refused: ${pv.errors.slice(0, 3).join("; ")}` : ""}`],
      ...((pv.inactive || []).map(x => [`${x.option}: ignored by UNO in ${fmt(x.configs)} of ${fmt(x.of)} configurations (${fmt(x.duplicates)} duplicates; ${x.decision === "merge" ? "merged" : "kept"})`])),
-     [`Settings: ${B.spec.settings.time_limit} s, ${B.spec.settings.threads} thread(s), ${B.spec.settings.repeats} repeat(s)${B.spec.settings.again ? ", again (a new round)" : ""}, tag ${B.spec.settings.tag || "(none yet)"}`],
+     [`Settings: ${B.spec.settings.time_limit} s, ${B.spec.settings.threads} thread(s), ${B.spec.settings.repeats} repeat(s)${B.spec.settings.again ? ", again (a new round)" : ""}, tag ${B.spec.settings.tag || `${tres.build.defaultTag()} (automatic)`}`],
      [`Solves: ${fmt(pv.solves)}: ${fmt(pv.new)} new, ${fmt(pv.already_done)} already done, ${fmt(pv.already_pending)} already pending`],
     ].forEach(([t]) => ul.append(el("li", t)));
     if (pv.estimate) ul.append(el("li", `Estimate: ${pv.estimate.solve_hours.toFixed(2)} CPU hours = ${pv.estimate.node_hours_improv.toFixed(2)} node hours on Improv (${pv.estimate.cores_improv} solves at once), ${pv.estimate.minutes_here != null ? `about ${Math.round(pv.estimate.minutes_here)} min on ${((tres.pools.current() || {}).machine || "local") === "local" ? "this machine" : (tres.pools.current() || {}).machine} (${pv.estimate.cores_here} at once)` : "no runners on that machine's login node: jobs only"}; ${pv.estimate.per_solve_s} s per solve, ${pv.estimate.from}.`));
@@ -732,7 +732,7 @@ const tresBuild = (() => {
     $("b-to").hidden = true;
     try {
       const d = await tres.build.add({ to }, { via: "page" });
-      note(`added to ${(tres.poolInfo(tres.pools.current()) || {}).name || "the pool"}: request ${d.id}, ${fmt(d.solves)} solves, `
+      note(`added to ${(tres.poolInfo(tres.pools.current()) || {}).name || "the pool"}: request ${d.id}${d.tag ? `, tag ${d.tag}` : ""}, ${fmt(d.solves)} solves, `
         + `${fmt(d.new_attempts)} new, ${d.to === "stage" ? "in Stage (move them into the Queue to run them)" : "in the Queue"}`);
       B.preview = null;
       dryRun();
