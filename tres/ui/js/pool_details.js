@@ -1,41 +1,25 @@
 "use strict";
-// The Queue tab's folds, under the board (plans/mission_control.md): the current pool's runners and
-// PBS jobs (start, drain, stop, submit, the job limits), where its work was sent or came from, the
-// live output of a running solve, and its events. Drawn from the overview js/pools.js fetches on
-// every refresh; the jobs, which cost a qstat each, are asked for only while their fold is open on
-// the tab in view. Values from the server are written with textContent, never as HTML.
-// window.tresDetails exposes the state to the checks.
+// The current pool on the Queue tab (plans/mission_control.md). On top, its run box: how it is doing, and
+// big buttons to start, pause, resume and stop it (js/pool_controls.js, as on Mission Control); the cores
+// it starts with, fixed while it runs; its runners; on a PBS machine its jobs and their limits; where its
+// work was sent or came from. Under the board, folded: the live output of a running solve, and its events.
+// Drawn from the pool list and the overview js/pools.js fetches on every refresh; the jobs, which cost a
+// qstat each, are asked for only while the tab is in view, and at most every JOBS_MS. Values from the
+// server are written with textContent, never as HTML. window.tresDetails exposes the state to the checks.
 
 const tresDetails = (() => {
   const $ = id => document.getElementById(id);
-  const D = { status: null, jobs: null, events: [], live: null, liveMs: 1000 };
+  const C = tresControls, { el, fmt, many } = C;
+  const JOBS_MS = 15000;
+  const D = { status: null, of: null, jobs: null, jobsAt: 0, events: [], live: null, liveMs: 1000, run: null };
 
-  const el = (tag, text, cls) => {
-    const e = document.createElement(tag);
-    if (text !== undefined && text !== null) e.textContent = String(text);
-    if (cls) e.className = cls;
-    return e;
-  };
-  const fmt = n => (n === null || n === undefined ? "" : Number(n).toLocaleString("en-US"));
   const minutes = s => {
     if (!s || !isFinite(s)) return "";
     const m = Math.round(s / 60);
     return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
   };
-
-  function note(msg, bad) {
-    const n = $("q-d-note");
-    n.textContent = msg || "";
-    n.classList.toggle("bad", !!bad);
-  }
-
-  function button(text, onClick, title) {
-    const b = el("button", text);
-    b.type = "button";
-    if (title) b.title = title;
-    b.addEventListener("click", ev => { ev.stopPropagation(); onClick(); });
-    return b;
-  }
+  const note = (msg, bad) => D.run && C.say(D.run, msg, bad);
+  const button = (text, f, title) => C.button(text, ev => { ev.stopPropagation(); f(); }, title);
 
   async function act(f, ok) {
     try { const d = await f(); note(ok(d)); loadJobs(true); } catch (e) { note(String(e.message || e), true); }
@@ -56,6 +40,46 @@ const tresDetails = (() => {
     if (!rows.length) { const row = el("tr"), td = el("td", "none", "muted"); td.colSpan = head.length; row.append(td); t.append(row); }
   }
 
+  // ---- the run box: start, pause, resume, stop ----
+  /** The run box for the current pool: a new control for each, so an answer that comes late for the
+   *  last pool is not said of this one. */
+  function newRun() {
+    if (D.run) D.run.gone = true;
+    const c = D.run = { ref: tres.pools.current(), msg: $("q-run-msg"), ask: $("q-run-ask"), busy: false, paint: () => { if (!c.gone) paintRun(); },
+      limits: () => { $("q-d-pbs").hidden = false; $("q-d-limits").open = true; $("q-d-l-account").focus(); } };
+    C.unask(c);
+    C.say(c, "");
+  }
+
+  function paintRun() {
+    const c = D.run, x = c && c.ref && tres.poolInfo(c.ref);
+    $("q-run").hidden = !x;
+    if (!x) return;
+    const s = C.statusOf(x), t = x.tally, here = C.machine(c.ref.machine).pbs === false, st = $("q-run-status");
+    C.set(st, C.STATUS[s] || s);
+    st.className = `mc-status s-${s}`;
+    C.set($("q-run-text"), [`${x.name} on ${C.label(c.ref.machine)}`, t && t.solves ? `${fmt(t.finished)} of ${many(t.solves, "solve")} finished (${Math.floor(100 * t.finished / t.solves)}%)` : "",
+      x.alive ? many(x.alive, "runner") : s === "queued" ? many(x.jobs, "job") : "", x.eta_s ? `about ${C.lasting(x.eta_s)} left` : "",
+      ["paused", "stopping", "staged", "queued", "empty"].includes(s) ? C.WHY[s] : ""].filter(Boolean).join(" · "));
+    // one place for Start and Resume: a runner waiting is resumed, else one is started
+    const go = $("q-run-start"), resumes = s === "stopping" || (s === "paused" && x.alive > 0);
+    const starts = (["ready", "stopped"].includes(s) || (s === "paused" && !x.alive)) && !(t && t.to_run - t.staged <= 0);
+    C.set(go, resumes ? "▶ Resume" : here ? "▶ Start" : "▶ Start…");
+    go.disabled = c.busy || !(resumes || starts);
+    go.title = resumes || starts ? "" : C.WHY[s] || C.WHY.staged;
+    go.onclick = () => (resumes ? C.resume(c) : C.run(c));
+    $("q-run-pause").disabled = c.busy || !["running", "starting", "queued"].includes(s);
+    $("q-run-stop").disabled = c.busy || !(["running", "starting", "queued"].includes(s) || (s === "paused" && (x.alive > 0 || x.jobs > 0)));
+    // the cores: for the next start; while something runs, what it runs on, fixed
+    const n = $("q-run-cores"), going = x.alive > 0 || s === "starting";
+    $("q-run-cores-of").hidden = !here;
+    n.disabled = going || c.busy;
+    n.title = going ? "stop it to change them" : "";
+    $("q-run-fixed").hidden = !going;
+    const used = going && D.status && tres.sameRef(D.of, c.ref) ? (D.status.runners || []).filter(r => r.state !== "exited" && !r.silent).reduce((k, r) => k + (Number(r.cores) || 0), 0) : 0;
+    if (document.activeElement !== n || n.disabled) n.value = used || C.cores();
+  }
+
   // ---- runners ----
   /** A runner's buttons: drain (any runner there), stop (one on the helper's own machine). */
   function runnerActions(r) {
@@ -64,8 +88,8 @@ const tresDetails = (() => {
     box.append(button("Drain", () => act(() => tres.runners.drain({ runner: r.runner }, { via: "page" }), d => `draining ${d.runner}`),
       "finish its solves, take nothing new, leave"));
     if (D.jobs && r.node === D.jobs.node && !D.jobs.pbs)
-      box.append(button("Stop", () => act(() => tres.runners.stop({ runner: r.runner }, { via: "page" }), d => `stopped ${d.runner}`),
-        "now: the solves it is running are cut off and run again later"));
+      box.append(button("Stop now", () => act(() => tres.runners.stop({ runner: r.runner }, { via: "page" }), d => `stopped ${d.runner}`),
+        "the solves it is running are cut off, and run again later"));
     return box;
   }
 
@@ -76,9 +100,7 @@ const tresDetails = (() => {
         r.silent ? `not updating (was ${r.state}); probably gone` : r.state, r.silent ? "" : `${(r.running || []).length}/${r.cores}`,
         (r.counts || {}).done, (r.counts || {}).pending, (r.counts || {}).parked, r.rate_per_min, r.eta_s ? minutes(r.eta_s) : "",
         r.age_s != null ? `${Math.round(r.age_s)} s ago` : "", runnerActions(r)] })));
-    const alive = rs.filter(r => !r.silent).length, info = tres.poolInfo(tres.pools.current()) || {};
-    const jobs = D.jobs && D.jobs.pbs ? (D.jobs.live || []).length : info.jobs || 0;
-    $("q-d-run-sum").textContent = `(${alive || "no"} runner${alive === 1 ? "" : "s"}${jobs ? `, ${jobs} job${jobs === 1 ? "" : "s"}` : ""})`;
+    $("q-d-runners").hidden = !rs.length;
   }
 
   // ---- where the pool is, and where its work was sent or came from (tres/ui/send.py) ----
@@ -99,9 +121,6 @@ const tresDetails = (() => {
   }
 
   function renderPlace(s) {
-    const r = tres.pools.current() || { machine: "local" };
-    const here = (tres.state.machines || []).find(m => m.name === r.machine) || {};
-    $("q-d-place").textContent = `On ${here.label || r.machine}: ${s.pool}`;
     const ul = $("q-d-sends");
     ul.replaceChildren();
     const when = t => (t || "").replace("T", " ").slice(0, 16);
@@ -121,15 +140,15 @@ const tresDetails = (() => {
     });
   }
 
-  // ---- PBS jobs, or a runner there ----
+  // ---- PBS jobs ----
   async function loadJobs(force = false) {
     const pool = tres.pools.current();
-    if (!pool || !(force || ($("q-d-run").open && tresShell.active() === "queue"))) return;
+    if (!pool || !(force || (tresShell.active() === "queue" && Date.now() - D.jobsAt > JOBS_MS))) return;
+    D.jobsAt = Date.now();
     let d;
     try { d = await tres.jobs.list({ pool }); } catch (e) { return; }
     if (!tres.sameRef(pool, tres.pools.current())) return;
     D.jobs = d;
-    $("q-d-here").hidden = !d.runners_here;
     $("q-d-pbs").hidden = !d.pbs;
     if (D.status) renderRunners(D.status);
     if (!d.pbs) return;
@@ -155,6 +174,8 @@ const tresDetails = (() => {
       for (const [id, v] of [["max", L.max_jobs], ["cap", L.node_hour_cap], ["total", L.total_cap], ["wall", L.walltime], ["queue", L.queue],
         ["select", L.select], ["cores", L.cores], ["account", L.account || ""]]) $(`q-d-l-${id}`).value = v;
     }
+    $("q-d-l-cores").disabled = (d.live || []).length > 0;
+    $("q-d-l-cores").title = $("q-d-l-cores").disabled ? "fixed while a job is there" : "";
     const h = $("q-d-l-history");
     h.replaceChildren();
     (d.limits_history || []).slice().reverse().forEach(x => h.append(el("li", `v${x.version} ${x.time || ""} ${tres.who(x.user)} via ${x.via || ""}: ${x.change || ""}`)));
@@ -210,43 +231,43 @@ const tresDetails = (() => {
   }
 
   function onOverview(o, { first } = {}) {
-    if (first) { D.events = []; D.jobs = null; closeLive(); note(""); $("q-d-anyway").hidden = true; }
+    if (first) { D.events = []; closeLive(); }
     D.status = o ? o.status : null;
-    if (!o) return;
+    D.of = o ? tres.pools.current() : null;
+    if (!o) return paintRun();
     renderRunners(o.status);
     renderPlace(o.status);
     renderRunning(o.running || []);
     D.events.push(...(o.events || []));
     renderEvents();
-    if ($("q-d-note").classList.contains("bad")) note("");   // a refresh clears old errors, not news
+    paintRun();
     loadJobs();
   }
 
   function start() {
-    if (!$("q-d-run")) return;
-    $("q-d-run").addEventListener("toggle", () => loadJobs());
-    tresShell.onShow("queue", () => loadJobs());
+    if (!$("q-run")) return;
+    newRun();
+    $("q-run-pause").addEventListener("click", () => C.pause(D.run));
+    $("q-run-stop").addEventListener("click", () => C.stop(D.run));
+    $("q-run-cores").addEventListener("change", ev => C.setCores(ev.target.value));
+    tresShell.onShow("queue", () => { paintRun(); loadJobs(); });
     $("q-d-alerts").addEventListener("click", async () => {
       if (window.Notification) note(`desktop alerts: ${await Notification.requestPermission()}`);
     });
     $("q-d-liveclose").addEventListener("click", closeLive);
-    const startHere = anyway => act(() => tres.runners.start({ cores: Number($("q-d-cores").value) || 1, anyway }, { via: "page" }),
-      d => `started ${d.runner} (${d.cores} cores)`);
-    $("q-d-start").addEventListener("click", () => {
-      const sent = (D.status && D.status.sent) || [];
-      if (!sent.length) return void startHere(false);
-      const last = sent[sent.length - 1], to = last.to || {};
-      $("q-d-anyway-text").textContent = `This pool's work was sent to ${to.machine}:${to.name} (${(last.time || "").replace("T", " ").slice(0, 16)}) `
-        + "to run there. Start a runner here too? ";
-      $("q-d-anyway").hidden = false;
-    });
-    $("q-d-anyway-go").addEventListener("click", () => { $("q-d-anyway").hidden = true; startHere(true); });
-    $("q-d-anyway-no").addEventListener("click", () => { $("q-d-anyway").hidden = true; });
     $("q-d-submit").addEventListener("click", () => act(() => tres.jobs.submit({ count: Number($("q-d-submit-n").value) || 1 }, { via: "page" }),
       d => `submitted ${d.submitted.map(x => x.job).join(", ")} (up to ${d.submitted.reduce((t, x) => t + x.node_hours, 0).toFixed(2)} node hours)`
         + ((d.refused || []).length ? `; then refused: ${d.refused[0]}` : "")));
     $("q-d-l-save").addEventListener("click", saveLimits);
-    tres.on("pool", () => { D.jobs = null; D.status = null; closeLive(); $("q-d-anyway").hidden = true; });
+    tres.on("pool", () => {                   // another pool: nothing of the last one stays
+      Object.assign(D, { jobs: null, jobsAt: 0, status: null, of: null });
+      closeLive();
+      for (const id of ["q-d-runners", "q-d-pbs"]) $(id).hidden = true;
+      $("q-d-sends").replaceChildren();
+      newRun();
+      paintRun();
+    });
+    tres.on("pools", paintRun);
     tres.on("overview", onOverview);
   }
 

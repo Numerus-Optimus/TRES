@@ -97,7 +97,7 @@ const tresAgentDef = (() => {
           x.sent ? { work_sent_to: `${x.sent.machine}:${x.sent.name}` } : {}, { path: x.path })) };
       }),
     tool("pool_overview", "pools.overview", "read",
-      "One pool in detail: progress, outcome counts, runners, its order (tiers, parked, pause, stop), its requests with their progress, the running solves, what runs next, recent events, saved reports (on the page: the Queue tab and the folds under its board; reports on Results).",
+      "One pool in detail: progress, outcome counts, runners, its order (tiers, parked, pause, stop), its requests with their progress, the running solves, what runs next, recent events, saved reports (on the page: the Queue tab; reports on Results).",
       obj({ pool: POOL }), async a => { const r = poolOf(a); return compactOverview(await tres.pools.overview({ pool: r }), r); }),
     tool("choose_pool", "pools.choose", "pool",
       "Make a pool the current one, which Build, Queue and Results show (as the user does with Current Pool in the TRES bar, or by clicking its box on Mission Control).",

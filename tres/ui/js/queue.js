@@ -91,7 +91,7 @@ const tresQueue = (() => {
     $("q-filter").value = "";
     $("q-summary").textContent = "Loading…";
     note("");
-    for (const id of ["q-state", "q-old"]) $(id).hidden = true;
+    $("q-old").hidden = true;
     for (const col of COLS) { listEl(col).replaceChildren(); $(`q-count-${col}`).textContent = ""; $(`q-pager-${col}`).replaceChildren(); }
     for (const id of ["q-requests", "q-history"]) $(id).replaceChildren();
     clearSelection();
@@ -164,9 +164,6 @@ const tresQueue = (() => {
     const k = d.counts || {};
     $("q-summary").textContent = `${name}: ${fmt(k.queue)} in the Queue (${fmt(k.running)} running), ${fmt(k.stage)} in Stage, `
       + `${fmt(k.completed)} completed; order version ${d.version}${d.filter ? `; filter “${d.filter}”` : ""}`;
-    $("q-state").hidden = !(d.pause || d.stop);
-    $("q-state-text").textContent = d.stop ? "STOP: runners stop as soon as they can; nothing new starts until you resume."
-      : "PAUSED: runners finish what they run and start nothing new.";
     if ((d.old_runners || []).length) {
       $("q-old").hidden = false;
       $("q-old").textContent = `${d.old_runners.length} runner(s) run older TRES and ignore Stage and runs again: `
@@ -455,8 +452,6 @@ const tresQueue = (() => {
       clearTimeout(t);
       t = setTimeout(() => { Q.filter = $("q-filter").value.trim(); Q.offsets = { stage: 0, queue: 0, completed: 0 }; clearSelection(); load(); }, 250);
     });
-    $("q-resume").addEventListener("click", () => act(() => tres.queue.order({ op: "unpause" }, { via: "page" }),
-      d => `order version ${d.version}: ${d.change}`));
     tres.on("overview", o => {
       $("q-nopool").hidden = !!o;
       $("q-pool").hidden = !o;

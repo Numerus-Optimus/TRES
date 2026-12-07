@@ -85,8 +85,8 @@ T.main(async () => {
 
   // ---- a far pool on the Queue tab ----
   await w.tresMission.open(pool("far", "fixture", true).ref);
-  $("q-d-run").open = true;
-  T.check("a far pool opened on the Queue, with where its work came from", view("queue") && await until(() => /^fixture: 9 in the Queue/.test($("q-summary").textContent)
+  T.check("a far pool opened on the Queue, ready to start there, with where its work came from", view("queue") && $("q-run-status").textContent === "Not started"
+    && /^fixture on far · 0 of 9 solves finished/.test($("q-run-text").textContent) && !$("q-run-start").disabled && await until(() => /^fixture: 9 in the Queue/.test($("q-summary").textContent)
     && /work came from .*:fixture/.test($("q-d-sends").textContent)), [$("q-summary").textContent, $("q-d-sends").textContent]);
   $("q-d-sends").querySelector("button").click();
   T.check("…Open: the pool it came from, here, with where it was sent", await until(() => /^fixture \[local\]/.test($("pool-select").selectedOptions[0].textContent)

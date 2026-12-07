@@ -21,7 +21,7 @@ pool sent elsewhere is refused unless `anyway`: use that only when the user asks
 too (the two machines' results are never mixed: each pool keeps its own).
 
 **Running a pool that was paused or stopped**: lift that first (the `queue` skill's `queue_order`,
-`unpause`), or a new runner or job leaves at once. Mission Control's Run does both.
+`unpause`), or a new runner or job leaves at once. Mission Control's Run and the Queue tab's Start do both.
 
 **A runner that leaves is gone**: one that exits (drained, stopped, nothing left to run, ...)
 or is stopped leaves the pool's runners at once; why it left is in the events (`exited` with its
@@ -37,7 +37,7 @@ How to work:
 - Before submitting, read `jobs_status` and say what it will cost: jobs × walltime × nodes, and
   where the pool stands against its cap. Submit what the user asked; propose more, don't do it.
 - A submission refused by a limit or a cap: say which and by how much; suggest that the user
-  changes the limits on the Queue tab (Runners and jobs, Job limits) if they want to.
+  changes the limits at the top of the Queue tab (Job limits) if they want to.
 - **Drain** (a job or a runner) lets the running solves finish and starts nothing new: prefer it.
   **Stop now** (qdel, or SIGTERM to a runner here) interrupts the running solves (they are recorded
   as interrupted and run again later). Never use any other way to signal a job.

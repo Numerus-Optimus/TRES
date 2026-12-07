@@ -3,7 +3,7 @@
 <script src="harness.js"></script>
 <script>
 "use strict";
-// A PBS machine (the fake PBS; jobs stay queued). On the Queue tab, Runners and jobs: the limits as
+// A PBS machine (the fake PBS; jobs stay queued). On the Queue tab, in the run box: the limits as
 // the machine's settings give them, a person changing them (a new version, in the history),
 // submitting a job, a second one refused by the limit, stopping it now; no "start a runner there".
 // On Mission Control, Run: what it costs first, then a job; the pool is queued; with a job there
@@ -22,30 +22,40 @@ T.main(async () => {
   const $ = id => d.getElementById(id);
   const M = w.tresDetails;
   await until(() => w.tres.state.overview);
-  $("q-d-run").open = true;
-  T.check("the jobs, on a PBS machine (no runner there)", await until(() => M.jobs && !$("q-d-pbs").hidden) && $("q-d-here").hidden, M.jobs);
+  T.check("the jobs, on a PBS machine (no runner there, so no cores to choose)", await until(() => M.jobs && !$("q-d-pbs").hidden) && $("q-run-cores-of").hidden, M.jobs);
   T.check("the usage line: limits from the machine's settings", /0\.00 of 5 node hours .* at most 2 job\(s\) at once; 00:10:00 each in debug .*chaining off/.test($("q-d-usage").textContent),
     $("q-d-usage").textContent);
   $("q-d-limits").open = true;
   $("q-d-l-max").value = "1";
   $("q-d-l-save").click();
-  T.check("a person changes the limits: version 1, in the history, via the page", await until(() => /job limits: version 1/.test($("q-d-note").textContent)
-    && /v1 .* via page: /.test($("q-d-l-history").textContent)), [$("q-d-note").textContent, $("q-d-l-history").textContent]);
+  T.check("a person changes the limits: version 1, in the history, via the page", await until(() => /job limits: version 1/.test($("q-run-msg").textContent)
+    && /v1 .* via page: /.test($("q-d-l-history").textContent)), [$("q-run-msg").textContent, $("q-d-l-history").textContent]);
   $("q-d-submit").click();
-  T.check("submit: the job, queued, in the table", await until(() => /^submitted \d+\.fake/.test($("q-d-note").textContent)
-    && /\d+\.fake\s*Q/.test($("q-d-jobs").textContent)), [$("q-d-note").textContent, $("q-d-jobs").textContent]);
+  T.check("submit: the job, queued, in the table", await until(() => /^submitted \d+\.fake/.test($("q-run-msg").textContent)
+    && /\d+\.fake\s*Q/.test($("q-d-jobs").textContent)), [$("q-run-msg").textContent, $("q-d-jobs").textContent]);
+  T.check("…and the cores in its limits are fixed while it is there", $("q-d-l-cores").disabled && !$("q-d-l-max").disabled);
   $("q-d-submit").click();
-  T.check("a second job is refused by the limit", await until(() => /at most 1 at once/.test($("q-d-note").textContent)
-    && $("q-d-note").classList.contains("bad")), $("q-d-note").textContent);
+  T.check("a second job is refused by the limit", await until(() => /at most 1 at once/.test($("q-run-msg").textContent)
+    && $("q-run-msg").classList.contains("bad")), $("q-run-msg").textContent);
   const stop = [...$("q-d-jobs").querySelectorAll("button")].find(b => b.textContent === "Stop now");
   stop.click();
   T.check("stop it now: its row goes", await until(async () => { await M.loadJobs(true); return !/\d+\.fake/.test($("q-d-jobs").textContent); }),
     $("q-d-jobs").textContent);
+  T.check("…the cores can be changed again", !$("q-d-l-cores").disabled);
   T.check("…and it is listed as ended", /1 ended job\(s\)/.test($("q-d-ended").textContent), $("q-d-ended").textContent);
   const ev = w.tresPage.eventLog.items.filter(e => ["job", "limits"].includes(e.type));
   T.check("the user's job actions are in the event log", ev.length === 3 && ev.every(e => e.actor === "user"), ev.map(e => [e.type, e.value]));
-  // ---- Run, on the pool's box ----
+  // ---- Start, in the run box ----
   await fetch("/_tests/hook/runner-gone");
+  await w.tresPools.tick(false);
+  T.check("Start… is there (a job, so it asks first)", await until(() => $("q-run-start").textContent === "▶ Start…" && !$("q-run-start").disabled
+    && $("q-run-pause").disabled && $("q-run-stop").disabled), [$("q-run-start").textContent, $("q-run-status").textContent]);
+  $("q-run-start").click();
+  T.check("…what it costs, first", await until(() => !$("q-run-ask").hidden && /job: up to 0\.17 node hours/.test($("q-run-ask").textContent)), $("q-run-ask").textContent);
+  [...$("q-run-ask").querySelectorAll("button")].find(x => x.textContent === "Cancel").click();
+  T.check("…Cancel: nothing submitted", $("q-run-ask").hidden && !/\d+\.fake/.test($("q-d-jobs").textContent));
+
+  // ---- Run, on the pool's box ----
   w.tresShell.show("home");
   await w.tresPools.tick(false);
   const b = w.tresMission.box(w.tres.refText(w.tres.state.pools[0].ref));
@@ -74,6 +84,9 @@ T.main(async () => {
   button("run").click();
   T.check("Run, with a job there already: no second one, the pause is lifted", await until(() => /^It already has 1 job: \d+\.fake/.test(b.msg.textContent) && b.status.textContent === "Queued"),
     [b.msg.textContent, b.status.textContent]);
+  w.tresShell.show("queue");
+  T.check("on the Queue again: queued, to pause or stop, not to start twice", await until(() => $("q-run-status").textContent === "Queued" && $("q-run-start").disabled
+    && !$("q-run-pause").disabled && !$("q-run-stop").disabled), [$("q-run-status").textContent, $("q-run-start").disabled]);
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
 });
 </script></body></html>

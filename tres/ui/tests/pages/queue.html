@@ -7,7 +7,7 @@
 // running on fixnode.777, 3 waiting): the three columns and their counts; real pointer drags for
 // every kind of move (within the Queue, Queue <-> Stage, Completed -> Queue and Stage), a
 // multi-selection dragged as one block, the selection's buttons, filter and paging, a refresh
-// arriving mid-drag (not drawn until the drop), the PAUSED banner and Resume; every change logged
+// arriving mid-drag (not drawn until the drop), paused and Resume; every change logged
 // as the user's. Run by tres.ui.tests.run (group queue), which then checks that every version of
 // the pool's order says via page.
 
@@ -131,9 +131,9 @@ T.main(async () => {
   // PAUSED, and Resume
   await w.tres.queue.order({ op: "pause" }, { via: "page" });
   await QQ.load();
-  T.check("PAUSED: the banner says so, with Resume", !$("q-state").hidden && /PAUSED/.test($("q-state").textContent));
-  $("q-resume").click();
-  T.check("Resume: the banner goes", await until(() => settled() && $("q-state").hidden));
+  T.check("paused: the run box on top says so, with Resume", await until(() => $("q-run-status").textContent === "Paused" && $("q-run-start").textContent === "▶ Resume"));
+  $("q-run-start").click();
+  T.check("Resume", await until(() => settled() && $("q-run-status").textContent === "Running"));
 
   const ev = w.tresPage.eventLog.items.filter(e => ["move", "rerun", "order"].includes(e.type));
   T.check("every change in the event log, as the user's", ev.length >= 10 && ev.every(e => e.actor === "user"), ev.map(e => `${e.type}:${e.actor}`));

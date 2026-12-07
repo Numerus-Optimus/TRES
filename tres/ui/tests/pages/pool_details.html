@@ -1,16 +1,17 @@
-<!DOCTYPE html><html><head><meta charset="utf-8"><title>Queue folds checks</title></head>
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Queue: run box and folds checks</title></head>
 <body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
 <script src="harness.js"></script>
 <script>
 "use strict";
-// The Queue tab's folds (js/pool_details.js) against a fixture pool: closed at first, and then no jobs
-// asked for (they cost a qstat each); the runners still there, a running solve's live output, the
-// events; another pool's, with a colleague's runner; a runner started here; and the saved report, on
-// Results. Run by tres.ui.tests.run (group pool_details).
+// The current pool on the Queue tab (js/pool_details.js), against a fixture pool with a runner "there". The
+// run box, on top: its status; big buttons, each usable only when it applies (pause, resume, stop, start);
+// the cores, fixed from the click on Start until it has stopped; its runners; nothing left of the last pool
+// when another is chosen, not even a late answer. Under the board, folded: a running solve's live output and
+// the events. The saved report, on Results. Run by tres.ui.tests.run (group pool_details).
 
 async function until(pred, ms = 8000) {
   const t0 = Date.now();
-  while (Date.now() - t0 < ms) { try { if (await pred()) return true; } catch (e) { /* not yet */ } await T.sleep(80); }
+  while (Date.now() - t0 < ms) { try { if (await pred()) return true; } catch (e) { /* not yet */ } await T.sleep(60); }
   return false;
 }
 
@@ -22,42 +23,82 @@ T.main(async () => {
   let jobs = 0;
   const realFetch = w.fetch;
   w.fetch = (u, o) => { if (/\/pool\/jobs\?/.test(String(u))) jobs++; return realFetch(u, o); };
-  const folds = ["q-d-run", "q-d-live", "q-d-events"];
-  T.check("three folds under the board, closed, each saying what is in it", await until(() => w.tresDetails.status && /\(1 runner\)/.test($("q-d-run-sum").textContent))
-    && folds.every(id => !$(id).open) && /\(1 solve running\)/.test($("q-d-live-sum").textContent) && /since your last visit/.test($("q-d-events-sum").textContent),
-    folds.map(id => $(id).querySelector("summary").textContent));
-  await w.tresPools.tick(false);
-  await w.tresPools.tick(false);
-  T.check("…no jobs asked for while they are", jobs === 0, jobs);
+  const status = () => $("q-run-status").textContent;
+  const go = () => $("q-run-start"), cores = () => $("q-run-cores");
+  // which of Start/Resume, Pause and Stop can be pressed
+  const can = () => ["q-run-start", "q-run-pause", "q-run-stop"].filter(id => !$(id).disabled).map(id => $(id).textContent.replace(/^\S+ /, "")).join(" ");
+  const tick = () => w.tresPools.tick(false);
+  const logged = (t, v) => w.tresPage.eventLog.items.some(e => e.type === t && e.value === v && e.actor === "user");
 
-  $("q-d-run").open = true;
-  T.check("Runners and jobs: no PBS here, so a runner can be started; the jobs were asked for", await until(() => !$("q-d-here").hidden) && $("q-d-pbs").hidden && jobs > 0, jobs);
+  // ---- the run box, on top ----
+  T.check("the run box: the pool's status", await until(() => status() === "Running") && /^fixture on workstation · 5 of 9 solves finished \(55%\) · 1 runner/.test($("q-run-text").textContent),
+    [status(), $("q-run-text").textContent]);
+  const top = id => $(id).getBoundingClientRect().top;
+  const head = d.querySelector('[data-tab-view="queue"] h2').getBoundingClientRect().bottom;
+  T.check("…at the top of the page, right under its heading", top("q-run") - head < 24 && top("q-run") < top("q-summary") && top("q-run") < top("q-board"), [head, top("q-run")]);
+  const size = [...d.querySelectorAll(".q-big")].map(b => [Math.round(b.getBoundingClientRect().height), parseFloat(w.getComputedStyle(b).fontSize)]);
+  T.check("…with three big buttons", size.length === 3 && size.every(([h, f]) => h >= 44 && f >= 16), size);
+  const bg = id => w.getComputedStyle($(id)).backgroundColor;
+  T.check("…those that can be pressed stand out (a running pool: pause, stop)", can() === "Pause Stop" && bg("q-run-pause") !== bg("q-run-start") && bg("q-run-stop") !== bg("q-run-start")
+    && bg("q-run-pause") !== bg("q-run-stop"), [can(), bg("q-run-start"), bg("q-run-pause"), bg("q-run-stop")]);
+  T.check("…Start says why not", go().title === "it is running", go().title);
+  T.check("the cores are fixed while it runs: those it runs on", await until(() => cores().disabled && cores().value === "2") && !$("q-run-fixed").hidden, [cores().disabled, cores().value]);
   const rows = () => [...$("q-d-runners").querySelectorAll("tr")].slice(1).map(r => r.textContent);
-  T.check("…the runners still there (the one that exited is gone)", rows().length === 1 && rows()[0].includes("fixnode.777") && !/exited/.test(rows()[0]), rows());
-  T.check("…where the pool is", /^On workstation: .*\/fx\/pool$/.test($("q-d-place").textContent), $("q-d-place").textContent);
+  T.check("the runners still there (the one that exited is gone)", rows().length === 1 && rows()[0].includes("fixnode.777") && !/exited/.test(rows()[0]), rows());
+  await until(() => w.tresDetails.jobs);
+  jobs = 0;
+  await tick();
+  await tick();
+  T.check("the jobs, a qstat each, are not asked for at every refresh; none here", jobs === 0 && $("q-d-pbs").hidden, jobs);
 
+  $("q-run-pause").click();
+  T.check("Pause: paused; now resume or stop", await until(() => status() === "Paused" && can() === "Resume Stop") && logged("order", "pause"), [status(), can()]);
+  T.check("…the cores still fixed", cores().disabled);
+  go().click();
+  T.check("Resume: running", await until(() => status() === "Running" && can() === "Pause Stop") && logged("order", "unpause"), [status(), can()]);
+
+  // ---- live output, events ----
+  const folds = ["q-d-live", "q-d-events"];
+  T.check("under the board, folded: live output and events", folds.every(id => !$(id).open && top(id) > top("q-board")) && /\(1 solve running\)/.test($("q-d-live-sum").textContent)
+    && /since your last visit/.test($("q-d-events-sum").textContent), folds.map(id => $(id).querySelector("summary").textContent));
   $("q-d-live").open = true;
   const run = [...$("q-d-running").querySelectorAll("tr.clickable")];
-  T.check("Live output: the running solve", run.length === 1 && run[0].textContent.includes("fixnode.777/slot-000"));
+  T.check("the running solve", run.length === 1 && run[0].textContent.includes("fixnode.777/slot-000"));
   run[0].click();
   T.check("…clicking it shows its output", await until(() => !$("q-d-livebox").hidden && /OPT/.test($("q-d-liveout").textContent)), $("q-d-liveout").textContent.slice(0, 200));
   $("q-d-events").open = true;
-  T.check("Events", /idle: test idle/.test($("q-d-eventlist").textContent), $("q-d-eventlist").textContent);
+  T.check("the events", /idle: test idle/.test($("q-d-eventlist").textContent), $("q-d-eventlist").textContent);
 
+  // ---- another pool ----
   await fetch("/_tests/hook/new-pool");
-  await w.tresPools.tick(false);
+  await tick();
   const pick = re => { const s = $("pool-select"); s.value = [...s.options].find(o => re.test(o.textContent)).value; s.dispatchEvent(new w.Event("change")); };
+  const before = w.tresDetails.run;
   pick(/^second/);
-  T.check("another pool: its runner, named with its user (a collaborator's), and nothing of the last one", await until(() => /othernode\.888 \(colleague\)/.test($("q-d-runners").textContent)
-    && !/fixnode/.test($("q-d-runners").textContent) && $("q-d-livebox").hidden && !/test idle/.test($("q-d-eventlist").textContent)), $("q-d-runners").textContent);
+  T.check("another pool: its status and its runner, named with its user (a collaborator's); nothing of the last one", await until(() => /^second on workstation/.test($("q-run-text").textContent)
+    && /othernode\.888 \(colleague\)/.test($("q-d-runners").textContent) && !/fixnode/.test($("q-d-runners").textContent) && $("q-d-livebox").hidden
+    && !/test idle/.test($("q-d-eventlist").textContent)), [$("q-run-text").textContent, $("q-d-runners").textContent]);
+  w.tresControls.say(before, "late news of the other pool");
+  T.check("…nor a late answer", !/late news/.test($("q-run-msg").textContent));
   pick(/^fixture/);
-  T.check("and back", await until(() => /fixnode\.777/.test($("q-d-runners").textContent) && !$("q-d-here").hidden));
-  $("q-d-cores").value = "1";
-  $("q-d-start").click();
-  T.check("Start: a runner starts here, logged as the user's", await until(() => /^started .*\.pid\d+ \(1 cores\)/.test($("q-d-note").textContent)
-    && w.tresPage.eventLog.items.some(e => e.type === "runner" && e.value === "started" && e.actor === "user")), $("q-d-note").textContent);
-  T.check("…and does the 4 pending solves", await until(async () => { await w.tresPools.tick(false); return w.tres.state.overview.status.done === 9; }, 25000),
-    w.tres.state.overview.status.done);
+  T.check("and back", await until(() => /^fixture on/.test($("q-run-text").textContent) && /fixnode\.777/.test($("q-d-runners").textContent)));
+
+  // ---- stop, then start ----
+  $("q-run-stop").click();
+  T.check("Stop: stopping, while its runner is there", await until(() => status() === "Stopping" && can() === "Resume") && logged("order", "stop"), [status(), can()]);
+  await fetch("/_tests/hook/runner-gone");
+  await tick();
+  T.check("…stopped, once it has left: start", await until(() => status() === "Stopped" && can() === "Start"), [status(), can()]);
+  T.check("…and the cores can be changed", !cores().disabled && cores().value === "4" && $("q-run-fixed").hidden, [cores().disabled, cores().value]);
+  cores().value = "1";
+  cores().dispatchEvent(new w.Event("change"));
+  await tick();
+  T.check("…a refresh keeps what was chosen", cores().value === "1");
+  go().click();
+  T.check("Start: the cores are fixed at once, before its runner shows up", cores().disabled && go().disabled, [cores().disabled, go().disabled]);
+  T.check("…it runs on those (the stop lifted)", await until(() => /^Running on 1 core\.$/.test($("q-run-msg").textContent) && logged("runner", "started")), $("q-run-msg").textContent);
+  T.check("…and does the 4 solves left: completed, with nothing to start", await until(async () => { await tick(); return status() === "Completed"; }, 25000) && can() === ""
+    && go().title === "every solve is done", [status(), can(), go().title]);
 
   w.tresShell.show("results");
   const rep = () => $("r-reports").querySelector("button");

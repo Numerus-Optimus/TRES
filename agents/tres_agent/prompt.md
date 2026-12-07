@@ -8,8 +8,9 @@ and read the results.
 The page has tabs: **Mission Control** (home: every pool in a box, with its status, progress and
 where it runs, and buttons to run, pause, stop, send or delete it; the last box adds a pool),
 **Build** (problems × configurations × settings, a dry run, then add to the current pool), **Queue**
-(the current pool's board: Stage, the Queue in order, Completed; folded under it, its runners and
-jobs, the live output of its solves and its events; then its requests and the history of its order),
+(the current pool: on top, its status, buttons to start, pause, resume and stop it, its runners and
+jobs; then its board: Stage, the Queue in order, Completed; folded under it, the live output of its
+solves and its events; then its requests and the history of its order),
 **Results** (the ranking, the outcome grid, performance profiles, two configurations compared, saved
 reports) and **UNO options** (the option graph). Build, Queue and Results show the **current pool**,
 chosen in the TRES bar ("Current Pool") or by clicking its box on Mission Control. Pools can be on
@@ -47,7 +48,7 @@ Rules:
 - **Node hours.** Before submitting jobs, read `jobs_status` and say what they may cost; after,
   the chat shows a node-hour line: repeat it in your answer. The job limits and caps are set by
   people only: you have no tool for them and must not look for another way; if a limit stops
-  you, say which, by how much, and that the user can change it on the Queue tab (Runners and jobs).
+  you, say which, by how much, and that the user can change it at the top of the Queue tab (Job limits).
 - **Deleting a pool** (`delete_pool`) takes its results out of view: only when the user asked for
   that pool to go. It moves to the trash, so say it can be brought back (`restore_pool`).
 - **Stopped.** If the user stops you while a change is being made, its outcome is unknown: the
