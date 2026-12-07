@@ -209,6 +209,22 @@ def dying(c, tmp: Path) -> None:
     c("SIGTERM to all of a job's processes: it leaves soon, records nothing, keeps what was printed", t < 8 and not rows(pool) and idx.count("\tinterrupted") >= 12 and all(gone(x) for x in kids + was)
       and [e.get("reason") for e in read_events(pool) if e["event"] == "exited"] == ["sigterm"], (round(t, 1), len(rows(pool)), idx.count("interrupted")))
 
+    pool, late = a_pool(tmp, "twice", ["a", "b"], 4000), 0
+    for _ in range(6):
+        p, _ = started(pool, "--cores", 4, "--pin", "none")
+        for i in range(8):                                   # (as `timeout` does: several signals at once)
+            os.kill(p.pid, signal.SIGTERM)
+            t = time.perf_counter()
+            while time.perf_counter() - t < 3e-6 * i:
+                pass
+        try:
+            p.wait(10)
+        except subprocess.TimeoutExpired:
+            late += 1
+            p.kill()
+            p.wait()
+    c("SIGTERM several times at once: the runner leaves all the same", not late, f"{late} of 6 hung")
+
     pool = a_pool(tmp, "cursed", ["slow1", "slow2"], 20)
     p, kids = started(pool, "--cores", 8, "--pin", "none")
     for _ in range(40):

@@ -28,7 +28,6 @@ import random
 import resource
 import signal
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -154,7 +153,7 @@ class Runner:
         self.reranked = 0.0              # when the order or the work last changed
         self.lost = False                # others took solves first, every time: not "nothing left"
         self.prio = Priority(pool)
-        self.reload = threading.Event()
+        self.reload = False              # read everything again now
         self.terminating = False
         self.interrupted = False
         self.started = 0
@@ -519,16 +518,18 @@ class Runner:
             self.last_state = state
 
     # ---- signals ----
+    # These only set plain flags. One that took a lock (a threading.Event has one) and was interrupted by the same
+    # signal again, as `timeout` sends it, waited for itself for ever (Improv, 2026-12-07).
     def _on_usr1(self, *_):
-        self.reload.set()
+        self.reload = True
 
     def _on_term(self, *_):
         self.terminating = True
-        self.reload.set()
+        self.reload = True
 
     def _on_int(self, *_):
         self.interrupted = True
-        self.reload.set()
+        self.reload = True
 
     # ---- main loop ----
     def check_others(self) -> None:
@@ -583,9 +584,9 @@ class Runner:
             while True:
                 now = time.time()
                 if self._dirs_changed():          # a new request or order version: now, not at the poll
-                    self.reload.set()
-                if self.reload.is_set() or now - last_refresh >= self.poll:
-                    self.reload.clear()
+                    self.reload = True
+                if self.reload or now - last_refresh >= self.poll:
+                    self.reload = False
                     self.refresh()
                     last_refresh = now
                 if self.terminating:
