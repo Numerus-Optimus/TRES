@@ -2,13 +2,16 @@
 
   python -m tres.core.pool run POOL [--cores N] [--poll 5] [--shared] ...
 
-Only the solves that are running have been handed out; everything else waits in a ranked list
-that is rebuilt whenever new requests, results or a new version of the order appear (checked
-every --poll seconds, or at once on SIGUSR1). A running solve is never interrupted by a change
-of order. See plans/run_queue.md ("Running").
+Pending solves wait in a ranked list that is rebuilt whenever new requests or a new version of the
+order appear (noticed within about a second). Whenever a core is free and this runner has nothing
+ready for it, it takes the best-ranked solves no other runner holds (tres/core/claims.py): as many as
+it has free cores, and a few seconds of work more while plenty is left. So a solve moved to the top of
+the Queue is the next to start, on whichever runner frees a core first: when the order changes, every
+runner hands back what it has not started. A running solve is never interrupted by a change of order.
+See plans/run_queue.md ("Running") and plans/split_by_solve.md.
 
 Signals: SIGUSR1 rereads everything now; SIGTERM (a PBS walltime, qdel) kills the running solves,
-archives their partial output, releases claims and exits (their attempts stay pending); Ctrl-C
+archives their partial output and exits, which frees what it held (their attempts stay pending); Ctrl-C
 stops starting solves, waits for the running ones and exits.
 
 Every module this runner uses is imported here, at start-up, so editing or pushing the code
@@ -20,6 +23,7 @@ import collections
 import getpass
 import json
 import os
+import random
 import signal
 import sys
 import threading
@@ -29,8 +33,8 @@ from pathlib import Path
 
 from . import claims as claims_mod
 from .pool import (LiveSlot, LogArchive, Pool, PoolError, ResultWriter, append_event, cpu_model,
-                   git_state, iso, job_name, node_name, open_pool_file, register_pool, retire_runner,
-                   runner_key, write_atomic)
+                   git_state, iso, job_name, node_name, open_pool_file, read_statuses, register_pool,
+                   retire_runner, runner_key, write_atomic)
 from .priority import FEATURES, Priority, Ranking
 from .problem_sets import problem_hash
 from .solving import result_fields, split_preset
@@ -38,6 +42,9 @@ from .uno_runner import kill_running, run_uno, uno_build_id
 from .utils import REPO_ROOT
 
 PER_SOLVE_ENV = {"OPENBLAS_NUM_THREADS": "1", "OMP_CANCELLATION": "TRUE"}
+SETTLE_S = 3.0            # after the order changed, the others are handing back: take nothing ahead
+TRIES = 20                # to take solves, when others take some at the same moment
+HOLD_ON_S = 15.0          # with nothing to do, wait this long for what others may hand back
 
 
 # --------------------------------------------------------------------------- #
@@ -94,7 +101,7 @@ class Runner:
     def __init__(self, pool: Pool, *, cores: int | None = None, poll: float = 5.0,
                  idle_exit: float = 0.0, pause_limit: float = 900.0,
                  max_solves: int | None = None, pin: bool = True, shared: bool = False,
-                 claim_opts: dict | None = None, verbose: bool = True):
+                 claim_opts: dict | None = None, claim_ahead: float = 5.0, verbose: bool = True):
         self.pool = pool.require()
         self.layout = core_layout()
         self.cores = int(cores) if cores else default_cores(self.layout)
@@ -102,10 +109,16 @@ class Runner:
         self.max_solves, self.pin, self.verbose = max_solves, pin, verbose
         self.node, self.job = node_name(), job_name()
         self.key = runner_key(self.node, self.job)
-        # Claims are always on: a runner that ignored them could solve, a second time, problems
-        # another runner on the same pool holds (found in the rehearsal). `shared` is kept for
-        # the scripts' --shared flag; it changes nothing.
-        self.claims = claims_mod.FileClaims(pool, self.node, self.job, **(claim_opts or {}))
+        # Claims are always on: a runner that ignored them could solve, a second time, what another
+        # runner on the same pool holds (found in the rehearsal). `shared` is kept for the scripts'
+        # --shared flag; it changes nothing.
+        self.claims = claims_mod.SolveClaims(pool, self.node, self.job, **(claim_opts or {}))
+        self.claim_ahead = float(claim_ahead)
+        self.ready: list = []            # attempts held and not started, best first
+        self.ready_at = 0.0              # when they were taken
+        self.failed: set = set()         # attempts that failed here, inside TRES: not again before a new ranking
+        self.reranked = 0.0              # when the order or the work last changed
+        self.lost = False                # others took solves first, every time: not "nothing left"
         self.prio = Priority(pool)
         self.reload = threading.Event()
         self.terminating = False
@@ -121,10 +134,9 @@ class Runner:
         self.ranking = None
         self._tiers, self._parked_n = collections.Counter(), 0
         self._chained = False
-        self.order: list = []
-        self.by_problem: dict = {}
+        self.order: list = []            # what is pending here: not running, ready or parked (others may hold some)
         self.errors: list = []
-        self.last_state = None
+        self.last_state, self.status_at = None, 0.0
         self.exit_reason = None
 
     # ---- output ----
@@ -160,9 +172,7 @@ class Runner:
         new results only drop finished attempts from it (they change no one's rank, and ranking
         130,000 attempts takes about a quarter of a second, during which nothing starts)."""
         rerank = self.work.load_requests() > 0
-        newly = self.work.read_results()
-        new_results = bool(newly)
-        self._note_done(newly)
+        new_results = self._read_results()
         errs: list = []
         version = self.prio.current(errs)
         if errs != self.errors:
@@ -175,29 +185,31 @@ class Runner:
             with open_pool_file(self.pool.path("log.d", f"{self.key}.jsonl"), "a") as fh:
                 fh.write(json.dumps({"time": iso(), "version": version.get("version"),
                                      "change": (version.get("by") or {}).get("change")}) + "\n")
+        if rerank:
+            self.reranked, self.failed = time.time(), set()
         if rerank or force or self.ranking is None:
             first = self.prio.read_first(self.version.get("first"))
             self.ranking = Ranking(self.work, self.version, self.pool.seed, first)
-            running = {i["attempt"] for i in self.running.values()}
+            running = set(self._running())
+            self.ready = []              # handed back (_hand_back), and chosen again by the new order
             rk = self.ranking            # runnable work only: parked (Stage, park rules) changes only with a new version
             self.order = [a for a in rk.order(self.work.pending())
                           if a not in running and not rk.parked(self.work.attempts[a][0])]
-            self.by_problem = collections.defaultdict(set)
-            for a in self.order:
-                self.by_problem[self.work.solves[self.work.attempts[a][0]]["problem"]].add(a)
             self._build_tally()
         elif new_results:
             done = self.work.done
             self.order = [a for a in self.order if a not in done]
         return rerank or new_results
 
-    def on_claimed(self, sha: str) -> None:
-        """A problem was just claimed: read results other runners wrote since the last poll."""
+    def _read_results(self) -> bool:
+        """Read the rows other runners added; whether there were any."""
         newly = self.work.read_results()
-        if newly:
-            self._note_done(newly)
-            for a in [a for a in self.by_problem.get(sha, set()) if a in self.work.done]:
-                self.by_problem[sha].discard(a)
+        self._note_done(newly)
+        self.claims.results_read()
+        return bool(newly)
+
+    def _running(self) -> list:
+        return [i["attempt"] for i in self.running.values()]
 
     # ---- pending counts, kept as attempts finish (not recounted every second: on a pool of
     # 130,000 attempts that matched every pending one against the park list each loop) ----
@@ -228,9 +240,6 @@ class Runner:
                 if self._tiers[name] <= 0:
                     del self._tiers[name]
 
-    def running_here(self, sha: str) -> bool:
-        return any(info["sha"] == sha for info in self.running.values())
-
     def _dirs_changed(self) -> bool:
         """Whether requests.d/ or priority.d/ changed since the last look (a stat each, about
         once a second). New requests and new versions of the order are files created in them,
@@ -246,13 +255,6 @@ class Runner:
         changed = getattr(self, "_dir_stamp", None) not in (None, stamp)
         self._dir_stamp = stamp
         return changed
-
-    def pending_here(self, sha: str) -> bool:
-        """Whether problem `sha` still has a pending, unparked attempt not yet started."""
-        for a in self.by_problem.get(sha, ()):
-            if a not in self.work.done and not self.ranking.parked(self.work.attempts[a][0]):
-                return True
-        return False
 
     def problem_path(self, sha: str):
         if sha not in self.paths:
@@ -278,9 +280,15 @@ class Runner:
             self.blocked[st["uno"]] = (f"UNO {st['uno']} is not linked here or its binary "
                                        f"changed (build {st['build']})")
             return False
+        if int(st["threads"]) > self.cores:
+            self.blocked[s["settings"]] = f"needs {st['threads']} cores, this runner has {self.cores}"
+            return False
         if self.ranking.parked(sid):
             return False
         return self.problem_path(s["problem"]) is not None
+
+    def _threads(self, attempt: str) -> int:
+        return max(1, int(self.work.settings[self.work.solves[self.work.attempts[attempt][0]]["settings"]]["threads"]))
 
     # ---- starting a solve ----
     def start(self, attempt: str) -> bool:
@@ -326,47 +334,125 @@ class Runner:
         fut = self.executor.submit(job)
         self.running[fut] = info
         self.started += 1
-        self.claims.note_start(s["problem"])
         return True
 
+    # ---- taking solves (tres/core/claims.py) ----
     def fill(self) -> None:
-        """Start the best-ranked runnable attempts on the free cores. A second pass, only when
-        the first started nothing, may take over problems other runners hold but neglect."""
-        started = self._fill(idle_ok=False)
-        if not started and self.free_slots and not self.running:
-            self._fill(idle_ok=True)
-
-    def _fill(self, idle_ok: bool) -> int:
-        n = 0
-        i = 0
-        # One claim decision per problem per pass: a problem's attempts are mostly next to each
-        # other, and each decision reads its claim file (on GPFS, with many runners, that adds up).
-        allowed: dict = {}
-        while self.free_slots and i < len(self.order):
-            if self.max_solves is not None and self.started >= self.max_solves:
-                break
-            a = self.order[i]
-            if a in self.work.done:
-                self.order.pop(i)
-                continue
-            if not self.runnable(a):
-                i += 1
-                continue
-            sha = self.work.solves[self.work.attempts[a][0]]["problem"]
-            if sha not in allowed:
-                allowed[sha] = self.claims.can_run(sha, self, idle_ok=idle_ok)
-            if not allowed[sha]:
-                i += 1
-                continue
-            if a in self.work.done:         # finished elsewhere (read when claiming)
-                self.order.pop(i)
+        """Start the solves this runner has ready on its free cores, best first; with none ready, take some."""
+        if time.time() - self.claims.looked > 20.0:      # it may have hung, and been taken for gone
+            self.claims.look()
+            self._if_dropped()
+        while self.free_slots and not self._enough():
+            if not self.ready and not self._take():
+                return
+            a = self.ready[0]
+            if a in self.work.done:              # finished elsewhere meanwhile
+                self.ready.pop(0)
                 continue
             if not self.start(a):
-                break                      # strict order: wait for enough free cores
-            self.order.pop(i)
-            self.by_problem.get(sha, set()).discard(a)
+                return                           # strict order: wait for enough free cores
+            self.ready.pop(0)
+
+    def _enough(self) -> bool:
+        return self.max_solves is not None and self.started >= self.max_solves
+
+    def _rate(self) -> float:
+        """Solves finished a second, over the last 10 s."""
+        now, n = time.time(), 0
+        for t in reversed(self.done_times):
+            if now - t > 10.0:
+                break
             n += 1
-        return n
+        return n / min(10.0, max(1.0, now - self.t_start))
+
+    def _pick(self, ask: bool = False) -> list:
+        """The best-ranked attempts no live runner holds, as many as this runner should take now: enough
+        for its free cores (k); and while plenty is left, a few seconds of work ahead, but never more
+        than its share of half of what is free in the best one's tier (the solves placed by hand are a
+        tier), so that a few placed first, or the last ones, are not held by a runner with no core free."""
+        k = len(self.free_slots)
+        ahead = 0
+        if self.max_solves is None and time.time() - self.reranked > SETTLE_S:
+            ahead = min(4 * self.cores, int(self.claim_ahead * self._rate()))
+        most, share = k + ahead, 2 * self.claims.runners()
+        others, mine, done = self.claims.others(ask), set(self._running()), self.work.done
+        picks, cores, tier, free = [], 0, None, 0          # free: attempts of the best tier seen free
+        for a in self.order:
+            if a in done or a in others or a in mine or a in self.failed:
+                continue
+            if cores < most:
+                if not self.runnable(a):
+                    continue
+                n = self._threads(a)
+                picks.append((a, n))
+                cores += n
+            elif not ahead or free >= share * most:
+                break
+            t = self.ranking.key(a)[0]
+            tier = t if tier is None else tier
+            if t == tier:
+                free += 1
+            elif cores >= most:
+                break
+        limit, out, got = max(k, min(most, free // share)), [], 0
+        for a, n in picks:
+            if got >= limit:
+                break
+            out.append(a)
+            got += n
+        return out if self.max_solves is None else out[:max(0, self.max_solves - self.started)]
+
+    def _take(self) -> bool:
+        """Take the next solves; whether there were any."""
+        c, self.lost, ask = self.claims, False, False
+        if c.no_more_claims:
+            return False
+        for i in range(TRIES):
+            if self.terminating:
+                return False
+            c.look()
+            if c.need_results():
+                self._read_results()
+            v, picks = c.version, self._pick(ask)
+            if c.need_results():                 # a runner was found gone: what it finished, first
+                continue
+            if not picks:
+                if ask or self.running:
+                    return False
+                ask = True                       # about to have nothing to do: are the others really there?
+                continue
+            if c.publish(self._running() + picks, max(0, len(picks) - len(self.free_slots)), v):
+                taken = set(picks)
+                self.order = [a for a in self.order if a not in taken]
+                self.ready, self.ready_at = picks, time.time()
+                return True
+            time.sleep(random.uniform(0, 0.02 * (i + 1)))
+        self.lost = True
+        return False
+
+    def _put_back(self, attempts: list) -> None:
+        """Attempts that were ready are pending again, in their place."""
+        if attempts:
+            self.order = sorted([*self.order, *attempts], key=self.ranking.key)
+
+    def _if_dropped(self) -> None:
+        """It hung, and others took it for gone: what it had not started may be theirs now."""
+        if self.claims.dropped:
+            self._put_back(self.ready)
+            self.ready, self.claims.dropped = [], False
+
+    def _hand_back(self) -> None:
+        """Hand back what this runner holds and will not start now: what was ready when the order
+        changed (or the pool paused, ...), or has been for too long; what failed here."""
+        c = self.claims
+        self._if_dropped()
+        if self.ready and time.time() - self.ready_at > max(2.0, 2 * self.claim_ahead):
+            keep = 1 if self.free_slots else 0   # one that waits for more free cores stays
+            self._put_back(self.ready[keep:])
+            self.ready, self.ready_at = self.ready[:keep], time.time()
+        holds = self._running() + self.ready
+        if not c.mine.issubset(holds) and not c.publish(holds, len(self.ready), c.version):
+            c.look()                             # another runner wrote first: the next time round
 
     # ---- results ----
     def finish(self, fut) -> None:
@@ -380,6 +466,7 @@ class Runner:
             res = fut.result()
         except Exception as exc:          # an internal error: record nothing, keep pending
             live.finish(f"error {exc}")
+            self.failed.add(attempt)
             self.event("solve-error", attempt=attempt, error=str(exc)[:200])
             return
         text = "$ " + " ".join(res.cmd or []) + "\n\n" + (res.stdout or "".join(info["lines"]))
@@ -397,7 +484,7 @@ class Runner:
         if self.work.mark_done(attempt, row):
             self._note_done([attempt])
         self.done_times.append(time.time())
-        self.claims.after_solve(info["sha"], self)
+        self.claims.finished(attempt)
 
     # ---- status ----
     def counts(self) -> dict:
@@ -420,7 +507,12 @@ class Runner:
                 "pending_by_tier": tiers, "duplicates": sum(self.work.duplicates.values())}
 
     def write_status(self, state: str) -> None:
+        """The runner's status file, about once a second: others see by it that the runner is there
+        (its lease, tres/core/claims.py)."""
         now = time.time()
+        if state == self.last_state and now - self.status_at < 1.0:
+            return
+        self.status_at = now
         recent = [t for t in self.done_times if now - t <= 600]
         rate = len(recent) / (min(600.0, now - self.t_start) / 60.0) if recent and now > self.t_start else 0.0
         counts = self.counts()
@@ -435,7 +527,8 @@ class Runner:
               "eta_s": round(eta) if eta is not None else None,
               "priority": {"version": self.version.get("version"), "errors": self.errors},
               "blocked": dict(list(self.blocked.items())[:20]),
-              "claims": self.claims.status(), "features": list(FEATURES)}
+              "lease": self.claims.lease, "claims": {**self.claims.status(), "ready": len(self.ready)},
+              "features": list(FEATURES)}
         write_atomic(self.pool.path("status.d", f"{self.key}.json"), json.dumps(st, indent=1) + "\n")
         if state != self.last_state:
             self.last_state = state
@@ -453,8 +546,18 @@ class Runner:
         self.reload.set()
 
     # ---- main loop ----
+    def check_others(self) -> None:
+        """Runners of TRES before 2026-12-07 claimed whole problems and would not see this one's claims."""
+        old = [st.get("runner") for st in read_statuses(self.pool)
+               if st.get("state") != "exited" and not st.get("silent") and not st.get("lease") and st.get("runner") != self.key]
+        if old:
+            msg = f"{', '.join(map(str, old[:3]))} run{'s' if len(old) == 1 else ''} older TRES, which claims whole problems: drain {'it' if len(old) == 1 else 'them'} first"
+            self.event("error", error=msg)
+            raise PoolError(msg)
+
     def run(self) -> int:
         self.check_machine()
+        self.check_others()
         self.commit = git_state()
         self.t_start = time.time()
         self.started_iso = iso()
@@ -468,9 +571,10 @@ class Runner:
         self.event("started", cores=self.cores, pid=os.getpid(), cpu=self.cpu[0],
                    tres_commit=self.commit[0][:12])
         register_pool(self.pool)                  # so Mission Control finds it, wherever it is
-        cleaned = self.claims.clean_leftovers()
+        self.write_status("starting")             # before it can hold anything: its lease
+        cleaned = self.claims.start()
         if cleaned:
-            self.event("cleaned-claims", leftovers=cleaned)
+            self.event("cleaned-claims", leftovers=len(cleaned))
         idle_since = None
         last_refresh = 0.0
         code = 0
@@ -485,19 +589,24 @@ class Runner:
                     self.reload.clear()
                     self.refresh()
                     last_refresh = now
-                    if not self._chained:            # a PBS job: queue its successor (once)
-                        self._chained = True
-                        self._chain()
                 if self.terminating:
                     self.exit_reason = "sigterm"
                     break
-                self.claims.tick(self)
+                self.claims.tick()
                 v = self.version
-                stopping = bool(v.get("stop")) or self.interrupted or self.claims.draining(self)
+                stopping = bool(v.get("stop")) or self.interrupted or self.claims.draining()
                 paused = bool(v.get("pause"))
-                max_reached = self.max_solves is not None and self.started >= self.max_solves
+                max_reached = self._enough()
+                self.lost = False
                 if not (stopping or paused or max_reached):
                     self.fill()
+                else:
+                    self._put_back(self.ready)
+                    self.ready = []
+                self._hand_back()
+                if not self._chained:                # a PBS job with something to do: queue its successor (once)
+                    self._chained = True
+                    self._chain()
                 if not self.running:
                     if stopping:
                         self.exit_reason = ("stop" if v.get("stop") else
@@ -518,16 +627,17 @@ class Runner:
                         # nothing running and nothing started: check again with a fresh read
                         self.refresh(force=True)
                         self.fill()
-                        if not self.running:
+                        if self.running or self.lost:
+                            idle_since = None
+                        else:
                             reason = self.idle_reason()
                             if idle_since is None:
                                 idle_since = now
                                 self.event("idle", reason=reason)
-                            if now - idle_since >= self.idle_exit:
+                            patience = HOLD_ON_S if self.claims.others_ready(self.work.done) else 0.0
+                            if now - idle_since >= max(self.idle_exit, patience):
                                 self.exit_reason = f"nothing runnable: {reason}"
                                 break
-                        else:
-                            idle_since = None
                 else:
                     if idle_since is not None:
                         self.event("busy")
@@ -535,12 +645,12 @@ class Runner:
                 self.write_status("paused" if paused else "stopping" if stopping else
                                   "idle" if not self.running else "running")
                 if self.running:
-                    done, _ = wait(list(self.running), timeout=min(self.poll, 1.0),
+                    done, _ = wait(list(self.running), timeout=0.05 if self.lost else min(self.poll, 1.0),
                                    return_when=FIRST_COMPLETED)
                     for fut in done:
                         self.finish(fut)
                 else:
-                    self.reload.wait(timeout=min(self.poll, 1.0))
+                    self.reload.wait(timeout=0.05 if self.lost else min(self.poll, 1.0))
         except PoolError as exc:
             self.event("error", error=str(exc))
             code = 2
@@ -555,15 +665,14 @@ class Runner:
                     pass
                 self.finish(fut)
             self.executor.shutdown(wait=True)
-            self.claims.release_all(self)
             self.writer.close()
             self._unchain()
-            try:
-                self.write_status("exited")
-                retire_runner(self.pool, self.key)       # gone from view; the file kept as the record
-            except Exception:
-                pass
-            self.event("exited", reason=self.exit_reason, solves_started=self.started)
+            for leave in (lambda: self.write_status("exited"), lambda: retire_runner(self.pool, self.key)):
+                try:
+                    leave()                              # gone from view (the file kept as the record): what it held is free
+                except Exception:
+                    pass
+            self.event("exited", reason=self.exit_reason, solves_started=self.started, claims=self.claims.status())
         return code
 
     # ---- PBS jobs: chaining (plans/frontend.md, "Runners and jobs") ----
@@ -577,7 +686,8 @@ class Runner:
         v = self.version
         why_not = "the pool is stopped" if v.get("stop") else "the pool is paused" if v.get("pause") else None
         try:
-            res = Jobs(self.pool).chain(job, work_left=bool(self.order), why_not=why_not)
+            # with nothing to do here (others hold the rest) a successor would only find the same
+            res = Jobs(self.pool).chain(job, work_left=bool(self.running or self.ready or self.lost), why_not=why_not)
         except Exception as exc:                  # chaining must never stop the solving
             self.event("error", error=f"chaining: {exc}"[:300])
             return
@@ -611,7 +721,7 @@ class Runner:
         if parked == len(pending):
             held = sum(1 for a in pending if self.work.attempts[a][0] in self.ranking.held)
             return f"only parked solves left ({parked}" + (f", {held} of them in Stage)" if held else ")")
-        return self.claims.idle_reason(self) or "nothing this runner can start"
+        return self.claims.idle_reason(self.work.done) or "nothing this runner can start"
 
 
 def run_pool(pool_dir, **kw) -> int:

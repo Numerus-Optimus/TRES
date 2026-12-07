@@ -9,7 +9,7 @@ A pool is a directory (see plans/run_queue.md, "The pool on disk"):
   cpu.json                     the CPU model, fixed by the first runner (created exclusively)
   requests.d/<stamp>-<host>-<pid>.json   one file per `pool add`, never changed
   priority.d/NNNNNN.json       the order, one numbered file per version (tres.core.priority)
-  claims/<problem>.claim       who works on which problem (several nodes, tres.core.claims)
+  claims/held-<n>.json         which runner holds which solves; only the newest counts (tres.core.claims)
   results.d/<node>.<job>.csv   one row per finished solve, one file per runner
   logs.d/<node>.<job>.log.gz   every solve's full UNO output (gzip member per solve) + .idx
   live.d/<node>.<job>/slot-NN.log   the output of the solve running in each core slot

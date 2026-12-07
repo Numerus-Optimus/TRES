@@ -1,22 +1,35 @@
-"""Claims: several one-node runners sharing a pool divide the work by claiming whole problems.
+"""Claims: runners sharing a pool divide its work solve by solve (plans/split_by_solve.md).
 
-A runner creates claims/<problem sha>.claim exclusively (only one runner can), reads it back,
-and then runs that problem's solves; all configurations of a problem run on the node holding it
-(plans/run_queue.md, Phase 2). The holder refreshes the claim's modification time every
-`lease_refresh` seconds; a claim not refreshed for `stale_after` seconds is stale and another
-runner takes it over by renaming it away (only one rename can succeed) and claiming afresh.
-A claim whose holder has started none of its solves for `idle_after` seconds may also be taken
-over, by a runner with free cores and nothing else to claim. A claim whose holder is known to
-be gone is taken over at once: PBS says its job has ended, it is an earlier run of this same job
-(requeued), or it ran on this node and its process no longer exists (found on Improv: a job killed
-without notice left its claims, and the next job exited instead of waiting out the lease).
-Claims are released when the problem has nothing pending left, on SIGTERM, and when the runner
-leaves.
+claims/held-<n>.json is a table of who holds what, in numbered versions; only the newest counts:
 
-NullClaims is the single-runner version: everything may run, nothing is written.
+  {"version": n, "by": lease, "time": ..., "left": how many lines were taken out so far,
+   "runners": {lease: {"runner", "node", "job", "pid", "at": the version that wrote this line,
+   "holds": [attempts], "ready": how many of them wait for a core}}}
+
+A runner takes solves by writing version n+1: the newest it has read, with its own line changed. Only
+one runner can create a number (create_exclusive: link()), as for the versions of the order; the others
+read the new one and choose again. So a runner that succeeds knew everything the table said. It hands
+solves back the same way. Nothing is written when a solve finishes: its row in results.d/ says so.
+
+  - What it holds: the solves it runs, those it has ready to start, and those it finished in the last
+    TAIL_S seconds: by the time one of these leaves the table the other runners, who read results at
+    least every RESULTS_S seconds, have read its row. So taking work does not read results files that
+    other nodes are writing (on Improv's shared disk that slowed the writers).
+  - A runner is live while its status file (rewritten every second, put away as it leaves) carries its
+    lease, is not older than `stale_after`, and nothing says it has gone: PBS that its job has ended, it
+    is an earlier run of this same job (requeued), or it ran on this node and its process no longer
+    exists. What a runner that is not live held is free, once the newest results are read: the next
+    runner to write takes its line out and counts it in `left`, so that those who never saw it, or
+    saw it go, read the results too before they choose.
+  - Versions stay KEEP_S seconds, so a runner that was slow between reading and writing cannot use a
+    number again; one that took over SLOW_S checks that its version is the newest.
+
+A solve that runs twice in spite of it all (a runner that hung, was taken over and came back) does no
+harm: its first row counts.
 """
 from __future__ import annotations
 
+import collections
 import json
 import os
 import re
@@ -25,31 +38,13 @@ import time
 
 from .pool import Pool, append_event, create_exclusive, iso
 
-
-class NullClaims:
-    def can_run(self, sha, runner, idle_ok=False):
-        return True
-
-    def note_start(self, sha):
-        pass
-
-    def after_solve(self, sha, runner):
-        pass
-
-    def tick(self, runner):
-        pass
-
-    def draining(self, runner):
-        return False
-
-    def release_all(self, runner):
-        pass
-
-    def status(self):
-        return []
-
-    def idle_reason(self, runner):
-        return None
+TAIL_S = 20.0             # a finished solve stays in the table this long
+RESULTS_S = 10.0          # and whoever takes solves has read the results since this long at most
+KEEP_S = 60.0             # versions are deleted when older than this
+SLOW_S = 20.0             # reading, choosing and writing normally take a fraction of a second
+LIVE_S = 10.0             # a runner's status is looked at this often
+QUIET_S = 30.0            # PBS is asked about a runner whose status is older than this
+HELD_RE = re.compile(r"held-(\d{8,})\.json")
 
 
 def _hms(text: str) -> int | None:
@@ -109,88 +104,195 @@ def pbs_job_gone(job_id: str) -> bool | None:
     return None
 
 
-class FileClaims:
-    def __init__(self, pool: Pool, node: str, job: str, *, lease_refresh: float = 60.0,
-                 stale_after: float = 600.0, idle_after: float = 600.0,
-                 claim_margin: float = 600.0, margin_check: float = 60.0):
-        self.pool, self.node, self.job, self.pid = pool, node, job, os.getpid()
+class SolveClaims:
+    """One runner's view of who holds what, and its own line in it."""
+
+    def __init__(self, pool: Pool, node: str, job: str, *, stale_after: float = 600.0, claim_margin: float = 600.0,
+                 margin_check: float = 60.0, pid: int | None = None, clock=time.time):
+        self.pool, self.node, self.job, self.pid = pool, node, job, pid or os.getpid()
+        self.clock = clock
+        self.runner = f"{node}.{job}"                    # its status file's name
+        self.lease = f"{node}.{job}.{self.pid}.{int(clock() * 1000)}"
         self.dir = pool.path("claims")
-        self.lease_refresh, self.stale_after = float(lease_refresh), float(stale_after)
-        self.idle_after, self.claim_margin = float(idle_after), float(claim_margin)
-        self.margin_check = float(margin_check)
-        self.held: dict = {}            # sha -> {"claimed": t, "last_start": t}
-        self.last_refresh = 0.0
+        self.stale_after, self.claim_margin, self.margin_check = float(stale_after), float(claim_margin), float(margin_check)
+        self.version, self.looked = 0, 0.0               # the newest version read, and when
+        self.table: dict = {}                            # its runners: lease -> line
+        self.left = 0                                    # its count of lines taken out
+        self.mine: set = set()                           # what our line lists and we have not finished
+        self.dropped = False                             # others took us for gone: our line is out of the table
+        self.recheck = True                              # read the results before choosing, however new
+        self.results_at = float("-inf")                  # when they were last read
+        self._tail: collections.deque = collections.deque()      # (when, attempt) finished lately
+        self._live: dict = {}                            # lease -> (when looked, live?)
+        self._gone: dict = {}                            # PBS job -> (when asked, gone?)
+        self._known: set = set()                         # lines of runners that had gone, results read since
+        self._cleaned = 0.0
+        self._drain: tuple = (0.0, False)
         self.last_margin = 0.0
         self.no_more_claims = False
-        self._gone: dict = {}           # holder job -> (checked at, gone?)
+        self.stats = {"taken": 0, "lost": 0, "ms": 0.0}  # versions written, races lost, time spent on the files
 
-    # ---- files ----
-    def path(self, sha):
-        return self.dir / f"{sha}.claim"
+    # ---- the table ----
+    def path(self, n: int):
+        return self.dir / f"held-{n:08d}.json"
 
-    def read(self, sha) -> dict | None:
+    def _versions(self) -> list[int]:
+        out = []
         try:
-            return json.loads(self.path(sha).read_text())
-        except (OSError, ValueError):
-            return None
-
-    def mine(self, rec) -> bool:
-        return bool(rec) and (rec.get("node"), rec.get("job"), rec.get("pid")) == (self.node, self.job, self.pid)
-
-    def _claim(self, sha, runner, how="claimed", previous=None) -> bool:
-        rec = {"node": self.node, "job": self.job, "pid": self.pid, "time": iso(),
-               "problem": runner.work.problems[sha]["name"]}
-        if not create_exclusive(self.path(sha), json.dumps(rec) + "\n"):
-            return False
-        if not self.mine(self.read(sha)):         # read back: exclusive create really worked
-            append_event(self.pool, "claim-readback-failed", self.node, self.job, problem=sha)
-            return False
-        now = time.time()
-        self.held[sha] = {"claimed": now, "last_start": now}
-        if how != "claimed":
-            append_event(self.pool, how, self.node, self.job, problem=rec["problem"], previous=previous)
-        # Another runner may have finished this problem just before releasing it: read the
-        # newest results before starting any of its solves.
-        runner.on_claimed(sha)
-        if not runner.pending_here(sha):
-            self.release(sha)
-            return False
-        return True
-
-    def _take_over(self, sha, runner, why) -> bool:
-        target = self.dir / f"{sha}.claim.{why}.{self.node}.{self.pid}.{int(time.time())}"
-        try:
-            os.rename(self.path(sha), target)  # only one runner's rename can succeed
+            with os.scandir(self.dir) as it:
+                for e in it:
+                    m = HELD_RE.fullmatch(e.name)
+                    if m:
+                        out.append(int(m.group(1)))
         except FileNotFoundError:
+            pass
+        return out
+
+    def look(self) -> None:
+        """Read the newest version, if there is one newer than the last read."""
+        t0 = time.perf_counter()
+        for _ in range(50):
+            n = max(self._versions(), default=0)
+            if n > self.version:
+                try:
+                    rec = json.loads(self.path(n).read_text())
+                    table, left = rec["runners"], int(rec["left"])
+                except FileNotFoundError:
+                    continue                             # deleted since the listing: there is a newer one
+                except (ValueError, KeyError, TypeError):
+                    table, left = {}, -1                 # not ours (links make whole files): nobody holds anything
+                if left != self.left:
+                    self.left, self.recheck = left, True
+                self.version, self.table = n, table
+                if self.mine and self.lease not in self.table:
+                    self.dropped = True
+                    self.mine = set()
+            break
+        self.looked = self.clock()
+        self.stats["ms"] += 1000 * (time.perf_counter() - t0)
+
+    def publish(self, holds: list, ready: int, based_on: int) -> bool:
+        """Write version `based_on` + 1, in which this runner holds `holds` (`ready` of them waiting for
+        a core), chosen from what version `based_on` says. False: another runner wrote that version first,
+        or what it was chosen from is out of date (look, read the results if need be, choose again)."""
+        if based_on != self.version or (self.need_results() and not self.mine.issuperset(holds)):
             return False
-        try:
-            old = json.loads(target.read_text())
-            prev = f"{old.get('node')}.{old.get('job')}"
-        except (OSError, ValueError):
-            prev = "?"
-        target.unlink(missing_ok=True)
-        return self._claim(sha, runner, how=f"took-over-{why}", previous=prev)
+        t0 = time.perf_counter()
+        now = self.clock()
+        while self._tail and now - self._tail[0][0] > TAIL_S:
+            self._tail.popleft()
+        line = {"runner": self.runner, "node": self.node, "job": self.job, "pid": self.pid, "at": self.version + 1, "ready": int(ready),
+                "holds": [*holds, *(a for _, a in self._tail)]}
+        there = {k: e for k, e in self.table.items() if k != self.lease}
+        table = {k: e for k, e in there.items() if self.live(k, e)}                              # those gone leave it
+        left = max(self.left, 0) + len(there) - len(table)
+        table[self.lease] = line
+        n = self.version + 1
+        ok = create_exclusive(self.path(n), json.dumps({"version": n, "by": self.lease, "time": iso(), "left": left,
+                                                        "runners": table}) + "\n")
+        if ok and self.clock() - self.looked > SLOW_S and max(self._versions(), default=n) > n:
+            self.path(n).unlink(missing_ok=True)         # so slow that newer versions came, and this number had gone
+            ok = False
+        if ok:
+            self.version, self.table, self.left, self.mine, self.dropped = n, table, left, set(holds), False
+            self.looked = self.clock()
+            self._clean()
+        self.stats["taken" if ok else "lost"] += 1
+        self.stats["ms"] += 1000 * (time.perf_counter() - t0)
+        return ok
 
-    def clean_leftovers(self, older_than: float = 60.0) -> int:
-        """Remove claims renamed away by a takeover that never got to delete them (before
-        2026-12-05 they were kept; a runner killed between rename and delete leaves one)."""
-        n = 0
-        now = time.time()
-        for f in self.dir.glob("*.claim.*"):
+    def _clean(self) -> None:
+        """Delete the versions nobody can need any more (by any runner, now and then)."""
+        now = self.clock()
+        if now - self._cleaned < 10.0:
+            return
+        self._cleaned = now
+        for n in sorted(self._versions()):
+            if n >= self.version:
+                break
             try:
-                ts = int(f.name.rsplit(".", 1)[1])
-            except (IndexError, ValueError):
+                if now - os.stat(self.path(n)).st_mtime < KEEP_S:
+                    break                                # the others are younger
+                self.path(n).unlink()
+            except FileNotFoundError:
                 continue
-            if now - ts >= older_than:
-                f.unlink(missing_ok=True)
-                n += 1
-        return n
+            except OSError:
+                break
 
-    def _age(self, sha) -> float | None:
+    def start(self) -> list[str]:
+        """Tidy what earlier runners left: claims of whole problems (before 2026-12-07) and temporary
+        files of runners killed while writing one. Returns what was deleted."""
+        out, now = [], self.clock()
+        for f in os.scandir(self.dir) if self.dir.is_dir() else []:
+            try:
+                old = f.name.startswith(".held-") and now - f.stat().st_mtime > 3600
+                if ".claim" in f.name or old:
+                    os.unlink(f.path)
+                    out.append(f.name)
+            except OSError:
+                continue
+        return out
+
+    # ---- who is there ----
+    def live(self, lease: str, line: dict, ask: bool = False) -> bool:
+        """Whether the runner that wrote this line is still there (looked at every LIVE_S seconds).
+        ask: ask PBS too, whatever its status says."""
+        if lease == self.lease:
+            return True
+        now = self.clock()
+        at, ok = self._live.get(lease, (None, True))
+        if at is not None and now - at < LIVE_S and not ask:
+            return self._note(lease, line, ok)
+        f = self.pool.path("status.d", f"{line.get('runner')}.json")
         try:
-            return time.time() - self.path(sha).stat().st_mtime
-        except OSError:
-            return None
+            st = json.loads(f.read_text())
+            age = now - f.stat().st_mtime
+            ok = st.get("lease") == lease and st.get("state") != "exited" and age < self.stale_after
+            if ok and (ask or age > QUIET_S):
+                ok = not self._holder_gone(line)
+        except FileNotFoundError:
+            ok = False                                   # it left (a runner's status is there before its line)
+        except (OSError, ValueError):
+            pass                                         # the disk does not answer: no news
+        self._live[lease] = (now, ok)
+        return self._note(lease, line, ok)
+
+    def _note(self, lease: str, line: dict, ok: bool) -> bool:
+        """What a runner that has gone held is free, but it may have finished some: read the results
+        first (once for each line it wrote: a runner taken for gone may come back, and go again)."""
+        if not ok and (lease, line.get("at")) not in self._known:
+            self._known.add((lease, line.get("at")))
+            self.recheck = True
+        return ok
+
+    def others(self, ask: bool = False) -> set:
+        """Every attempt another live runner holds."""
+        out: set = set()
+        for k, e in self.table.items():
+            if k != self.lease and self.live(k, e, ask):
+                out.update(e.get("holds") or ())
+        return out
+
+    def runners(self) -> int:
+        """How many live runners hold work, this one included."""
+        return 1 + sum(1 for k, e in self.table.items() if k != self.lease and self.live(k, e))
+
+    def others_ready(self, done) -> int:
+        """Solves other live runners hold beyond what their cores can run (they may hand them back)."""
+        return sum(min(int(e.get("ready") or 0), sum(1 for a in e.get("holds") or () if a not in done))
+                   for k, e in self.table.items() if k != self.lease and self.live(k, e))
+
+    def need_results(self) -> bool:
+        """Whether the results must be read before solves are chosen."""
+        return self.recheck or self.clock() - self.results_at > RESULTS_S
+
+    def results_read(self) -> None:
+        self.results_at, self.recheck = self.clock(), False
+
+    def finished(self, attempt: str) -> None:
+        """This runner finished an attempt it held, and its row is written."""
+        self.mine.discard(attempt)
+        self._tail.append((self.clock(), attempt))
 
     def _holder_gone(self, rec) -> bool:
         """The claim's holder is known to have ended: an earlier run of this same PBS job (it
@@ -216,69 +318,10 @@ class FileClaims:
                 return False
         return False
 
-    def _holder_idle(self, rec, sha) -> bool:
-        """The holder has started none of this problem's solves for idle_after seconds."""
-        try:
-            st = json.loads(self.pool.path("status.d", f"{rec['node']}.{rec['job']}.json").read_text())
-        except (OSError, ValueError, KeyError):
-            return False
-        for c in st.get("claims", []):
-            if c.get("sha") == sha:
-                return (time.time() - float(c.get("last_start", time.time()))) >= self.idle_after
-        return False
-
-    # ---- runner interface ----
-    def can_run(self, sha, runner, idle_ok=False) -> bool:
-        if sha in self.held:
-            if self.mine(self.read(sha)):
-                return True
-            self.held.pop(sha, None)          # taken over: stop starting its solves
-            append_event(self.pool, "claim-lost", self.node, self.job,
-                         problem=runner.work.problems[sha]["name"])
-            return False
-        if self.no_more_claims or self.draining(runner):
-            return False
-        rec = self.read(sha)
-        if rec is None and not self.path(sha).exists():
-            return self._claim(sha, runner)
-        age = self._age(sha)
-        if age is not None and age >= self.stale_after:
-            return self._take_over(sha, runner, "stale")
-        if rec and not self.mine(rec) and self._holder_gone(rec):
-            return self._take_over(sha, runner, "dead")
-        if idle_ok and rec and not self.mine(rec) and self._holder_idle(rec, sha):
-            return self._take_over(sha, runner, "idle")
-        return False
-
-    def note_start(self, sha):
-        if sha in self.held:
-            self.held[sha]["last_start"] = time.time()
-
-    def after_solve(self, sha, runner):
-        # release only when nothing of this problem is pending or still running here
-        if sha in self.held and not runner.pending_here(sha) and not runner.running_here(sha):
-            self.release(sha)
-
-    def release(self, sha):
-        if self.mine(self.read(sha)):
-            try:
-                self.path(sha).unlink()
-            except OSError:
-                pass
-        self.held.pop(sha, None)
-
-    def tick(self, runner):
-        now = time.time()
-        if now - self.last_refresh >= self.lease_refresh:
-            for sha in list(self.held):
-                if self.mine(self.read(sha)):
-                    try:
-                        os.utime(self.path(sha))
-                    except OSError:
-                        pass
-                else:
-                    self.held.pop(sha, None)
-            self.last_refresh = now
+    # ---- the runner's other questions ----
+    def tick(self) -> None:
+        """Close to the end of the job (its walltime), take nothing more."""
+        now = self.clock()
         if not self.no_more_claims and now - self.last_margin >= self.margin_check:
             self.last_margin = now
             w = walltime()
@@ -289,9 +332,15 @@ class FileClaims:
                 append_event(self.pool, "claim-margin", self.node, self.job,
                              walltime_left_s=w[0] - w[1], margin_s=margin)
 
-    def draining(self, runner) -> bool:
+    def draining(self) -> bool:
         """`pool drain POOL --job ID` names this runner's job: ID, ID.server, node.ID, or a whole
-        array as 1234[] (every subjob 1234[N])."""
+        array as 1234[] (every subjob 1234[N]). Looked at once a second."""
+        now = self.clock()
+        if now - self._drain[0] >= 1.0:
+            self._drain = (now, self._drained())
+        return self._drain[1]
+
+    def _drained(self) -> bool:
         for f in self.pool.path("drain.d").glob("*"):
             name = f.name.split(".")[0] if not f.name.startswith(self.node + ".") else f.name[len(self.node) + 1:]
             name = name.split(".")[0]
@@ -299,27 +348,21 @@ class FileClaims:
                 return True
         return False
 
-    def release_all(self, runner):
-        for sha in list(self.held):
-            self.release(sha)
+    def status(self) -> dict:
+        """What the runner's status says of its claims."""
+        return {"version": self.version, "holds": len(self.mine), **{k: round(v) for k, v in self.stats.items()}}
 
-    def status(self):
-        return [{"sha": sha, "claimed": v["claimed"], "last_start": v["last_start"]}
-                for sha, v in self.held.items()]
-
-    def idle_reason(self, runner):
-        holders: dict = {}
-        for p in self.dir.glob("*.claim"):
-            try:
-                rec = json.loads(p.read_text())
-                key = f"{rec.get('node')}.{rec.get('job')}"
-            except (OSError, ValueError):
-                key = "?"
-            holders[key] = holders.get(key, 0) + 1
-        if holders:
-            by = ", ".join(f"{k}: {n}" for k, n in sorted(holders.items(), key=lambda kv: -kv[1])[:4])
-            return (f"the remaining problems are held by other runners "
-                    f"({sum(holders.values())} claims; {by})")
+    def idle_reason(self, done) -> str | None:
+        """Why there is nothing to take, if solves are pending."""
+        by = {}
+        for k, e in self.table.items():
+            if k != self.lease and self.live(k, e):
+                n = sum(1 for a in e.get("holds") or () if a not in done)
+                if n:
+                    by[e.get("runner")] = by.get(e.get("runner"), 0) + n
+        if by:
+            names = ", ".join(f"{k}: {n}" for k, n in sorted(by.items(), key=lambda kv: -kv[1])[:4])
+            return f"the remaining solves are held by other runners ({sum(by.values())}; {names})"
         if self.no_more_claims:
-            return "too close to the walltime to claim more problems"
+            return "too close to the walltime to take more solves"
         return None

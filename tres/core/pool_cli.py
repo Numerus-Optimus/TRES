@@ -6,8 +6,7 @@
       [--option K=V]... [--time-limit 20] [--threads 1] [--repeats 1] [--uno LABEL]
       [--include-deferred] [--again] [--dry-run]
   run POOL [--cores N] [--poll 5] [--idle-exit 0] [--pause-limit 900] [--max-solves N]
-      [--pin none] [--shared [--lease-refresh 60] [--stale-after 600] [--idle-after 600]
-      [--claim-margin 600]] [--quiet]
+      [--pin none] [--claim-ahead 5] [--stale-after 600] [--claim-margin 600] [--quiet]
   status POOL [--json] | events POOL [--since TIME] | running POOL
   tail POOL SLOT|ATTEMPT|PROBLEM:CONFIG [-f] | log POOL ATTEMPT
   list POOL [selectors] [--limit 50]
@@ -174,10 +173,10 @@ def cmd_add(a):
 
 def cmd_run(a):
     from .dispatch import Runner
-    claim_opts = {k: getattr(a, k) for k in ("lease_refresh", "stale_after", "idle_after", "claim_margin")}
+    claim_opts = {k: getattr(a, k) for k in ("stale_after", "claim_margin")}
     runner = Runner(Pool(a.pool), cores=a.cores, poll=a.poll, idle_exit=a.idle_exit,
                     pause_limit=a.pause_limit, max_solves=a.max_solves, pin=a.pin != "none",
-                    shared=a.shared, claim_opts=claim_opts, verbose=not a.quiet)
+                    shared=a.shared, claim_opts=claim_opts, claim_ahead=a.claim_ahead, verbose=not a.quiet)
     return runner.run()
 
 
@@ -456,7 +455,7 @@ def cmd_simple(op, change):
 def cmd_drain(a):
     pool = Pool(a.pool).require()
     write_atomic(pool.path("drain.d", a.job), "drain requested\n")
-    print(f"runner(s) of job {a.job} will finish their claims and exit")
+    print(f"runner(s) of job {a.job} will finish the solves they run and exit")
 
 
 def cmd_priority(a):
@@ -620,10 +619,12 @@ def build_parser():
     sp.add_argument("--pin", default="cores", choices=["cores", "none"])
     sp.add_argument("--shared", action="store_true",
                     help="accepted for the job scripts; runners always share a pool through claims")
-    sp.add_argument("--lease-refresh", type=float, default=60.0)
+    sp.add_argument("--claim-ahead", type=float, default=5.0,
+                    help="seconds of work to take beyond the free cores, while plenty is left (default 5)")
     sp.add_argument("--stale-after", type=float, default=600.0)
-    sp.add_argument("--idle-after", type=float, default=600.0)
     sp.add_argument("--claim-margin", type=float, default=600.0)
+    for old in ("--lease-refresh", "--idle-after"):
+        sp.add_argument(old, type=float, help=argparse.SUPPRESS)      # of the claims of whole problems: ignored
     sp.add_argument("--quiet", action="store_true")
     sp = p("status", cmd_status)
     sp.add_argument("--json", action="store_true")

@@ -8,7 +8,9 @@
 The number of iterations comes from a hash of the model's name and the options (3 to 12). Each
 iteration line is printed and flushed like UNO 2.9.3's, after FAKE_UNO_SLEEP seconds (default
 0), so live views can be tested;
-FAKE_UNO_STALL adds a long pause after the second line. It stops with "Time limit" when time_limit= runs out. A model
+FAKE_UNO_STALL adds a long pause after the second line. FAKE_UNO_TIMES="name=seconds,*=seconds" sets
+how long each model takes instead, and FAKE_UNO_STARTS=FILE gets a line "time name|options" as each
+solve starts (from every runner that has it). It stops with "Time limit" when time_limit= runs out. A model
 whose name contains "fail" ends with "Algorithmic error". It echoes OMP_NUM_THREADS and
 OMP_CANCELLATION, so checks can see the environment a solve got. Stdlib only.
 """
@@ -34,6 +36,12 @@ def main(argv) -> int:
     key = name + "|" + "|".join(f"{k}={v}" for k, v in sorted(opts.items()) if k != "time_limit")
     iters = 3 + int(hashlib.sha1(key.encode()).hexdigest(), 16) % 10
     sleep = float(os.environ.get("FAKE_UNO_SLEEP", "0"))
+    times = dict(x.split("=") for x in os.environ.get("FAKE_UNO_TIMES", "").split(",") if x)
+    if name in times or "*" in times:
+        sleep = float(times.get(name, times.get("*"))) / iters
+    if os.environ.get("FAKE_UNO_STARTS"):
+        with open(os.environ["FAKE_UNO_STARTS"], "a") as fh:
+            fh.write(f"{time.time():.3f} {key}\n")
     limit = float(opts.get("time_limit", "1e30"))
     print("User options:")
     for k, v in opts.items():

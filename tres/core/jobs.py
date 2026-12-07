@@ -379,7 +379,7 @@ class Jobs:
     # ---- stopping ----
     def stop(self, job: str, how: str, *, via: str) -> dict:
         """drain: the runner finishes its solves and exits (the job ends); now: qdel (PBS sends
-        SIGTERM: the runner archives and releases its claims). Either way the job's queued
+        SIGTERM: the runner archives and leaves, which frees what it held). Either way the job's queued
         successor is deleted (qdel satisfies afterany). Never qsig."""
         if how not in ("drain", "now"):
             raise PoolError("how is drain or now")

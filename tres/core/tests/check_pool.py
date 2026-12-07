@@ -739,7 +739,7 @@ def shared_pools(c: Checks, tmp: Path) -> None:
     sts = [json.loads(f.read_text()) for f in sp.path("status.d", "cleared").glob("*.json")]   # the runners left
     c("a runner's own solves are not counted as duplicates when it reads its file back",
       sts and all(s["counts"]["duplicates"] == 0 and s["counts"]["done"] == 9 for s in sts), [s["counts"] for s in sts])
-    c("... and claims are made group-writable too (a claim file while held)",
+    c("... and claims are made group-writable too",
       stat.S_IMODE(os.stat(_claim_probe(sp)).st_mode) == 0o660)
 
     priv = Pool.init(tmp / "private", uno_bin=binp, seed=6)
@@ -771,11 +771,13 @@ def shared_pools(c: Checks, tmp: Path) -> None:
 
 
 def _claim_probe(pool: Pool) -> Path:
-    """A claim as a runner makes one (claims are released when runners exit)."""
-    from tres.core.pool import create_exclusive
-    f = pool.path("claims", "probe.claim")
-    create_exclusive(f, "{}\n")
-    return f
+    """A version of the table of claims as a runner writes one."""
+    from tres.core.claims import SolveClaims
+    s = SolveClaims(pool, "probe", "1")
+    s.look()
+    s.results_read()
+    assert s.publish(["0@r"], 0, s.version)
+    return s.path(s.version)
 
 
 if __name__ == "__main__":

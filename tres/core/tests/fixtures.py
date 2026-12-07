@@ -37,7 +37,7 @@ def make_fixture_pool(tmp) -> Pool:
                      "config": work.configs[s["config"]]["label"], "tier": "base order",
                      "started": iso(), "slots": [0]}],
         "counts": {"done": len(work.done), "pending": len(work.pending()), "parked": 0},
-        "rate_per_min": 1.0, "eta_s": 60, "claims": []}))
+        "rate_per_min": 1.0, "eta_s": 60, "lease": f"{LIVE_RUNNER}.1.0"}))
     append_event(pool, "idle", node="fixnode", job="777", reason="test idle")
     time.sleep(0.01)
     return pool

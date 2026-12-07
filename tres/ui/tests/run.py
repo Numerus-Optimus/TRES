@@ -311,7 +311,7 @@ def run_mission(chrome: str, name: str) -> Checks:
             write_atomic(second.path("status.d", "othernode.888.json"), json.dumps({
                 "runner": "othernode.888", "node": "othernode", "job": "888", "pid": 1, "started": iso(), "user": "colleague",
                 "time": iso(), "state": "running", "cores": 1, "running": [],
-                "counts": {"done": 0, "pending": 2, "parked": 0}, "claims": []}))
+                "counts": {"done": 0, "pending": 2, "parked": 0}, "lease": "othernode.888.1.0"}))
         pbs_env, stop_pbs = {}, threading.Event()
         if name in ("jobs_panel", "agent_jobs"):          # a PBS machine: the fake PBS, jobs that stay queued
             from tres.core.tests import fake_pbs
