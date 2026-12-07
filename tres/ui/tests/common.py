@@ -24,6 +24,11 @@ os.environ["TRES_HUB_NO_REMOTE"] = "1"
 os.environ["TRES_WEB_API"] = "http://127.0.0.1:9"
 os.environ.pop("TRES_WEB_KEY", None)
 
+# the databases of finished solves go to a throwaway folder (tres/core/index.py), never ~/.tres/index
+_INDEX = tempfile.mkdtemp(prefix="tres-index-")
+os.environ["TRES_INDEX_DIR"] = _INDEX
+atexit.register(shutil.rmtree, _INDEX, True)
+
 # Build's saved selections go to a throwaway folder, never ~/.tres/selections
 _SELECTIONS = tempfile.mkdtemp(prefix="tres-selections-")
 os.environ["TRES_SELECTIONS_DIR"] = _SELECTIONS

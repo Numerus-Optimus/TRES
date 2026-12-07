@@ -366,8 +366,8 @@ class PoolApi:
         self._req_meta: dict = {}           # request id -> what its file says (read once)
         self._keys: collections.OrderedDict = collections.OrderedDict()
         self._mean = None                   # (done count, (mean seconds per solve, n) | None)
-        from tres.ui.results import Results
-        self.results = Results()            # the Results tab's numbers, fed as rows are read
+        self._index = None                  # the database of finished solves (tres.core.index), and
+        self._results = None                # the Results tab's questions to it
         self._board = None                  # the Queue board's columns, per view (see _board_state)
         self._board_new: set = set()        # solves with an attempt done since the board was cut
         self._completed = None              # (requests seen, [(finished, solve)] oldest first)
@@ -379,13 +379,29 @@ class PoolApi:
     def work(self):
         with self._lock:
             if self._work is None:
-                self._work = self.pool.work(slim=True, read_results=False)
-                self._work.read_results(on_row=self.results.add)
+                self._work = self.pool.work(slim=True)
             else:
                 if self._work.load_requests():
                     self._req = None          # new requests: progress counted again
-                self._absorb(self._work.read_results(on_row=self.results.add))
+                self._absorb(self._work.read_results())
             return self._work
+
+    @property
+    def index(self):
+        """The pool's database of finished solves, with the rows that have come since the last look."""
+        if self._index is None:
+            from tres.core.index import Index
+            self._index = Index(self.pool)
+        self._index.sync()
+        return self._index
+
+    @property
+    def results(self):
+        from tres.ui.results import Results
+        index = self.index
+        if self._results is None:
+            self._results = Results(index)
+        return self._results
 
     def _absorb(self, newly) -> None:
         """Attempts that just became done: outcome counts, request progress and the board follow."""
@@ -1033,8 +1049,8 @@ class PoolApi:
         return self._idempotent(body, run)
 
     # ---- the Results tab (tres/ui/results.py) ----
-    def _labels(self) -> dict:
-        return {cid: c["label"] for cid, c in self.work().configs.items()}
+    def _labels(self):
+        return self.work().configs
 
     @staticmethod
     def _source(q) -> str:
@@ -1074,16 +1090,17 @@ class PoolApi:
 
     def get_results_cell(self, q):
         """The attempt behind one cell of the grid (a configuration × a problem's name)."""
-        self.work()
-        g = self.results.group(q.get("group"))
-        cid, name = q.get("config"), q.get("problem")
-        if g is None or not cid or not name:
+        w, cid, name = self.work(), q.get("config"), q.get("problem")
+        if not cid or not name:
             raise ApiFail(400, "give config and problem")
-        for sha, n in g.problems.items():
-            if n == name and (sha, cid) in g.cells:
-                cell = g.cells[(sha, cid)]
-                return {"attempt": cell[1], "round": cell[0], "category": cell[2]}
-        raise ApiFail(404, "no result there")
+        hit = self.results.cell(q.get("group"), cid, name)
+        if hit is None:
+            raise ApiFail(404, "no result there")
+        sha, gk, rnd, repeat, cat = hit
+        slot, n = w.slots.get((sha, gk.rsplit("|", 1)[0], repeat)), w.configs.number(cid)
+        if slot is None or n is None:
+            raise ApiFail(404, "no request names that solve")
+        return {"attempt": f"{w.sid(slot, n)}@{rnd}", "round": rnd, "category": cat}
 
     def get_requests(self, q):
         return {"requests": self.requests()}
