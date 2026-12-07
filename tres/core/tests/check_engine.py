@@ -1,0 +1,244 @@
+"""Checks of the engine, the pool's work, order and counts, against the one it replaced:
+python -m tres.ui.tests.run --only engine
+
+Random pools (overlapping requests, again, reruns, repeats, duplicate and unknown rows, a row being written,
+tiers, park rules, Stage, hand-placed solves) on which the engine must say what oracle.py, a frozen copy of
+the one before plans/database.md, says. What differs by design is checked by itself:
+  - inside a problem, waiting solves go by configuration, not by a hash of each solve;
+  - rows no request names are counted apart, and are no "done" solves.
+"""
+from __future__ import annotations
+
+import csv
+import json
+import random
+import tempfile
+from pathlib import Path
+
+from tres.core import board, priority
+from tres.core import pool as pool_mod
+from tres.core.pool import RESULT_COLUMNS, Pool
+from tres.core.priority import Priority
+from tres.core.problem_sets import problem_hash
+from tres.core.tests import oracle
+from tres.core.tests.check_pool import make_problems
+from tres.ui.tests.common import Checks, main_for
+
+BUILD = "2.9.3-aaaaaaaa"
+POOLS = 300
+INGS = {"hessian_model": ["exact", "LBFGS", "identity"], "globalization_mechanism": ["LS", "TR"],
+        "constraint_relaxation_strategy": ["l1_relaxation", "feasibility_restoration"]}
+TAGS = ["a", "b", "c"]
+CATS = ["solved", "solved", "unsolved", "timeout", "crash"]
+
+
+class RandomPool:
+    """A pool made at random, grown a step at a time."""
+
+    def __init__(self, root: Path, problems: list, seed: int):
+        self.rng = random.Random(seed)
+        self.pool = Pool.init(root, seed=seed, share="private")
+        self.pool.path("uno.d", "2.9.3.json").write_text(json.dumps(
+            {"label": "2.9.3", "version": "2.9.3", "bin": "/bin/true", "build": BUILD, "added": "x"}))
+        self.problems = problems                                    # (path, name, sha)
+        opts = [{k: self.rng.choice(v) for k, v in INGS.items()} for _ in range(8)]
+        opts = [{**o, **({"TR_radius": self.rng.choice([1, 2.5, 10])} if self.rng.random() < .5 else {})} for o in opts]
+        opts += [{"preset": "ipopt"}, {"preset": "filtersqp", "linear_solver": "MA57"}]
+        self.entries = Pool._config_entries([(None, o) for o in opts], include_deferred=True)[0]
+        self.t, self.node = 0, 0
+
+    def _write(self, req: dict) -> None:
+        self.t += self.rng.randint(1, 70)
+        stamp = f"2026120{1 + self.t // 86400}T{self.t // 3600 % 24:02d}{self.t // 60 % 60:02d}{self.t % 60:02d}000000Z"
+        req = {"format": 1, "created": "x", "round": stamp[:8] + "_" + stamp[9:15], "by": "x", "via": "cli", **req, "id": f"{stamp}-h-1"}
+        self.pool.path("requests.d", f"{req['id']}.json").write_text(json.dumps(req))
+
+    def add(self) -> None:
+        r = self.rng
+        ps = r.sample(self.problems, r.randint(1, len(self.problems)))
+        es = r.sample(self.entries, r.randint(1, len(self.entries)))
+        self._write({"again": r.random() < .25, "tags": r.sample(TAGS, r.randint(0, 2)),
+                     "problems": [{"path": str(p), "name": n, "sha1": s} for p, n, s in ps],
+                     "configs": {e["id"]: {k: e[k] for k in ("label", "options", "preset_match")} for e in es},
+                     "settings": {"uno": "2.9.3", "time_limit": r.choice([5.0, 20.0]), "threads": r.choice([1, 1, 2])},
+                     "repeats": r.choice([1, 1, 1, 2, 3])})
+
+    def rerun(self) -> None:
+        w = oracle.Work(self.pool)
+        if not w.solves:
+            return
+        skey = self.rng.choice(sorted(w.settings))
+        sol = [s for s in w.solves.values() if s["settings"] == skey]
+        sol = self.rng.sample(sol, self.rng.randint(1, min(5, len(sol))))
+        st = w.settings[skey]
+        self._write({"kind": "rerun", "again": True, "tags": [], "repeats": 0,
+                     "problems": [{"path": w.problems[x]["paths"][0], "name": w.problems[x]["name"], "sha1": x} for x in sorted({s["problem"] for s in sol})],
+                     "configs": {s["config"]: w.configs[s["config"]] for s in sol},
+                     "settings": {"uno": st["uno"], "time_limit": st["time_limit"], "threads": st["threads"]},
+                     "solves": [{"problem": s["problem"], "config": s["config"], "repeat": s["repeat"]} for s in sol]})
+
+    def rows(self) -> None:
+        """Some attempts done, in a new results file or an old one; some twice, some nobody asked for, one half-written."""
+        r, w = self.rng, oracle.Work(self.pool)
+        todo = r.sample(sorted(w.attempts), int(len(w.attempts) * r.random() * .6))
+        self.node = max(1, self.node + r.choice([0, 1]))
+        f = self.pool.path("results.d", f"n{self.node}.{self.node}.csv")
+        new = not f.exists()
+        with open(f, "a", newline="") as fh:
+            out = csv.DictWriter(fh, fieldnames=RESULT_COLUMNS, restval="", extrasaction="ignore")
+            if new:
+                out.writeheader()
+            for a in todo:
+                sid, rnd = w.attempts[a]
+                s = w.solves[sid]
+                st = w.settings[s["settings"]]
+                self.t += 1
+                row = {"attempt": a, "solve": sid, "round": rnd, "repeat": s["repeat"], "problem": w.problems[s["problem"]]["name"],
+                       "problem_sha": s["problem"], "config_id": s["config"], "uno_build": st["build"], "time_limit": st["time_limit"], "threads": st["threads"],
+                       "cpu_model": "Some, CPU", "core_kind": "uniform", "node": f"n{self.node}", "job": str(self.node),
+                       "started": "x", "finished": f"2026-12-06T00:{self.t // 60 % 60:02d}:{self.t % 60:02d}Z", "category": r.choice(CATS),
+                       "detail": "two\nlines" if r.random() < .02 else "", "wall_time": round(r.random(), 4), "solve_time": round(r.random(), 4),
+                       "proc_cpu_time": round(r.random(), 4), "timed_out": "False", "optimization_status": "Success"}
+                out.writerow(row)
+                if r.random() < .05:
+                    out.writerow({**row, "category": "unsolved"})
+                if r.random() < .03:
+                    out.writerow({**row, "attempt": f"{r.getrandbits(64):016x}@{rnd}", "config_id": f"{r.getrandbits(48):012x}"})
+
+    def selector(self, w) -> dict:
+        r = self.rng
+        sel: dict = {}
+        if r.random() < .3:
+            sel["tags"] = r.sample(TAGS, r.randint(1, 2))
+        if r.random() < .3:
+            sel["problems"] = r.choice([{"names": [r.choice(self.problems)[1], "nope"]}, {"min_vars": r.randint(3, 8)},
+                                        {"max_vars": r.randint(3, 8), "min_cons": 1}])
+        if r.random() < .4:
+            e = r.choice(self.entries)
+            sel["configs"] = r.choice([{"ids": [e["id"]]}, {"labels": [e["label"]]}, {"preset": ["ipopt", "custom"]},
+                                       {"where": {"hessian_model": r.choice(["exact", ["LBFGS", "identity"]])}}])
+        if r.random() < .25:
+            sel["settings"] = r.choice([{"time_limit": 5}, {"threads": [1]}, {"repeat": r.choice([0, 1])}, {"uno": "2.9.3"}])
+        if r.random() < .15 and w.solves:
+            sel["solves"] = r.sample(sorted(w.solves), min(len(w.solves), r.randint(1, 6))) + ["ffffffffffffffff"]
+        return sel
+
+    def reorder(self) -> None:
+        r, w, prio = self.rng, oracle.Work(self.pool), Priority(self.pool)
+        ids = sorted(w.solves)
+
+        def op(v):
+            v["tiers"] = [{**self.selector(w), "name": f"t{i}"} for i in range(r.randint(0, 3))]
+            park = [self.selector(w) or {"tags": ["zzz"]} for _ in range(r.randint(0, 2))]
+            v["park"] = park
+            first = r.sample(ids, r.randint(0, min(6, len(ids))))
+            v["first"] = prio.store_first(first + ["eeeeeeeeeeeeeeee"]) if first else None
+            held = r.sample(ids, r.randint(0, min(8, len(ids))))
+            released = r.sample(ids, r.randint(0, min(8, len(ids))))
+            return priority.with_stage(v, prio.store_stage(held, released))
+        prio.apply(op, via="check", change="at random")
+
+    def step(self) -> None:
+        self.rng.choice([self.add, self.add, self.rerun, self.rows, self.rows, self.reorder])()
+
+
+# --------------------------------------------------------------------------- #
+def same_work(o, n) -> list:
+    """What the new Work says otherwise than the old one."""
+    bad = []
+    if set(o.attempts) != set(n.attempts) or any(tuple(n.attempts[a]) != tuple(v) for a, v in o.attempts.items()):
+        bad.append(f"attempts: {len(o.attempts)} {len(n.attempts)}")
+    if set(o.solves) != set(n.solves):
+        return bad + [f"solves: {len(o.solves)} {len(n.solves)}"]
+    for sid, s in o.solves.items():
+        t = n.solves[sid]
+        d = [k for k in ("problem", "config", "settings", "repeat", "tags", "rounds", "requests") if s[k] != t[k]]
+        if d:
+            bad.append(f"solve {sid}: {[(k, s[k], t[k]) for k in d]}")
+            break
+    if o.settings != n.settings or set(o.configs) != set(n.configs) or any(o.configs[c]["label"] != n.configs[c]["label"] or o.configs[c]["options"] != n.configs[c]["options"] for c in o.configs):
+        bad.append("settings or configurations")
+    if {k: (v["name"], v["paths"], v["names"]) for k, v in o.problems.items()} != {k: (v["name"], v["paths"], v["names"]) for k, v in n.problems.items()}:
+        bad.append("problems")
+    if set(o.pending()) != set(n.pending()):
+        bad.append(f"pending: {len(o.pending())} {len(n.pending())}")
+    d = [a for a in o.attempts if (a in o.done) != (a in n.done)]
+    if d:
+        bad.append(f"done: {d[:3]}")
+    if sum(v for a, v in o.duplicates.items() if a in o.attempts) != sum(v for a, v in n.duplicates.items() if a in o.attempts):
+        bad.append("duplicates")
+    if o.rounds != n.rounds or o.request_ids != n.request_ids:
+        bad.append("rounds or requests")
+    return bad
+
+
+def same_order(pool, o, n, rng, make_selector) -> list:
+    bad = []
+    prio = Priority(pool)
+    cur = prio.current()
+    first = prio.read_first(cur.get("first"))
+    ro, rn = oracle.Ranking(o, cur, pool.seed, first), priority.Ranking(n, cur, pool.seed, first)
+    mo, mn = oracle.Matcher(o), priority.Matcher(n)
+    for _ in range(4):
+        sel = make_selector(o)
+        d = [s for s in o.solves if mo.matches(sel, s) != mn.matches(sel, s)]
+        if d:
+            bad.append(f"selector {sel}: {len(d)} of {len(o.solves)}")
+    for s in o.solves:
+        if ro.parked(s) != rn.parked(s) or ro.parked_by(s) != rn.parked_by(s) or ro.tier(s) != rn.tier(s):
+            bad.append(f"solve {s}: parked {ro.parked(s)} {rn.parked(s)} by {ro.parked_by(s)} {rn.parked_by(s)}, tier {ro.tier(s)} {rn.tier(s)}")
+            break
+    if any(ro.tier_name(a) != rn.tier_name(a) for a in o.attempts):
+        bad.append("tier names")
+
+    def shape(work, rk, ids):                     # hand-placed ones exactly; else tier and problem, in order
+        return [(i, None) if i in rk.first_pos else (rk.tier(i), work.solves[i]["problem"]) for i in ids]
+    oq, os_ = oracle.solve_lists(o, ro)
+    nq, ns = board.solve_lists(n, rn)
+    if set(oq) != set(nq) or set(os_) != set(ns) or len(nq) != len(oq) or len(ns) != len(os_):
+        bad.append(f"board: Queue {len(oq)} {len(nq)}, Stage {len(os_)} {len(ns)}")
+    elif shape(o, ro, oq) != shape(n, rn, nq):
+        bad.append("the Queue's order")
+    if set(oracle.pending_solves(o)) != set(board.pending_solves(n)):
+        bad.append("pending solves")
+    return bad
+
+
+def run(ctx) -> Checks:
+    c = Checks("engine")
+    with tempfile.TemporaryDirectory(prefix="tres-engine-") as tmp:
+        tmp = Path(tmp)
+        probs = [(p, p.stem, problem_hash(p)) for p in make_problems(tmp / "pr", [f"p{i}" for i in range(5)])]
+        random_pools(c, tmp, probs)
+    return c
+
+
+def random_pools(c, tmp: Path, probs: list, pools: int = POOLS) -> None:
+    wrong: dict = {"fresh": [], "kept up": [], "order": []}
+    solves = 0
+    for seed in range(pools):
+        with tempfile.TemporaryDirectory(dir=tmp) as d:
+            rp = RandomPool(Path(d) / "pool", probs, seed)
+            rp.add()
+            live_o, live_n = oracle.Work(rp.pool), pool_mod.Work(rp.pool)
+            for k in range(rp.rng.randint(2, 7)):
+                rp.step()
+                if rp.rng.random() < .6:                     # a process that stays open sees it bit by bit
+                    for w in (live_o, live_n):
+                        w.load_requests()
+                        w.read_results()
+            for w in (live_o, live_n):
+                w.load_requests()
+                w.read_results()
+            o, n = oracle.Work(rp.pool), pool_mod.Work(rp.pool)
+            solves += len(o.solves)
+            wrong["fresh"] += [f"seed {seed}: {x}" for x in same_work(o, n)]
+            wrong["kept up"] += [f"seed {seed}: {x}" for x in same_work(live_o, live_n)]
+            wrong["order"] += [f"seed {seed}: {x}" for x in same_order(rp.pool, o, n, rp.rng, rp.selector)]
+    c(f"{pools} random pools, opened: solves, attempts, tags, rounds, requests, what is done and waiting, as before", not wrong["fresh"] and solves > 10 * pools, (solves, wrong["fresh"][:3]))
+    c("... kept up as requests and results arrive", not wrong["kept up"], wrong["kept up"][:3])
+    c("... selectors, tiers, Stage, hand-placed solves, the Queue and Stage columns, as before", not wrong["order"], wrong["order"][:3])
+
+
+if __name__ == "__main__":
+    main_for(run)
