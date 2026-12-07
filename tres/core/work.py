@@ -173,16 +173,25 @@ class Work:
 
     def __init__(self, pool: Pool, *, read_results: bool = True, slim: bool = False, bits: bool = False):
         self.pool, self.slim, self.bits = pool, slim or bits, bits
-        self._bindings = pool.uno_bindings()
+        self.version = 0                     # +1 whenever requests or results change it
+        self.epoch = 0                       # +1 whenever it is read from the start (its slots are others then)
+        self._read(read_results)
+
+    def _read(self, results: bool) -> int:
+        """Read the pool from the start."""
+        self._bindings = self.pool.uno_bindings()
         self._mine: set = set()              # attempts this process recorded (mark_done): not duplicates when read back
         self._reset()
-        if bits and read_results:
+        if self.bits and results:
             snapshot.load(self)
-        self.load_requests()
-        if read_results:
+        n = self.load_requests()
+        if results:
             self.read_results()
+        return n
 
     def _reset(self) -> None:
+        self.version += 1
+        self.epoch += 1
         self.problems: dict = {}             # sha -> {"sha", "name", "paths": [..], "names": set()}
         self.configs = Configs()             # id -> {"label", "options", "preset_match"}
         self.settings: dict = {}             # key -> {"uno", "build", "time_limit", "threads"}
@@ -192,12 +201,13 @@ class Work:
         self.requests: list[Request] = []
         self.request_ids: list = []
         self._request_seen: set = set()      # the same ids, for membership (a list was quadratic)
+        self._unread: set = set()            # the names of request files that could not be read
         self.rounds: set = set()             # every round named by a request
         self.errors: list = []
         self.n_solves = self.n_attempts = self.n_done = 0
         self.duplicates: dict = {}           # attempt -> extra row count
-        self.version = 0                     # +1 whenever requests or results change it
         self.snapshot = 0                    # how many were done in the newest snapshot (tres.core.snapshot)
+        self.misfit = None                   # the snapshot that does not fit the pool
         self._records: dict = {}             # attempt -> what is kept of its first row
         self._orphans: dict = {}             # attempt -> (what its row says, what to keep): no request names it (yet)
         self._offsets: dict = {}
@@ -210,37 +220,31 @@ class Work:
         self.done = _Done(self)
 
     # ---- requests ----
-    def load_requests(self, first=()) -> int:
-        """Read request files not seen yet (`first`: these ids before others); return how many were new."""
+    def load_requests(self) -> int:
+        """Read request files not seen yet; return how many were new."""
         if self._unlinked and self._unlinked & set(self.pool.uno_bindings()):
-            self._bindings = self.pool.uno_bindings()         # an UNO they name is linked now: their solves have other ids
-            self._reset()
-            self._mine = set()
-            n = self.load_requests()
-            self.read_results()
-            return max(1, n)
+            return max(1, self._read(True))                   # an UNO they name is linked now: their solves have other ids
         new = 0
         if not self.requests and self.pool.exists:
             self.fmt = self.pool.format
-        files = self.pool.request_files()
-        if first:
-            rank = {rid: i for i, rid in enumerate(first)}
-            files.sort(key=lambda f: (rank.get(f.stem, len(rank)), f.name))
-        for f in files:
+        for f in self.pool.request_files():
             if f.stem in self._request_seen:
                 continue
-            try:
-                req = json.loads(f.read_text())
-            except (OSError, ValueError) as exc:
-                self.errors.append(f"unreadable request {f.name}: {exc}")
-                continue
             large = None
-            if req.get("configs_file"):
-                try:
+            try:                                              # if it cannot be read: again at the next look
+                what = f"unreadable request {f.name}"
+                req = json.loads(f.read_text())
+                if req.get("configs_file"):
+                    what = f"request {f.name}: its configurations cannot be read"
                     large = ConfigFile(self.pool.path("requests.d", req["configs_file"]))
-                except (sqlite3.Error, OSError, TypeError) as exc:      # tried again at the next look
-                    self.errors = [*self.errors[-20:], f"request {f.name}: its configurations cannot be read: {exc}"]
-                    continue
+            except (OSError, ValueError, sqlite3.Error, TypeError) as exc:
+                self.errors = [*self.errors[-20:], f"{what}: {exc}"]
+                self._unread.add(f.name)
+                continue
+            if f.name in self._unread and any(f"{rid}.json" > f.name for rid in self.request_ids):
+                if large is not None:                         # later ones were read without it, and what they ask anew
+                    large.close()                             # depends on it: from the start, all in their order
+                return max(1, self._read(bool(self._offsets)))
             self.request_ids.append(f.stem)
             self._request_seen.add(f.stem)
             self._add(req, large)

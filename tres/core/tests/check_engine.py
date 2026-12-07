@@ -52,6 +52,7 @@ class RandomPool:
         opts += [{"preset": "ipopt"}, {"preset": "filtersqp", "linear_solver": "MA57"}]
         self.entries = Pool._config_entries([(None, o) for o in opts], include_deferred=True)[0]
         self.t, self.node = 0, 0
+        self.half = ["", ',"half a ']
 
     def _write(self, req: dict) -> None:
         self.t += self.rng.randint(1, 70)
@@ -95,7 +96,7 @@ class RandomPool:
             if new:
                 out.writeheader()
             if r.random() < .15 and todo:                           # a runner killed while it wrote a row, and back
-                fh.write(f"{todo[0]},x,y" + r.choice(["", ',"half a ']))
+                fh.write(f"{todo[0]},x,y" + r.choice(self.half))
             for a in todo:
                 sid, rnd = w.attempts[a]
                 s = w.solves[sid]
@@ -246,21 +247,28 @@ def snapshots(c, tmp: Path, probs: list, pools: int = 80) -> None:
     """A Work that starts from a snapshot of what is done is one that has read every result."""
     real_load, worth = snapshot.load, snapshot.WORTH
     snapshot.WORTH = 5
-    wrong, used, spoilt = [], 0, collections.Counter()
+    wrong, used, spoilt, again = [], [], collections.Counter(), []
 
     def state(w):
-        return (w.n_attempts, w.n_done, sorted(a.split("@")[0] for a in w.pending()))    # (a late older request may rename a round)
+        return (w.n_attempts, w.n_done, sorted(w.pending()), sorted(w._orphans))
+
+    def load(w):
+        ok = real_load(w)
+        used.append(ok)
+        return ok
 
     def without(pool):
         snapshot.load = lambda w: False
         try:
             return pool_mod.Work(pool, bits=True)
         finally:
-            snapshot.load = real_load
+            snapshot.load = load
+    snapshot.load = load
     try:
         for seed in range(1, 2 * pools, 2):                          # (format 2)
             with tempfile.TemporaryDirectory(dir=tmp) as d:
                 rp = RandomPool(Path(d) / "pool", probs, seed)
+                rp.half = ["", ",half a "]               # (an open quote hides the rest of the file, or up to where it was read: no one way to count it)
                 rp.add()
                 live = pool_mod.Work(rp.pool, bits=True)
                 for k in range(rp.rng.randint(4, 8)):
@@ -272,10 +280,8 @@ def snapshots(c, tmp: Path, probs: list, pools: int = 80) -> None:
                         f = rp.rng.choice(rp.pool.request_files())
                         req = json.loads(f.read_text())
                         rid = f"20200101T{rp.rng.randint(0, 235959):06d}000000Z-h-{k}"
-                        if not req["again"]:                         # (which of the two came first decides whether one runs again)
-                            rp.pool.path("requests.d", f"{rid}.json").write_text(json.dumps({**req, "id": rid, "round": f"20200101_{rp.rng.randint(0, 235959):06d}"}))
+                        rp.pool.path("requests.d", f"{rid}.json").write_text(json.dumps({**req, "id": rid, "round": f"20200101_{rp.rng.randint(0, 235959):06d}"}))
                     w = pool_mod.Work(rp.pool, bits=True)
-                    used += w.snapshot > 0 and bool(w._offsets)
                     if state(w) != state(without(rp.pool)):
                         wrong.append(f"seed {seed}, step {k}: {state(w)[:2]} {state(without(rp.pool))[:2]}")
                 have = snapshot.newest(rp.pool)
@@ -293,15 +299,22 @@ def snapshots(c, tmp: Path, probs: list, pools: int = 80) -> None:
                 for what, text in (("cut short", good[:len(good) // 2]), ("empty", b""), ("changed", head + b"\n" + data[:-3] + b"xyz"), ("another pool's", json.dumps(other).encode() + b"\n" + data),
                                    ("ahead of the files", json.dumps(ahead).encode() + b"\n" + data), ("of requests that have gone", json.dumps(gone).encode() + b"\n" + data),
                                    ("of problems that have gone", json.dumps(elsewhere).encode() + b"\n" + data)):
-                    have[1].write_bytes(text)
+                    for f in rp.pool.path("done.d").iterdir():
+                        f.unlink()
+                    bad = have[1].with_name(f"{10 ** 9}.bin") if rp.rng.random() < .5 else have[1]
+                    bad.write_bytes(text)
                     spoilt[what] += 1
                     got = state(pool_mod.Work(rp.pool, bits=True))
-                    if got != want:
+                    if got != want or used[-1]:
                         wrong.append(f"seed {seed}, {what}: {got[:2]} {want[:2]}")
+                    got = state(pool_mod.Work(rp.pool, bits=True))   # the first one wrote a good one in its place
+                    again.append(used[-1])
+                    if got != want or used[-1] != (want[1] >= snapshot.WORTH):
+                        wrong.append(f"seed {seed}, {what}, then: {got[:2]} {want[:2]} {used[-1]}")
     finally:
         snapshot.load, snapshot.WORTH = real_load, worth
-    c(f"{pools} random pools opened from a snapshot of what is done: as if every result had been read", not [x for x in wrong if "step" in x] and used > pools, (used, wrong[:3]))
-    c("... one that is damaged, or does not fit the pool, is not used; only two are kept", not [x for x in wrong if "step" not in x] and len(spoilt) == 7 and min(spoilt.values()) > 20, (wrong[:3], spoilt))
+    c(f"{pools} random pools opened from a snapshot of what is done: as if every result had been read", not [x for x in wrong if "step" in x] and sum(used) > pools, (sum(used), len(used), wrong[:3]))
+    c("... one that is damaged, or does not fit the pool, is not used, and makes way for one that does; only two are kept", sum(again) > 100 and not [x for x in wrong if "step" not in x] and len(spoilt) == 7 and min(spoilt.values()) > 20, (wrong[:3], spoilt))
 
 
 def small_sets(c) -> None:
@@ -377,12 +390,21 @@ def large_requests(c, tmp: Path, probs: list) -> None:
     rep = third.import_work(tmp / "large.tar.gz")
     w = third.work()
     c("... sent to another pool", rep["requests"] == 4 and set(w.attempts) == set(b.attempts) and len(list(third.path("requests.d").glob("*.db"))) == 3, rep)
-    next(iter(third.path("requests.d").glob("*.db"))).rename(tmp / "away.db")
-    w = pool_mod.Work(third)
-    part = w.n_attempts
-    (tmp / "away.db").rename(next(f for f in (third.path("requests.d", r["configs_file"]) for r in (json.loads(x.read_text()) for x in third.request_files()) if r.get("configs_file")) if not f.exists()))
-    w.load_requests()
-    c("... a file that cannot be read is tried again", 0 < part < w.n_attempts == b.n_attempts and w.errors, (part, w.n_attempts))
+    got, want = [], (b.n_attempts, b.n_solves, set(b.attempts))
+    for f in sorted([*third.path("requests.d").glob("*.db"), *third.request_files()]):
+        away = f.rename(tmp / "away")                    # (whichever it is: the first one's, between others or the last one's)
+        if f.suffix == ".json":
+            f.write_text("{")                            # (there, but not to be read)
+        w, live = pool_mod.Work(third), pool_mod.Work(third, bits=True)
+        part, said, epoch = w.n_attempts, len(w.errors), live.epoch
+        rk = priority.Ranking(live, priority.EMPTY, 1, [])
+        rk.counts()
+        away.replace(f)
+        w.load_requests()
+        live.load_requests()
+        got.append((f.name, part < want[0] and said == 1, (w.n_attempts, w.n_solves, set(w.attempts)) == want, (live.n_attempts, live.n_solves, set(live.pending())) == want,
+                    rk.counts()["pending"] == want[0], live.epoch - epoch))
+    c("... a file that cannot be read is tried again: then all is as if it had been there", len(got) == 7 and all(all(x[1:5]) for x in got) and 0 in [x[5] for x in got] and 1 in [x[5] for x in got], got)
 
 
 def by_design(c, tmp: Path, probs: list, seed: int) -> None:

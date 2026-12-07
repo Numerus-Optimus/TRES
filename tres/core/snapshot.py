@@ -2,7 +2,8 @@
 millions of results need not read them all: it takes the newest snapshot and reads the rows that came after it.
 
   done.d/<how many are done>.bin    a line of JSON, then the done bits of every round (tres.core.work), compressed:
-    {"pool": [created, seed], "requests": [ids, in the order they were read: it gives configurations their numbers],
+    {"pool": [created, seed], "requests": [ids, in the order they are read: it gives configurations their numbers, and
+     says which request asked for a solve first; none came in between or before since],
      "files": {results file: bytes of it that are in here}, "rounds": [[sha, settings key, repeat, round, bytes]...],
      "orphans": [attempts no request named], "sha1": of the bits}
 
@@ -36,17 +37,23 @@ def newest(pool: Pool) -> tuple[int, Path] | None:
     return best
 
 
+def in_order(pool: Pool, ids: list) -> bool:
+    """Whether these requests are the pool's first ones, in the order that whoever opens it now reads them."""
+    return [f.stem for f in pool.request_files()[:len(ids)]] == list(ids)
+
+
 def maybe(work) -> Path | None:
     """Write a snapshot if it is worth it."""
-    if work.fmt < 2 or not work.bits or work.n_done - work.snapshot < WORTH:
+    if work.fmt < 2 or not work.bits or work.n_done - work.snapshot < WORTH or work._mine:     # (_mine: done, but not seen in a file yet)
         return None
     have = newest(work.pool)
-    work.snapshot = have[0] if have else 0
-    if work.n_done - work.snapshot < WORTH or len(work._orphans) > ORPHANS:
+    work.snapshot = have[0] if have and have[1] != work.misfit else 0
+    if work.n_done - work.snapshot < WORTH:
         return None
     out = None
     try:
-        out = write(work)
+        if len(work._orphans) <= ORPHANS and in_order(work.pool, work.request_ids):
+            out = write(work)
     except OSError:                          # no room, no right to: the next one will
         pass
     work.snapshot = work.n_done              # (tried: not again before as many more)
@@ -74,6 +81,9 @@ def write(work) -> Path | None:
         with os.fdopen(fd, "wb") as fh:
             fh.write(json.dumps(head).encode() + b"\n" + zlib.compress(data, 1))
         os.chmod(tmp, SHARED_FILE_MODE if pool.shared else 0o600)
+        if work.misfit is not None:
+            work.misfit.unlink(missing_ok=True)
+            work.misfit = None
         os.link(tmp, target)
     except FileExistsError:                  # someone else's, of the same moment
         pass
@@ -91,9 +101,10 @@ def load(work) -> bool:
     """Into a Work that has read nothing yet: the newest snapshot's requests and what they have done; whether
     there was one that fits."""
     pool = work.pool
-    have = newest(pool)
-    if have is None or not pool.exists or pool.format < 2:
+    have = newest(pool) if pool.exists and pool.format >= 2 else None
+    if have is None:
         return False
+    work.misfit = have[1]                    # (until it is seen to fit)
     try:
         with open(have[1], "rb") as fh:
             head = json.loads(fh.readline())
@@ -102,9 +113,9 @@ def load(work) -> bool:
         if head["pool"] != [meta.get("created"), meta.get("seed")] or hashlib.sha1(data).hexdigest() != head["sha1"]:
             return False
         files = {pool.path("results.d", name): int(off) for name, off in head["files"].items()}
-        if any(f.stat().st_size < off for f, off in files.items()) or not all(pool.path("requests.d", f"{rid}.json").is_file() for rid in head["requests"]):
+        if any(f.stat().st_size < off for f, off in files.items()) or not in_order(pool, head["requests"]):
             return False
-        work.load_requests(head["requests"])
+        work.load_requests()
         if work.request_ids[:len(head["requests"])] != head["requests"]:
             return False
         at, found = 0, []
@@ -125,6 +136,6 @@ def load(work) -> bool:
     for a in head["orphans"]:
         work._orphan(a, None, None)
     work._adopt()
-    work.snapshot, work.version = have[0], work.version + 1
+    work.snapshot, work.version, work.misfit = have[0], work.version + 1, None
     return True
 

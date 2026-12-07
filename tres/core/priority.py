@@ -627,14 +627,14 @@ class Ranking:
         self._clear()
 
     def _clear(self) -> None:
-        self._at = len(self.work.requests)
+        self._at = (self.work.epoch, len(self.work.requests))
         self._places: dict = {}              # slot -> _Place
         self._slots = None
         self._counts = (None, None)
         self.matcher._placed = {}
 
     def _fresh(self) -> None:
-        if self._at != len(self.work.requests):
+        if self._at != (self.work.epoch, len(self.work.requests)):
             self._clear()
 
     def place(self, slot) -> _Place:

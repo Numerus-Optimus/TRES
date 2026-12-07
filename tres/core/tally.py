@@ -98,7 +98,7 @@ class Tally:
                 self._index = Index(self.pool)
             self._index.sync()
             cur = self._prio.current()
-            key = (id(work), len(work.requests), cur.get("version"))
+            key = (id(work), work.epoch, len(work.requests), cur.get("version"))
             if self._rk[0] != key:
                 self._rk = (key, Ranking(work, cur, self.pool.seed, self._prio.read_first(cur.get("first"))))
             return tally(self.pool, work, self._rk[1], self._index, cur)

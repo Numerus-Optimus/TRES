@@ -490,7 +490,7 @@ class PoolApi:
         w = self.work()
         errs: list = []
         cur = self.prio.current(errs)
-        key = (len(w.request_ids), cur.get("version"), cur.get("first"))
+        key = (w.epoch, len(w.request_ids), cur.get("version"), cur.get("first"))
         v = self._view
         if v is None or v["key"] != key or v["rk"].work is not w:
             rk = Ranking(w, cur, self.pool.seed, self.prio.read_first(cur.get("first")))
