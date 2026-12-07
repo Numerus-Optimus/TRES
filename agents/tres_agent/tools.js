@@ -8,6 +8,7 @@
 //   - every pool tool takes `pool` ("machine:key"), by default the pool chosen when the turn
 //     started (the user may switch pools while the agent works);
 //   - every command the agent runs says via "agent" (the server records it, the event log too);
+//   - web_search and web_read (agents/core/js/web_tools.js): what they return is other people's text;
 //   - tools of an area are offered once that area's skill is loaded (skill: ...), so each
 //     request carries only the tools the chat needs.
 // tresAgentTools lists each pool tool's command, so a check can ask that every window.tres
@@ -56,9 +57,12 @@ const tresAgentDef = (() => {
   const poolOf = a => tres.parseRef(a.pool || turn.pool || tres.pools.current());
   const AGENT = { via: "agent" };
 
+  // what only changes the page (not a pool, a runner, a job or a saved selection): see `view` in loop.js
+  const VIEW = new Set(["choose_pool", "show_tab", "build_fill", "load_selection", "show_build_on_graph", "build_vary", "show_results"]);
+
   /** A tool over a window.tres command. kind: "read" answers at once; "pool" changes something. */
   const tool = (name, command, kind, description, parameters, run, skill) =>
-    ({ name, command, kind, description, parameters, run, skill, changes: kind === "pool" });
+    ({ name, command, kind, description, parameters, run, skill, changes: kind === "pool", view: VIEW.has(name) });
 
   function compactOverview(o, r) {
     const s = o.status || {}, p = s.priority || {};
@@ -393,6 +397,8 @@ const tresAgentDef = (() => {
     a = a && typeof a === "object" ? a : {};
     const where = a.pool ? ` in ${a.pool}` : "";
     switch (name) {
+      case "web_search": return `searched the web: ${a.query}`;
+      case "web_read": return `read ${a.url}${a.from ? " (further on)" : ""}`;
       case "list_pools": return "listed the pools";
       case "pool_overview": return `looked at the pool${where}`;
       case "choose_pool": return `chose the pool ${a.pool}`;
@@ -443,7 +449,7 @@ const tresAgentDef = (() => {
   }
 
   return {
-    name: "tres_agent", tools: [...G.tools, ...poolTools], skills: [...(G.skills || []), ...(TRES_AGENT_SKILLS || [])],
+    name: "tres_agent", tools: [...G.tools, ...poolTools, ...webTools()], skills: [...(G.skills || []), ...(TRES_AGENT_SKILLS || [])],
     systemPrompt, contextBlock, describeCall, nodeIndex: G.nodeIndex, poolTools,
     batch: G.batch, onStop: G.onStop, onNewChat: G.onNewChat, beforeTour: G.beforeTour,
     pickModel: G.pickModel, transcriptMeta: G.transcriptMeta,

@@ -51,14 +51,14 @@ GROUPS = [("privacy", "py"), ("probe", "py"), ("skills", "py"), ("serve", "py"),
           ("commands", "page"), ("select", "page"), ("hide", "page"), ("setup", "setup"),
           ("chat_fake", "page"), ("chat_live", "live"), ("mission", "py"), ("mission_control", "mission"), ("queue", "mission"), ("pool_details", "mission"), ("build", "mission"), ("jobs_panel", "mission"), ("agent_pools", "mission"), ("agent_build", "mission"),
           ("agent_jobs", "mission"), ("hub_page", "mission"), ("results", "mission"),
-          ("agent_results", "mission"), ("agent_turns", "mission"),
+          ("agent_results", "mission"), ("agent_turns", "mission"), ("web", "py"), ("agent_web", "mission"),
           ("finish", "page")]
 CHECK_MODULES = {"probe": "agents.core.tests.check_probe", "skills": "agents.core.tests.check_skills",
                  "serve": "tres.ui.tests.check_serve", "pool": "tres.core.tests.check_pool",
                  "claims": "tres.core.tests.check_claims", "push": "tres.core.tests.check_push", "light": "tres.ui.tests.check_light", "pools": "tres.ui.tests.check_pools", "build_api": "tres.ui.tests.check_build",
                  "jobs": "tres.core.tests.check_jobs", "hub": "tres.ui.tests.check_hub", "results_api": "tres.ui.tests.check_results",
                  "privacy": "tres.ui.tests.check_privacy",
-                 "mission": "tres.ui.tests.check_mission"}
+                 "mission": "tres.ui.tests.check_mission", "web": "tres.ui.tests.check_web"}
 LIVE_KEY = "live-test-key-4b1d"
 LIVE_MODELS = ["Claude Haiku 4.5", "Claude Sonnet 5.5", "Claude Haiku 5.5", "GPT-5", "Gemini 2.5 Pro"]
 
@@ -326,7 +326,10 @@ def run_mission(chrome: str, name: str) -> Checks:
                     except Exception:
                         pass
                     time.sleep(0.1)
-        hub, far_home = None, None
+        hub, far_home, fake_web = None, None, None
+        if name == "agent_web":                           # the web: the stand-in for the search service
+            from tres.ui.tests.fake_web import FakeWeb
+            fake_web = FakeWeb().start()
         if name == "hub_page":                            # a second machine: the stand-in ssh of check_hub
             from tres.ui.hub import Hub
             from tres.ui.tests.check_hub import STAND_IN
@@ -364,6 +367,8 @@ def run_mission(chrome: str, name: str) -> Checks:
                                 pbs={"account": "acct", "queue": "debug", "select": "1:ncpus=4", "cores": 2,
                                      "walltime": "00:10:00", "max_jobs": 2, "node_hour_cap": 5,
                                      "node_hour_cap_total": 50} if pbs_env and hub is None else None, hub=hub)
+            if fake_web is not None:
+                server.cfg.web.base = fake_web.base
             Path(tmp, "new-pools").mkdir()
             free, real_list = threading.Event(), server.cfg.pools.list      # the pool list, held back by a check
             free.set()
@@ -378,6 +383,8 @@ def run_mission(chrome: str, name: str) -> Checks:
                 server.stop()
         finally:
             stop_pbs.set()
+            if fake_web is not None:
+                fake_web.stop()
             if hub is not None:
                 hub.close()
                 subprocess.run([sys.executable, "-m", "tres.ui.serve", "--stop"], cwd=REPO_ROOT,

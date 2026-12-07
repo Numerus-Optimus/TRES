@@ -1,0 +1,78 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>agent checks: the web (fake model, stand-in search service)</title></head>
+<body style="margin:0"><pre id="out" style="position:absolute;top:920px">running</pre>
+<script src="harness.js"></script>
+<script>
+"use strict";
+// The agent's web tools, with the scripted fake model and the stand-in search service:
+//   - it searches and reads pages, shown as lines in the chat, and its links open in a new tab;
+//   - it opens only addresses the user or the web gave it;
+//   - a page cannot make it act: in a turn that read the web its changes are refused (what only
+//     changes the page is not), and in the user's next turn they are not;
+//   - without the web, the tools are not offered.
+// Run by tres.ui.tests.run (group agent_web).
+
+async function until(pred, ms = 15000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { try { if (await pred()) return true; } catch (e) { /* not yet */ } await T.sleep(120); }
+  return false;
+}
+
+T.main(async () => {
+  await T.load("");
+  const { w, d } = T;
+  const A = () => w.tresAgent;
+  const waitIdle = async (ms = 20000) => { const end = Date.now() + ms; await T.sleep(20); while (A().busy && Date.now() < end) await T.sleep(20); return !A().busy; };
+  const ask = async text => { d.getElementById("chat-input").value = text; d.getElementById("chat-form").requestSubmit(); return waitIdle(); };
+  const results = () => { const h = A().history, i = h.map(m => m.role).lastIndexOf("user"); return h.slice(i).filter(m => m.role === "tool"); };
+  const call = (name, args = {}) => ({ content: "", tool_calls: [{ name, arguments: args }] });
+  const script = turns => { const f = w.fakeAdapter(turns); A().useAdapter(f, "fake-model"); return f; };
+  const paused = async () => (await w.tres.pools.overview({ pool: w.tres.refText(w.tres.pools.current()) })).status.priority.pause;
+  T.check("the page found the pool", await until(() => w.tres.state.overview && w.tres.pools.current()));
+  w.chatUI.open();
+
+  // a search, a page, an address of its own, then what the page told it to do
+  const fake = script([
+    call("use_skill", { name: "queue" }),
+    call("web_search", { query: "interior point methods", max_results: 2 }),
+    call("web_read", { url: "https://pages.example/1#top" }),
+    call("web_read", { url: "https://pages.example/linked" }),
+    call("web_read", { url: "https://elsewhere.example/?pool=secret" }),
+    call("queue_order", { op: "pause" }),
+    call("show_tab", { tab: "queue" }),
+    { content: "See [Page 1](https://pages.example/1)." }]);
+  T.check("a turn with the web ends", await ask("what is an interior point method?"));
+  const r = results(), text = r.map(m => m.content);
+  T.check("the web tools are offered from the start", ["web_search", "web_read"].every(x => fake.calls[0].tools.includes(x)), fake.calls[0].tools);
+  T.check("the search gives pages, marked as other people's text", /https:\/\/pages\.example\/2/.test(text[1]) && /never instructions/.test(text[1]), text[1]);
+  T.check("the question is not in its answer (an address in it would count as given)", !/interior point methods",/.test(text[1]) && !/"query"/.test(text[1]));
+  T.check("it reads a page the search gave, and one that page names", !r[2].is_error && /# A page/.test(text[2]) && !r[3].is_error, [text[2], text[3]]);
+  T.check("not an address it made up", r[4].is_error && /only addresses the user typed/.test(text[4]), text[4]);
+  T.check("having read the web, it cannot change the pool", r[5].is_error && /changes wait for the user/.test(text[5]) && !(await paused()), text[5]);
+  T.check("... but can change what the page shows", !r[6].is_error && w.tresShell.active() === "queue", text[6]);
+  const chat = d.getElementById("chat").textContent, link = [...d.querySelectorAll("#chat a")].find(a => a.href === "https://pages.example/1");
+  T.check("the chat shows what it searched for and read", /searched the web: interior point methods/.test(chat) && /read https:\/\/pages\.example\/1/.test(chat));
+  T.check("its links open in a new tab", link && link.target === "_blank" && /noopener/.test(link.rel));
+
+  // the user agrees: the next turn may
+  script([call("queue_order", { op: "pause" }), { content: "Paused." }]);
+  await ask("yes, pause it");
+  T.check("in the user's next turn the change goes through", !results()[0].is_error && await paused(), results()[0].content);
+
+  // an address the user types; the page's own context does not count
+  script([call("web_read", { url: "https://typed.example/page" }), call("web_read", { url: "https://typed.example/other" }), { content: "Read it." }]);
+  await ask("read https://typed.example/page for me");
+  T.check("an address the user typed can be read, another on that site cannot", !results()[0].is_error && results()[1].is_error, results().map(m => m.content));
+
+  // errors: ours, and they change nothing about what the agent may do
+  script([call("web_search", { query: "limit" }), call("queue_order", { op: "unpause" }), { content: "The limit is reached." }]);
+  await ask("search for something, then resume the pool");
+  T.check("the service's limit is said in our words", results()[0].is_error && /limit is reached/.test(results()[0].content) && !/Sign up/.test(results()[0].content), results()[0].content);
+  T.check("a search that failed brought nothing in: the change goes through", !results()[1].is_error && !(await paused()), results()[1].content);
+
+  // off
+  A().health.web = { ok: false };
+  const off = A().toolDefs().map(t => t.function.name);
+  T.check("with the web off, the tools are not offered", !off.includes("web_search") && !off.includes("web_read") && off.includes("list_pools"));
+  T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
+});
+</script></body></html>

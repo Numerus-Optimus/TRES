@@ -19,6 +19,8 @@ It serves the option graph page (``docs/``) on 127.0.0.1 and gives the page's ag
   local settings, plans, CLAUDE.md) can be read;
 * ``/api/llm/config``: which model API is in use (the address, never the key), the saved addresses,
   and (POST) setting the address and the key from the page;
+* ``/api/web/search``, ``/api/web/read``: the web, through a search service (tres/ui/web.py;
+  ``--no-web`` turns it off);
 * ``/api/llm/models``, ``/api/llm/chat``: the model API, with the key added here (chat models only
   in the list: embedding models are left out).
 
@@ -57,6 +59,7 @@ from tres.core.search_space import CATALOG_PATH, load_catalog
 from tres.core.utils import REPO_ROOT
 from tres.ui import settings
 from tres.ui.build_frontend import AGENTS_DIR, JS_DIR, OUT as PAGE, TEMPLATE, uno_commit
+from tres.ui.web import Web, WebError
 
 DOCS = REPO_ROOT / "docs"
 READ_MAX_LINES = 400
@@ -289,6 +292,7 @@ class Config:
     new_pools_dir: str | None = None               # where new pools go (None: nowhere)
     pbs: dict | None = None                        # this machine's PBS settings (jobs; no runners here)
     hub: object | None = None                      # tres.ui.hub.Hub: the other machines (None: this one only)
+    web: Web = field(default_factory=Web)          # the web, for the agent (off with --no-web)
 
     def __post_init__(self):
         port = self.public_port or self.port
@@ -385,7 +389,7 @@ class Handler(BaseHTTPRequestHandler):
             path = "/api" + m.group(2)
         if method == "GET" and path == "/api/health":
             out = {"ok": True, "uno": uno.info(), "tres": self.cfg.tres.info(), "page_stale": page_is_stale(),
-                   "pool": self.cfg.pools.default_root,
+                   "pool": self.cfg.pools.default_root, "web": self.cfg.web.info(),
                    "llm": {"configured": llm.configured, "has_base": bool(llm.base), "has_key": bool(llm.key),
                            "disabled": self.cfg.llm_disabled}}
             if llm.configured and q.get("check_llm"):
@@ -437,6 +441,14 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body_json(limit) if method == "POST" else None
             status, out = self.cfg.pools.handle(method, path[len("/api/pool/"):], q, body)
             return self._json(status, out)
+        if method == "POST" and path in ("/api/web/search", "/api/web/read"):
+            do, body = self.cfg.web.search if path.endswith("search") else self.cfg.web.read, self._body_json(16 * 1024)
+            if not isinstance(body, dict):
+                raise ApiError(400, "the request body is not a JSON object")
+            try:
+                return self._json(200, do(body))
+            except WebError as e:
+                raise ApiError(e.status, str(e))
         if path.startswith("/api/llm/"):
             if self.cfg.llm_disabled:
                 raise ApiError(503, "the model API is off (the helper was started with --no-llm)")
@@ -893,6 +905,7 @@ def main(argv=None) -> int:
                          "never in the foreground; 0 = never)")
     ap.add_argument("--no-remote", action="store_true",
                     help="show this machine's pools only (no hub: the local settings' machines are not reached)")
+    ap.add_argument("--no-web", action="store_true", help="the chat's agent cannot search the web")
     ap.add_argument("--background-child", action="store_true", help=argparse.SUPPRESS)
     raw = list(sys.argv[1:] if argv is None else argv)
     args = ap.parse_args(argv)
@@ -920,7 +933,7 @@ def main(argv=None) -> int:
     cfg = Config(token=secrets.token_urlsafe(24), port=args.port, uno=uno, llm=llm, quiet=args.quiet,
                  llm_disabled=args.no_llm, key_from_env=bool(llm.key),
                  public_port=args.public_port if args.socket else None, pool=pool,
-                 pool_roots=roots, new_pools_dir=new_dir, pbs=pbs_settings(), hub=_make_hub(args))
+                 pool_roots=roots, new_pools_dir=new_dir, pbs=pbs_settings(), hub=_make_hub(args), web=Web(on=not args.no_web))
     try:
         httpd = make_server(cfg, socket_path=args.socket)
     except OSError as e:

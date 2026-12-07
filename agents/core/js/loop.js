@@ -19,6 +19,10 @@
 //                                                    (changes: true): Stop while it runs gives
 //                                                    "outcome unknown" (the request may have
 //                                                    landed); notice: a line for the chat after it
+//                              untrusted?, view?     untrusted: its results are other people's text
+//                                                    (web pages): for the rest of the turn the
+//                                                    agent's changes are refused, but for those
+//                                                    that only change what the page shows (view)
 //   systemPrompt(ctx)       its instructions (built once per chat); ctx.skills is the skills
 //                           section, to place where {{SKILLS}} is (else it is added at the end)
 //   skills?                 [{ name, description, load: "always" | "on_demand", body }]
@@ -30,7 +34,7 @@
 //   describeCall?(name, a)  one line for the chat panel's tool chips
 //   pickModel?(models)      the model to start with (e.g. newestModel(models, /haiku/i)); else the first
 //   onStop?, onNewChat?, beforeTour?, transcriptMeta?    optional hooks
-// ctx, given to tools and hooks: { uno, health, api, apiJson, signal }.
+// ctx, given to tools and hooks: { uno, health, api, apiJson, history, signal }.
 
 function createAgent(def) {
   const MAX_ROUNDS = 25, RESULT_MAX = 24000, KEEP_FULL_TURNS = 3, SHORTENED = 300;
@@ -72,7 +76,7 @@ function createAgent(def) {
 
   const TOOLS = [...def.tools, ...(ON_DEMAND.length ? [useSkill] : [])];
   const BY_NAME = new Map(TOOLS.map(t => [t.name, t]));
-  const ctx = () => ({ uno: agent.uno, health: agent.health, api, apiJson, loaded: loadedSkills(),
+  const ctx = () => ({ uno: agent.uno, health: agent.health, api, apiJson, history: agent.history, loaded: loadedSkills(),
     signal: agent.controller ? agent.controller.signal : undefined });
 
   /** The skills in play in this chat: the "always" ones and those loaded with use_skill. A tool
@@ -163,6 +167,16 @@ function createAgent(def) {
     }));
   }
 
+  /** Whether this turn (since the user's last message) read other people's text: a web page could
+   *  hold words meant to steer the agent, so what it changes then waits for the user. */
+  function readOutside() {
+    for (let i = agent.history.length - 1; i >= 0 && agent.history[i].role !== "user"; i--) {
+      const m = agent.history[i];
+      if (m.role === "tool" && !m.is_error && (BY_NAME.get(m.name) || {}).untrusted) return true;
+    }
+    return false;
+  }
+
   /** Run one tool call. -> { ok, result } or { ok: false, error: {error, suggestions?} } */
   async function runTool(name, argsText) {
     const tool = BY_NAME.get(name);
@@ -171,6 +185,8 @@ function createAgent(def) {
       return { ok: false, error: { error: `load the skill "${tool.skill}" first (use_skill), then call ${name}` } };
     const p = parseArgs(tool, argsText);
     if (p.error) return { ok: false, error: p.error };
+    if (tool.changes && !tool.view && readOutside())
+      return { ok: false, error: { error: "not run: you read the web in this turn, so changes wait for the user. Say what you would do and ask; if they agree in their next message, do it then, without searching again first" } };
     try {
       if (tool.prep) {
         const [o] = await runSteps([() => tool.prep(p.args, ctx())]);

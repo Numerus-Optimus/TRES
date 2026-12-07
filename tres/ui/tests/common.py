@@ -20,6 +20,10 @@ atexit.register(shutil.rmtree, _REGISTRY, True)
 # no check ever links a hub to a remote machine (plans/frontend.md: only tres-lcrc touches Improv)
 os.environ["TRES_HUB_NO_REMOTE"] = "1"
 
+# no check reaches the web (tres/ui/web.py): one that needs it uses the stand-in fake_web.py
+os.environ["TRES_WEB_API"] = "http://127.0.0.1:9"
+os.environ.pop("TRES_WEB_KEY", None)
+
 # Build's saved selections go to a throwaway folder, never ~/.tres/selections
 _SELECTIONS = tempfile.mkdtemp(prefix="tres-selections-")
 os.environ["TRES_SELECTIONS_DIR"] = _SELECTIONS
