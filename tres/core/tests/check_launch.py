@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -10,11 +11,12 @@ import threading
 import time
 from pathlib import Path
 
-from tres.core import uno_runner
+from tres.core import local_uno, uno_runner
 from tres.core.launch import ENDED
 from tres.core.pool import LogArchive, Pool, read_events, read_statuses
 from tres.core.tests.check_pool import REPO, cli, make_problems, rows, start_runner, wait_for
 from tres.core.uno_runner import run_uno
+from tres.core.utils import select_uno_bin
 from tres.ui.tests.common import Checks, main_for
 
 
@@ -26,6 +28,7 @@ def run(ctx) -> Checks:
         launchers(c, tmp)
         dying(c, tmp)
         cost(c, tmp)
+        near(c, tmp)
     return c
 
 
@@ -74,6 +77,10 @@ def one_solve(c, tmp: Path) -> None:
     c("... also one that closed its output", r.timed_out and 0.45 < t < 3, (r.outcome, t))
     r, _, t = solve(ended + "kill -9 $$\n", "k", time_limit=20)
     c("... one killed by someone else is not taken for that", not r.timed_out and r.returncode == -9 and t < 5, (r.timed_out, r.returncode))
+
+    seen: list = []
+    r = run_uno(nl, uno_bin=script(tmp / "t", 'printf "a\\nb"\nsleep 0.1\nprintf "\\303"\nsleep 0.1\nprintf "\\251c\\n"\n' + ended), on_text=seen.append, capture_stdout=True)
+    c("... or in the pieces it comes in", "".join(seen) == r.stdout and seen[0] == "a\nb" and "éc\n" in "".join(seen) and len(seen) >= 2, seen)
 
     seen = []
     r = run_uno(nl, uno_bin=script(tmp / "v", 'echo "$OMP_NUM_THREADS-$MORE"\n' + ended), env={"OMP_NUM_THREADS": 3, "MORE": "x"}, on_start=seen.append, capture_stdout=True)
@@ -173,6 +180,15 @@ def dying(c, tmp: Path) -> None:
     c("a launcher that dies is replaced: what it ran is run again, every solve counts once", had == 3 and p.returncode == 0 and len(rs) == len({x["attempt"] for x in rs}) == 120
       and 1 <= len(errs) <= 8 and all(e["error"] == ENDED for e in errs), (had, p.returncode, len(rs), errs[:2]))
 
+    pool = a_pool(tmp, "stray", ["slow1", "slow2"], 8)
+    p, kids = started(pool, "--cores", 8, "--pin", "none")
+    wait_for(lambda: len(solving(pool)) >= 8, 10)
+    was = solving(pool)
+    os.kill(kids[0], signal.SIGKILL)
+    c("... its solves are killed, so that they do not run beside their replacements", len(was) >= 8 and all(gone(x, 3) for x in was) and wait_for(lambda: len(solving(pool)) >= 8, 10), (len(was), len(solving(pool))))
+    p.send_signal(signal.SIGTERM)
+    p.wait(30)
+
     pool = a_pool(tmp, "dead", ["slow1", "slow2"], 20)
     p, kids = started(pool, "--cores", 16, "--pin", "none")
     wait_for(lambda: len(solving(pool)) >= 16, 10)
@@ -204,8 +220,109 @@ def dying(c, tmp: Path) -> None:
     err = [e.get("error", "") for e in read_events(pool) if e["event"] == "error"]
     left = [e.get("reason") for e in read_events(pool) if e["event"] == "exited"]
     c("launchers that keep dying: the runner leaves, saying so", p.poll() == 2 and any("keep ending" in x for x in err) and left == ["error"], (p.poll(), err, left))
-    for x in solving(pool):
-        os.kill(x, signal.SIGKILL)
+    c("... and no solve of theirs is left", all(gone(x, 3) for x in solving(pool)), solving(pool))
+
+
+def near(c, tmp: Path) -> None:
+    """A runner that runs a copy of UNO (tres/core/local_uno.py)."""
+    saved = {k: os.environ.get(k) for k in ("TRES_LOCAL_UNO", "TRES_LOCAL_DIR", "TMPDIR", "PBS_JOBID")}
+    disk, here = local_uno.filesystem, tmp / "here"
+    here.mkdir()
+    try:
+        local_uno.filesystem = lambda p: "gpfs" if str(p).startswith("/lcrc") else "nfs4" if str(p) == "/var/tmp" else "fuse.sshfs" if str(p).startswith("/mnt") else "xfs"
+        os.environ.pop("TRES_LOCAL_DIR", None)
+        os.environ.update(TMPDIR=str(here), PBS_JOBID="1")
+        pl = local_uno.places()
+        os.environ.pop("PBS_JOBID")
+        c("a copy is made from disks that machines share, to one of the machine's own (in a job: the job's folder)", [local_uno.shared(x) for x in ("/lcrc/x", "/mnt/x", "/home/x")] == [True, True, False]
+          and pl[0] == here and Path("/var/tmp") not in pl and local_uno.places()[:1] == [Path("/tmp")], pl)
+        c("... nothing is copied from one's own disk", local_uno.LocalUno().bring("/bin/sh", "x") == (None, None))
+        local_uno.filesystem = disk
+        os.environ.update(TRES_LOCAL_UNO="1", TRES_LOCAL_DIR=str(here))
+
+        pool = a_pool(tmp, "odd", ["q"], 3)                  # (a script: what it loads cannot be told)
+        cli("run", pool.root, "--cores", 1, "--quiet")
+        ev = [e for e in read_events(pool) if e["event"].startswith("uno-")]
+        c("an UNO that cannot be shown to be the same from a copy is run from where it is", len(rows(pool)) == 3 and [e["event"] for e in ev] == ["uno-copy-failed"] and "cannot be compared" in ev[0]["error"] and not list(here.iterdir()), ev)
+        try:
+            uno = select_uno_bin()
+            nl = next(f for f in (REPO / "problems" / "HS_model").glob("hs07*.nl"))
+        except (FileNotFoundError, StopIteration):
+            return
+        root = tmp / "opt"
+        for d in ("bin", "lib"):
+            shutil.copytree(Path(uno).resolve().parent.parent / d, root / d, ignore=shutil.ignore_patterns("*.a", "cmake")) if (Path(uno).resolve().parent.parent / d).is_dir() else None
+        mine = str(root / "bin" / "uno_ampl")
+        build = uno_runner.uno_build_id(mine)
+        x = local_uno.LocalUno()
+        got, said = x.bring(mine, build)
+        two, _ = x.bring(mine, build)
+        d = x.dir
+        ok = got and two and got != two and d.stat().st_mode & 0o777 == 0o700 and run_uno(nl, uno_bin=got, time_limit=20).outcome == "solved"
+        x.remove()
+        c("a copy of the real UNO, in a folder only its user can read: the same program and libraries, and it solves", bool(ok) and said["mb"] > 1 and not d.exists(), (got, said))
+
+        real, libs = local_uno._copy, [f for f in (root / "lib").iterdir() if ".so" in f.name]
+
+        def spoilt(how):
+            def copy(src, to):
+                files = real(src, to)
+                how(to, files)
+                return files
+            return copy
+        why = []
+        for how in ([lambda to, files: (to / "lib" / libs[0].name).write_bytes(b"x")] if libs else []) + [lambda to, files: (to / "bin" / "uno_ampl").chmod(0o600)] \
+                + ([lambda to, files: ((to / "lib" / libs[0].name).unlink(), files.remove((libs[0], to / "lib" / libs[0].name)))] if libs else []):
+            local_uno._copy = spoilt(how)
+            x = local_uno.LocalUno()
+            why.append((x.bring(mine, build), x.dir, list(here.iterdir())))
+        local_uno._copy = real
+        c("... one that is incomplete, cannot be run, or lacks a library is not used, nor left there", len(why) == (3 if libs else 1) and all(w[0][0] is None and w[0][1]["error"] and w[1] is None and not w[2] for w in why), why)
+
+        def pool_of(name, n):
+            p = Pool.init(tmp / name, uno_bin=mine, seed=1)
+            p.add_request([nl], [(None, {"preset": "ipopt", "max_iterations": 1000 + i}) for i in range(n)], tags=["t"])
+            return p
+        pool = pool_of("near", 40)
+        r = cli("run", pool.root, "--cores", 4, "--quiet", "--pin", "none")
+        rs, ev = rows(pool), [e for e in read_events(pool) if e["event"].startswith("uno-")]
+        log = LogArchive.find(pool, rs[0]["attempt"])[0][2] if rs else ""
+        c("a runner runs the copy, says so, and deletes it as it leaves; rows and logs name the UNO it was made from", r.returncode == 0 and len(rs) == 40 and {x["category"] for x in rs} == {"solved"}
+          and {x["uno_build"] for x in rs} == {build} and [e["event"] for e in ev] == ["uno-copied"] and log.startswith(f"$ {mine} ") and not list(here.iterdir()), (r.returncode, len(rs), ev, log[:80], list(here.iterdir())))
+
+        pool = pool_of("near2", 3000)
+        p, _ = started(pool, "--cores", 4, "--pin", "none")
+        had = list(here.iterdir())
+        shutil.rmtree(had[0])                                # (a cleaner of /tmp)
+        n = len(rows(pool))
+        wait_for(lambda: len(rows(pool)) > n + 300, 20)
+        ok = len(rows(pool)) > n + 300 and {x["category"] for x in rows(pool)} == {"solved"}
+        p.send_signal(signal.SIGTERM)
+        p.wait(30)
+        c("... if the copy disappears, the original is run", len(had) == 1 and ok, (had, n, len(rows(pool))))
+        p, _ = started(pool, "--cores", 4, "--pin", "none")
+        had = list(here.iterdir())
+        p.send_signal(signal.SIGKILL)
+        p.wait()
+        c("... a runner that is killed leaves none either", len(had) == 1 and wait_for(lambda: not list(here.iterdir()), 5), (had, list(here.iterdir())))
+        n = len(rows(pool))
+        p = start_runner(pool.root, "--cores", 4, "--pin", "none")
+        wait_for(lambda: len(rows(pool)) > n, 20, 0.05)
+        had, kids = list(here.iterdir()), [int(x) for x in subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True).stdout.split()]
+        for k in [*kids, p.pid]:
+            os.kill(k, signal.SIGSTOP)
+        for k in [*kids, p.pid]:
+            os.kill(k, signal.SIGKILL)
+        p.wait()
+        other = here / f"tres-uno-{os.getpid()}-{local_uno._born(os.getpid())}-alive"
+        other.mkdir()
+        n = len(had), len(list(here.iterdir()))
+        cli("run", pool.root, "--cores", 2, "--quiet", "--pin", "none", "--max-solves", 20)
+        c("... what was left when all its processes were killed at once, the next runner deletes; not that of one at work", n == (1, 2) and list(here.iterdir()) == [other], (n, list(here.iterdir())))
+    finally:
+        local_uno.filesystem = disk
+        for k, v in saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
 
 def cost(c, tmp: Path) -> None:

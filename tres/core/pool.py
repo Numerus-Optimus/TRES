@@ -1124,10 +1124,10 @@ class LiveSlot:
                 self.fh = None
             self._text, self._last = [header.rstrip("\n") + "\n"], time.monotonic()
 
-    def write(self, line: str) -> None:
+    def write(self, text: str) -> None:
         with self._lock:
             if self._text is not None:
-                self._text.append(line)
+                self._text.append(text)
                 self._flush()
 
     def poke(self) -> None:

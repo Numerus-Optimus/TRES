@@ -33,6 +33,7 @@ import time
 from pathlib import Path
 
 from .pool import Pool, pool_key
+from .utils import filesystem as _filesystem
 
 SCHEMA = 1
 CATS = ("solved", "unsolved", "timeout", "invalid", "crash")
@@ -54,20 +55,6 @@ CREATE TABLE IF NOT EXISTS tally(grp INTEGER, cid INTEGER, n INTEGER, c0 INTEGER
 CREATE TABLE IF NOT EXISTS prob(grp INTEGER, sha TEXT, name TEXT, n INTEGER, solved INTEGER, PRIMARY KEY(grp, sha)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS total(cat INTEGER PRIMARY KEY, n INTEGER);
 """
-
-
-def _filesystem(path: Path) -> str:
-    """The kind of disk a path is on ("" if that cannot be told)."""
-    best, kind = "", ""
-    try:
-        for line in Path("/proc/mounts").read_text().splitlines():
-            _, at, fs = line.split()[:3]
-            at = at.replace("\\040", " ")
-            if (str(path) + "/").startswith(at.rstrip("/") + "/") and len(at) >= len(best):
-                best, kind = at, fs
-    except (OSError, ValueError):
-        pass
-    return kind
 
 
 def index_dir() -> Path | None:

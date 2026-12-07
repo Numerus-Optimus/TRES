@@ -261,16 +261,18 @@ def kill_running() -> int:
     return len(pids)
 
 
+GATHER_MS = 2              # how long output is left to gather, in the pipe (which holds 64 KB)
 WATCHDOG_S = 10.0          # a solve still there this long after its time limit is killed
 
 
 def _run_measured(argv: list, env: dict | None, watchdog: float | None,
-                  on_line=None, on_start=None):
+                  on_line=None, on_start=None, on_text=None):
     """Run one ``uno_ampl`` subprocess; return (stdout, stderr, returncode, timed_out,
     proc_cpu_time).
 
     ``on_line(line)``, if given, receives each output line as UNO prints it (UNO 2.9.3
     flushes every iteration line), for live views; the full output is still returned.
+    ``on_text(text)`` receives it in the pieces it comes in, which costs less.
     ``on_start(pid)``, if given, is called right after the process starts (e.g. to pin it
     to a core with os.sched_setaffinity).
 
@@ -342,10 +344,16 @@ def _run_measured(argv: list, env: dict | None, watchdog: float | None,
                     parts.append(got)
                     if on_line is not None:
                         _lines(got, not data)
+                    if on_text is not None and got:
+                        on_text(got)
                 elif data:
                     errs.append(data)
                 else:
                     poll.unregister(fd)
+            if more:                          # UNO flushes every line: let a few come, unless it ends
+                poll.modify(out_fd, 0)
+                poll.poll(GATHER_MS)
+                poll.modify(out_fd, select.POLLIN)
         pid, status, rusage = os.wait4(proc.pid, os.WNOHANG)
         nap = 0.0001
         while not pid:                        # it takes a moment to go (or hangs: the watchdog)
@@ -442,7 +450,7 @@ def _build_argv(uno_bin, nl_path, preset, options, write_solution, extra_args):
 def run_uno(nl_path, options=None, *, preset=None, uno_bin=None, time_limit=None,
             timeout=None, write_solution=False, capture_stdout=False,
             log_path=None, extra_args=None, env=None, on_line=None,
-            on_start=None) -> UnoResult:
+            on_start=None, on_text=None) -> UnoResult:
     """Solve one .nl with UNO and return a structured UnoResult.
 
     nl_path        : path to the AMPL .nl model.
@@ -461,6 +469,7 @@ def run_uno(nl_path, options=None, *, preset=None, uno_bin=None, time_limit=None
     env            : extra environment variables for this solve (e.g. OMP_NUM_THREADS),
                      merged over the inherited environment.
     on_line        : callback receiving each output line as UNO prints it.
+    on_text        : callback receiving the output in the pieces it comes in.
     on_start       : callback receiving the process id right after the start.
     """
     opts_record = {**({"preset": preset} if preset else {}), **(options or {})}
@@ -490,7 +499,7 @@ def run_uno(nl_path, options=None, *, preset=None, uno_bin=None, time_limit=None
     t0 = time.perf_counter()
     try:
         out, stderr, returncode, timed_out, proc_cpu = _run_measured(
-            argv, base_env, watchdog, on_line=on_line, on_start=on_start)
+            argv, base_env, watchdog, on_line=on_line, on_start=on_start, on_text=on_text)
     except OSError:
         _found.cache_clear()                  # UNO has gone, perhaps: look again next time
         raise

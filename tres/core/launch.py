@@ -12,11 +12,13 @@ dies is replaced; its solves stay pending. Signals are the runner's business. St
 """
 from __future__ import annotations
 
+import ctypes
 import gzip
 import os
 import pickle
 import queue
 import select
+import shutil
 import signal
 import socket
 import struct
@@ -24,6 +26,7 @@ import sys
 import threading
 import time
 import traceback
+from pathlib import Path
 
 from .pool import LiveSlot, Pool, PoolError, iso, row_text
 from .solving import result_fields
@@ -33,6 +36,7 @@ PER_LAUNCHER = 8          # cores
 MOST = 32                 # launchers
 POKE_S = 0.5              # how often live output that waits is written
 PER_SOLVE_ENV = {"OPENBLAS_NUM_THREADS": "1", "OMP_CANCELLATION": "TRUE"}
+GZIP = 6                  # how hard logs are packed: 9 took 2 ms a solve, 6 takes 0.3 and is 6% larger
 DIE_MAX = 5               # launchers that die within a minute: something is wrong
 ENDED = "the process that ran it ended"
 
@@ -107,9 +111,8 @@ class _Launcher:
             try:
                 with self.lock:
                     self.sock.sendall(data)
-            except OSError:                               # the runner has gone
-                kill_running()
-                os._exit(1)
+            except OSError:                               # the runner has gone: serve() sees that too
+                return
 
     def solve(self, job: dict):
         """-> (outcome, row, packed log, None), or (None, None, None, why it failed inside TRES)."""
@@ -122,11 +125,24 @@ class _Launcher:
         try:
             if self.killed:
                 raise RuntimeError("the runner is leaving")
-            res = run_uno(job["path"], options=job["options"], preset=job["preset"], uno_bin=job["uno"], time_limit=job["time_limit"],
-                          env=None if job["threads"] == 1 else {"OMP_NUM_THREADS": job["threads"]}, on_line=live.write, on_start=on_start, capture_stdout=True)
+            res = None
+            for uno in (job["copy"], job["uno"]):
+                if uno and os.path.exists(uno):           # (run_uno would look for another)
+                    try:
+                        res = run_uno(job["path"], options=job["options"], preset=job["preset"], uno_bin=uno, time_limit=job["time_limit"],
+                                      env=None if job["threads"] == 1 else {"OMP_NUM_THREADS": job["threads"]}, on_text=live.write, on_start=on_start, capture_stdout=True)
+                    except OSError:
+                        if uno == job["uno"]:
+                            raise
+                        continue
+                    if uno == job["uno"] or res.returncode != 127:
+                        break
+                    res = None                            # (the copy, or a library of it, was just being deleted)
+            if res is None:
+                raise RuntimeError(f"UNO is not there any more: {job['uno']}")
             row = {**result_fields(res), **job["ids"], "finished": iso()}
             live.finish("interrupted" if self.killed else row["category"])
-            return row["category"], row_text(row), gzip.compress(("$ " + " ".join(res.cmd or []) + "\n\n" + (res.stdout or "")).encode("utf-8", "replace")), None
+            return row["category"], row_text(row), gzip.compress(("$ " + " ".join([job["uno"], *(res.cmd or [])[1:]]) + "\n\n" + (res.stdout or "")).encode("utf-8", "replace"), GZIP), None
         except Exception as exc:                          # an internal error
             live.finish(f"error {exc}")
             return None, None, None, f"{exc}"[:200] or type(exc).__name__
@@ -144,14 +160,19 @@ class _Process:
 class Launchers:
     """A runner's launchers. submit() jobs, flush(), and collect() what came of them."""
 
-    def __init__(self, pool: Pool, cores: int, node: str, job: str, n: int | None = None):
-        self.pool, self.node, self.job = pool, node, job
+    def __init__(self, pool: Pool, cores: int, node: str, job: str, n: int | None = None, folder=None):
+        """folder: of the runner's own, to delete if it is killed (tres.core.local_uno)."""
+        self.pool, self.node, self.job, self.folder = pool, node, job, folder
         self.n = max(1, min(cores, n or how_many(cores)))
         self.of = [i * self.n // cores for i in range(cores)]         # core slot -> its launcher
         self.procs: list = [None] * self.n
         self.died: list = []
         self.broken = False
         self.poll = select.poll()
+        try:                                                          # what a launcher that dies was running becomes this process's
+            ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)                   # (PR_SET_CHILD_SUBREAPER)
+        except (OSError, AttributeError):
+            pass
         for k in range(self.n):
             self._start(k)
 
@@ -168,6 +189,9 @@ class Launchers:
                     if p is not None:
                         p.sock.close()
                 _Launcher(theirs, self.pool, slots, self.node, self.job).serve()
+                kill_running()                                        # the runner has gone
+                if self.folder is not None:
+                    shutil.rmtree(self.folder, ignore_errors=True)
             except BaseException:
                 traceback.print_exc()
                 sys.stderr.flush()
@@ -179,8 +203,8 @@ class Launchers:
         self.poll.register(p.fd, select.POLLIN)
 
     def submit(self, job: dict) -> None:
-        """job: no (a number), slot (its first core slot), path, options, preset, uno, time_limit, threads, cpus, head (of its live
-        output), ids (what its row says besides the outcome)."""
+        """job: no (a number), slot (its first core slot), path, options, preset, uno (and copy: of it, to run instead),
+        time_limit, threads, cpus, head (of its live output), ids (what its row says besides the outcome)."""
         p = self.procs[self.of[job["slot"]]]
         p.jobs.add(job["no"])
         p.out.append(_frame(job))
@@ -216,6 +240,7 @@ class Launchers:
     def _replace(self, k: int) -> None:
         p = self.procs[k]
         self._forget(p)
+        self._strays()
         now = time.monotonic()
         self.died = [t for t in self.died if now - t < 60] + [now]
         if len(self.died) > DIE_MAX:
@@ -231,6 +256,18 @@ class Launchers:
             os.waitpid(p.pid, 0)
         except (ProcessLookupError, ChildProcessError):
             pass
+
+    def _strays(self) -> None:
+        """Kill the solves of a launcher that died."""
+        ours = {p.pid for p in self.procs if p is not None}
+        for x in os.listdir("/proc"):
+            try:
+                _, parent, _, session = Path("/proc", x, "stat").read_text().rsplit(")", 1)[1].split()[:4] if x.isdigit() else "-000"
+                if int(parent) == os.getpid() and session == x and int(x) not in ours:       # (each solve is a session of its own)
+                    os.killpg(int(x), signal.SIGKILL)
+                    os.waitpid(int(x), 0)
+            except (OSError, ValueError):
+                continue
 
     def kill(self) -> None:
         """Kill the solves that run; collect() gives what they printed."""

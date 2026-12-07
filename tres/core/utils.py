@@ -29,6 +29,20 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 PREFERRED_UNO_BIN = Path.home() / "opt" / "uno" / "2.9.3-3b35ade3" / "bin" / "uno_ampl"
 
 
+def filesystem(path: Path) -> str:
+    """The kind of disk a path is on ("" if that cannot be told)."""
+    best, kind = "", ""
+    try:
+        for line in Path("/proc/mounts").read_text().splitlines():
+            _, at, fs = line.split()[:3]
+            at = at.replace("\\040", " ")
+            if (str(path) + "/").startswith(at.rstrip("/") + "/") and len(at) >= len(best):
+                best, kind = at, fs
+    except (OSError, ValueError):
+        pass
+    return kind
+
+
 def project_path(path: str | os.PathLike) -> str:
     """A path as recorded in files this project commits: relative to the repository root
     (e.g. ``../Uno``, ``../../opt/uno/…/uno_ampl``), so no machine-specific home directory is

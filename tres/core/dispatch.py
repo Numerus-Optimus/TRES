@@ -35,6 +35,7 @@ from pathlib import Path
 from . import bits
 from . import claims as claims_mod
 from .launch import ENDED, Launchers
+from .local_uno import LocalUno
 from .pool import (LogArchive, Pool, PoolError, ResultWriter, append_event, cpu_model,
                    git_state, iso, job_name, node_name, open_pool_file, read_statuses, register_pool,
                    retire_runner, runner_key, write_atomic)
@@ -163,6 +164,7 @@ class Runner:
         self._dir_stamp, self._dir_at = None, 0.0
         self.blocked: dict = {}          # problem sha or settings key -> reason
         self.paths: dict = {}            # problem sha -> Path on this machine
+        self.copies: dict = {}           # UNO's label -> a copy of it on this machine's own disk (tres.core.local_uno)
         self.version: dict = {}
         self.ranking = None
         self._counted = (0.0, 0.0, {"pending": 0, "parked": 0, "by_tier": {}})     # when, how long it took, the counts
@@ -300,7 +302,7 @@ class Runner:
                                       "tier": self.picked.get(attempt) or self.ranking.tier_name(attempt)}
         self.launchers.submit({
             "no": self.started, "slot": slots[0], "cpus": cpus if self.pin else None, "threads": need, "path": str(self.problem_path(slot.sha)),
-            "options": opts, "preset": preset, "uno": self.binaries[st["uno"]], "time_limit": st["time_limit"],
+            "options": opts, "preset": preset, "uno": self.binaries[st["uno"]], "copy": self.copies.get(st["uno"]), "time_limit": st["time_limit"],
             "head": f"# attempt {attempt} problem {name} config {cfg['label']} threads {need} node {self.node} job {self.job} started {at}",
             "ids": self.pool._id_fields(self.work, attempt, (slot, n), node=self.node, job=self.job, started=at, finished="", cpu=self.cpu, commit=self.commit)})
         return True
@@ -544,11 +546,20 @@ class Runner:
         self.commit = git_state()
         self.t_start = time.time()
         self.started_iso = iso()
-        self.launchers = Launchers(self.pool, self.cores, self.node, self.job, self.n_launchers)      # before anything large is read: it forks
+        local = LocalUno()
         try:
-            return self._run()
+            for label, binary in self.binaries.items():
+                if binary:
+                    self.copies[label], said = local.bring(binary, self.pool.uno_bindings()[label]["build"])
+                    if said:
+                        self.event("uno-copied" if self.copies[label] else "uno-copy-failed", uno=label, **said)
+            self.launchers = Launchers(self.pool, self.cores, self.node, self.job, self.n_launchers, local.dir)       # before anything large is read: it forks
+            try:
+                return self._run()
+            finally:
+                self.launchers.close()
         finally:
-            self.launchers.close()
+            local.remove()
 
     def _run(self) -> int:
         self.work = self.pool.work(bits=True)
