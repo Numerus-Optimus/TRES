@@ -14,10 +14,9 @@
 const tresMission = (() => {
   const $ = id => document.getElementById(id);
   const { PAGE, STATUS, WHY, el, set, fmt, many, load, save, lasting, machine, label, can, reachable, statusOf, say, act, button, ask, unask, then,
-    pause, resume, stop, cores, setCores, run } = tresControls;                      // js/pool_controls.js
+    pause, resume, stop, cores, setCores, run, progress } = tresControls;                      // js/pool_controls.js
   const SORT_KEY = "tres-mc-sort";
   const M = { loaded: false, sort: { by: "run", reverse: false }, boxes: new Map(), undo: null };
-  const OUTCOMES = [["solved", "--o-solved"], ["unsolved", "--o-unsolved"], ["timeout", "--o-timeout"], ["invalid", "--o-failed"], ["crash", "--o-failed"]];
 
   function ago(time) {
     const s = (Date.now() - Date.parse(time)) / 1000;
@@ -182,44 +181,8 @@ const tresMission = (() => {
     set(b.where, [label(x.ref.machine), x.alive ? many(x.alive, "runner") : s === "queued" ? many(x.jobs, "job") : "",
       x.last_run ? (x.alive && live ? "running now" : `last run ${ago(x.last_run)}`) : `added ${ago(x.created)}`,
       x.eta_s ? `about ${lasting(x.eta_s)} left` : "", x.sent ? `work sent to ${x.sent.machine}` : "", x.shared ? "shared" : ""].filter(Boolean).join(" · "));
-    const n = t ? t.solves : 0;
-    b.meter.hidden = b.outcomes.hidden = !n;
-    if (!t) set(b.count, x.done != null ? `${fmt(x.done)} done, ${fmt(x.pending)} to go`
-      : t === undefined ? `${label(x.ref.machine)}'s helper runs older TRES: its pools are not counted.` : "Its files cannot be read now.");
-    else if (!n) set(b.count, "No work yet: add some on the Build tab.");
-    else {
-      set(b.count, `${fmt(t.finished)} of ${many(n, "solve")} finished (${Math.floor(100 * t.finished / n)}%) · ${many(t.problems, "problem")}, ${many(t.configs, "configuration")}`);
-      paintMeter(b, t, n);
-    }
+    progress(b, x);
     paintActions(b);
-  }
-
-  function paintMeter(b, t, n) {
-    const parts = OUTCOMES.map(([k, c]) => [k, c, (t.outcomes || {})[k] || 0]);
-    const sig = JSON.stringify([parts, n, t.to_run, t.staged, t.again]);
-    if (sig === b.meterSig) return;
-    b.meterSig = sig;
-    const pct = k => `${(100 * k / n).toFixed(k && 100 * k / n < 1 ? 1 : 0)}%`;
-    const bar = parts.filter(p => p[2]).map(([k, c, v]) => {
-      const seg = el("span");
-      seg.style.cssText = `flex: ${v} 0 0; background: var(${c})`;
-      seg.title = `${k}: ${fmt(v)} (${pct(v)})`;
-      return seg;
-    });
-    const rest = Math.max(0, n - t.finished);
-    if (rest) { const seg = el("span", null, "rest"); seg.style.flex = `${rest} 0 0`; seg.title = `not finished: ${fmt(rest)} (${pct(rest)})`; bar.push(seg); }
-    b.meter.replaceChildren(...bar);
-    b.meter.setAttribute("role", "img");
-    b.meter.setAttribute("aria-label", `${fmt(t.finished)} of ${fmt(n)} finished: ${parts.map(p => `${p[0]} ${p[2]}`).join(", ")}`);
-    const item = (k, v, c) => {
-      const s = el("span", null, v ? "" : "zero");
-      if (c) { const i = el("i"); i.style.background = `var(${c})`; s.append(i); }
-      s.append(el("span", `${k} `, "k"), el("strong", fmt(v)));
-      return s;
-    };
-    const waiting = t.to_run - t.staged - t.again;
-    b.outcomes.replaceChildren(...parts.map(([k, c, v]) => item(k, v, c)), item("to go", Math.max(0, waiting), "--border"),
-      ...(t.staged ? [item("in Stage", t.staged)] : []), ...(t.again ? [item("to run again", t.again)] : []));
   }
 
   // ---- the tab ----

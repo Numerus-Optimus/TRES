@@ -2,7 +2,7 @@
 // Running a pool from the page, shared by Mission Control's boxes and the Queue tab's run box: how a
 // pool is doing in one word; starting it (a pause or a stop is lifted first; on a workstation a runner
 // with the cores set, on a PBS machine a job, after saying what it may cost; asked first when the work
-// was sent elsewhere); a message and a question in the place they belong. A "control" is what asks:
+// was sent elsewhere); how far it is, as a bar; a message and a question in the place they belong. A "control" is what asks:
 // { ref: the pool, msg and ask: the elements for its message and its question, paint(): draw it again,
 // limits(): show the pool's job limits; gone: true once its place shows another pool }. Everything goes through window.tres. Values from the server
 // are written with textContent.
@@ -146,7 +146,52 @@ const tresControls = (() => {
     }; }));
   }
 
+  // ---- how far it is: a bar coloured by outcome, and the counts ----
+  const OUTCOMES = [["solved", "--o-solved"], ["unsolved", "--o-unsolved"], ["timeout", "--o-timeout"], ["invalid", "--o-failed"], ["crash", "--o-failed"]];
+
+  /** Draw a pool's progress into b.meter, b.count and b.outcomes. */
+  function progress(b, x) {
+    const t = x.tally;
+    const n = t ? t.solves : 0;
+    b.meter.hidden = b.outcomes.hidden = !n;
+    if (!t) set(b.count, x.done != null ? `${fmt(x.done)} done, ${fmt(x.pending)} to go`
+      : t === undefined ? `${label(x.ref.machine)}'s helper runs older TRES: its pools are not counted.` : "Its files cannot be read now.");
+    else if (!n) set(b.count, "No work yet: add some on the Build tab.");
+    else {
+      set(b.count, `${fmt(t.finished)} of ${many(n, "solve")} finished (${Math.floor(100 * t.finished / n)}%) · ${many(t.problems, "problem")}, ${many(t.configs, "configuration")}`);
+      paintMeter(b, t, n);
+    }
+  }
+
+  function paintMeter(b, t, n) {
+    const parts = OUTCOMES.map(([k, c]) => [k, c, (t.outcomes || {})[k] || 0]);
+    const sig = JSON.stringify([parts, n, t.to_run, t.staged, t.again]);
+    if (sig === b.meterSig) return;
+    b.meterSig = sig;
+    const pct = k => `${(100 * k / n).toFixed(k && 100 * k / n < 1 ? 1 : 0)}%`;
+    const bar = parts.filter(p => p[2]).map(([k, c, v]) => {
+      const seg = el("span");
+      seg.style.cssText = `flex: ${v} 0 0; background: var(${c})`;
+      seg.title = `${k}: ${fmt(v)} (${pct(v)})`;
+      return seg;
+    });
+    const rest = Math.max(0, n - t.finished);
+    if (rest) { const seg = el("span", null, "rest"); seg.style.flex = `${rest} 0 0`; seg.title = `not finished: ${fmt(rest)} (${pct(rest)})`; bar.push(seg); }
+    b.meter.replaceChildren(...bar);
+    b.meter.setAttribute("role", "img");
+    b.meter.setAttribute("aria-label", `${fmt(t.finished)} of ${fmt(n)} finished: ${parts.map(p => `${p[0]} ${p[2]}`).join(", ")}`);
+    const item = (k, v, c) => {
+      const s = el("span", null, v ? "" : "zero");
+      if (c) { const i = el("i"); i.style.background = `var(${c})`; s.append(i); }
+      s.append(el("span", `${k} `, "k"), el("strong", fmt(v)));
+      return s;
+    };
+    const waiting = t.to_run - t.staged - t.again;
+    b.outcomes.replaceChildren(...parts.map(([k, c, v]) => item(k, v, c)), item("to go", Math.max(0, waiting), "--border"),
+      ...(t.staged ? [item("in Stage", t.staged)] : []), ...(t.again ? [item("to run again", t.again)] : []));
+  }
+
   return { PAGE, STATUS, WHY, el, set, fmt, many, load, save, lasting, machine, label, can, reachable, statusOf, say, act, button, ask, unask, then,
-    order, pause, resume, stop, cores, setCores, run };
+    order, pause, resume, stop, cores, setCores, run, progress };
 })();
 window.tresControls = tresControls;

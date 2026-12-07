@@ -1,6 +1,6 @@
 "use strict";
-// The current pool on the Queue tab (plans/mission_control.md). On top, its run box: how it is doing, and
-// big buttons to start, pause, resume and stop it (js/pool_controls.js, as on Mission Control); the cores
+// The current pool on the Queue tab (plans/mission_control.md). On top, its run box: how it is doing, how
+// far it is (the bar of its Mission Control box), and big buttons to start, pause, resume and stop it (js/pool_controls.js, as on Mission Control); the cores
 // it starts with, fixed while it runs; its runners; on a PBS machine its jobs and their limits; where its
 // work was sent or came from. Under the board, folded: the live output of a running solve, and its events.
 // Drawn from the pool list and the overview js/pools.js fetches on every refresh; the jobs, which cost a
@@ -45,7 +45,8 @@ const tresDetails = (() => {
    *  last pool is not said of this one. */
   function newRun() {
     if (D.run) D.run.gone = true;
-    const c = D.run = { ref: tres.pools.current(), msg: $("q-run-msg"), ask: $("q-run-ask"), busy: false, paint: () => { if (!c.gone) paintRun(); },
+    const c = D.run = { ref: tres.pools.current(), msg: $("q-run-msg"), ask: $("q-run-ask"), meter: $("q-run-meter"), count: $("q-run-count"),
+      outcomes: $("q-run-outcomes"), busy: false, paint: () => { if (!c.gone) paintRun(); },
       limits: () => { $("q-d-pbs").hidden = false; $("q-d-limits").open = true; $("q-d-l-account").focus(); } };
     C.unask(c);
     C.say(c, "");
@@ -58,9 +59,9 @@ const tresDetails = (() => {
     const s = C.statusOf(x), t = x.tally, here = C.machine(c.ref.machine).pbs === false, st = $("q-run-status");
     C.set(st, C.STATUS[s] || s);
     st.className = `mc-status s-${s}`;
-    C.set($("q-run-text"), [`${x.name} on ${C.label(c.ref.machine)}`, t && t.solves ? `${fmt(t.finished)} of ${many(t.solves, "solve")} finished (${Math.floor(100 * t.finished / t.solves)}%)` : "",
-      x.alive ? many(x.alive, "runner") : s === "queued" ? many(x.jobs, "job") : "", x.eta_s ? `about ${C.lasting(x.eta_s)} left` : "",
-      ["paused", "stopping", "staged", "queued", "empty"].includes(s) ? C.WHY[s] : ""].filter(Boolean).join(" · "));
+    C.progress(c, x);
+    C.set($("q-run-text"), [`${x.name} on ${C.label(c.ref.machine)}`, x.alive ? many(x.alive, "runner") : s === "queued" ? many(x.jobs, "job") : "", x.eta_s ? `about ${C.lasting(x.eta_s)} left` : "",
+      ["paused", "stopping", "staged", "queued"].includes(s) ? C.WHY[s] : ""].filter(Boolean).join(" · "));
     // one place for Start and Resume: a runner waiting is resumed, else one is started
     const go = $("q-run-start"), resumes = s === "stopping" || (s === "paused" && x.alive > 0);
     const starts = (["ready", "stopped"].includes(s) || (s === "paused" && !x.alive)) && !(t && t.to_run - t.staged <= 0);

@@ -4,7 +4,7 @@
 <script>
 "use strict";
 // The current pool on the Queue tab (js/pool_details.js), against a fixture pool with a runner "there". The
-// run box, on top: its status; big buttons, each usable only when it applies (pause, resume, stop, start);
+// run box, on top: its status; its progress, as on Mission Control; big buttons, each usable only when it applies (pause, resume, stop, start);
 // the cores, fixed from the click on Start until it has stopped; its runners; nothing left of the last pool
 // when another is chosen, not even a late answer. Under the board, folded: a running solve's live output and
 // the events. The saved report, on Results. Run by tres.ui.tests.run (group pool_details).
@@ -31,11 +31,16 @@ T.main(async () => {
   const logged = (t, v) => w.tresPage.eventLog.items.some(e => e.type === t && e.value === v && e.actor === "user");
 
   // ---- the run box, on top ----
-  T.check("the run box: the pool's status", await until(() => status() === "Running") && /^fixture on workstation · 5 of 9 solves finished \(55%\) · 1 runner/.test($("q-run-text").textContent),
+  T.check("the run box: the pool's status", await until(() => status() === "Running") && /^fixture on workstation · 1 runner/.test($("q-run-text").textContent),
     [status(), $("q-run-text").textContent]);
   const top = id => $(id).getBoundingClientRect().top;
   const head = d.querySelector('[data-tab-view="queue"] h2').getBoundingClientRect().bottom;
   T.check("…at the top of the page, right under its heading", top("q-run") - head < 24 && top("q-run") < top("q-summary") && top("q-run") < top("q-board"), [head, top("q-run")]);
+  const box = w.tresMission.box(w.tres.refText(w.tres.pools.current()));
+  const bar = e => [...e.children].map(x => [x.title, x.style.flex, x.style.background]).join();
+  T.check("…the progress bar of its Mission Control box, with the counts, above the buttons", top("q-run-meter") < top("q-run-start") && $("q-run-meter").getBoundingClientRect().height >= 8
+    && $("q-run-count").textContent === "5 of 9 solves finished (55%) · 3 problems, 3 configurations" && bar($("q-run-meter")) === bar(box.meter) && bar(box.meter).includes("solved: 5")
+    && $("q-run-count").textContent === box.count.textContent && $("q-run-outcomes").textContent === box.outcomes.textContent, [$("q-run-count").textContent, bar($("q-run-meter"))]);
   const size = [...d.querySelectorAll(".q-big")].map(b => [Math.round(b.getBoundingClientRect().height), parseFloat(w.getComputedStyle(b).fontSize)]);
   T.check("…with three big buttons", size.length === 3 && size.every(([h, f]) => h >= 44 && f >= 16), size);
   const bg = id => w.getComputedStyle($(id)).backgroundColor;
@@ -78,6 +83,7 @@ T.main(async () => {
   T.check("another pool: its status and its runner, named with its user (a collaborator's); nothing of the last one", await until(() => /^second on workstation/.test($("q-run-text").textContent)
     && /othernode\.888 \(colleague\)/.test($("q-d-runners").textContent) && !/fixnode/.test($("q-d-runners").textContent) && $("q-d-livebox").hidden
     && !/test idle/.test($("q-d-eventlist").textContent)), [$("q-run-text").textContent, $("q-d-runners").textContent]);
+  T.check("…and its progress", /^0 of 2 solves finished \(0%\)/.test($("q-run-count").textContent) && $("q-run-meter").children.length === 1, $("q-run-count").textContent);
   w.tresControls.say(before, "late news of the other pool");
   T.check("…nor a late answer", !/late news/.test($("q-run-msg").textContent));
   pick(/^fixture/);
@@ -98,7 +104,7 @@ T.main(async () => {
   T.check("Start: the cores are fixed at once, before its runner shows up", cores().disabled && go().disabled, [cores().disabled, go().disabled]);
   T.check("…it runs on those (the stop lifted)", await until(() => /^Running on 1 core\.$/.test($("q-run-msg").textContent) && logged("runner", "started")), $("q-run-msg").textContent);
   T.check("…and does the 4 solves left: completed, with nothing to start", await until(async () => { await tick(); return status() === "Completed"; }, 25000) && can() === ""
-    && go().title === "every solve is done", [status(), can(), go().title]);
+    && go().title === "every solve is done" && /^9 of 9 solves finished \(100%\)/.test($("q-run-count").textContent), [status(), can(), go().title, $("q-run-count").textContent]);
 
   w.tresShell.show("results");
   const rep = () => $("r-reports").querySelector("button");
