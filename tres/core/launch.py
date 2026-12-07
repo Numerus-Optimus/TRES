@@ -87,16 +87,18 @@ class _Launcher:
             for x in self.live.values():
                 x.poke()
             if ready:
-                data = self.sock.recv(1 << 18)
+                try:
+                    data = self.sock.recv(1 << 18)
+                except OSError:
+                    data = b""
                 if not data:                              # the runner has gone
-                    break
+                    return
                 for job in frames.take(data):
                     if job is None:
                         self.killed = True
                         kill_running()
                     else:
                         self.jobs.put(job)
-        kill_running()
 
     def work(self) -> None:
         while True:
@@ -170,6 +172,7 @@ class Launchers:
                 traceback.print_exc()
                 sys.stderr.flush()
             finally:
+                kill_running()
                 os._exit(0)
         theirs.close()
         p = self.procs[k] = _Process(pid, ours)
