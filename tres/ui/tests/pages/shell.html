@@ -95,6 +95,22 @@ T.main(async () => {
   await T.load("#tab=queue");
   T.check("#tab=queue opens the Queue (a reload stays there)", !T.d.querySelector('[data-tab-view="queue"]').hidden
     && T.d.querySelector('[data-tab-view="home"]').hidden);
-  T.check("no script errors", T.errors.length === 0, T.errors);
+  // ---- the tabs use the browser's width, centred --------------------------------------------------------------
+  const errors = T.errors.slice();
+  for (const [width, most] of [[1000, 1000], [1400, 1400], [1920, 1920], [3000, 2200]]) {
+    const off = [];
+    for (const t of ["home", "build", "queue", "results"]) {
+      await T.load(`#tab=${t}`, { width });
+      const v = T.d.querySelector(`[data-tab-view="${t}"]`), r = v.querySelector(".home-inner").getBoundingClientRect(), a = v.getBoundingClientRect();
+      const l = r.left - a.left, right = a.left + v.clientWidth - r.right;
+      const pad = parseFloat(T.w.getComputedStyle(v.querySelector(".home-inner")).paddingLeft);
+      if (Math.abs(l - right) > 2 || r.width < Math.min(v.clientWidth, most) - 2 || pad > 50 || v.scrollWidth > v.clientWidth) off.push([t, l, right, r.width, v.scrollWidth, v.clientWidth]);
+      errors.push(...T.errors);
+    }
+    T.check(`${width} px wide: Mission Control, Build, Queue and Results take the width (at most ${most} px), centred`, !off.length, off);
+    const bar = [...T.d.querySelectorAll("#app-tabs button"), T.d.querySelector("#pool-switch label")].map(e => e.getBoundingClientRect());
+    T.check("…and the TRES bar is one line, all of it in view", bar.every(r => r.height < 40 && r.right <= width) && T.d.querySelector(".app-bar").getBoundingClientRect().height < 56, bar.map(r => [r.right, r.height]));
+  }
+  T.check("no script errors", errors.length === 0, errors);
 });
 </script></body></html>

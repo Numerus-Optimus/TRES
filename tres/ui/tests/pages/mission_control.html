@@ -123,6 +123,10 @@ T.main(async () => {
   $("mc-add-cancel").click();
   T.check("…Cancel", !seen($("mc-add-form")) && seen($("mc-add-open")));
 
+  const lefts = new Set([...d.querySelectorAll(".mc-box[data-pool]")].map(e => Math.round(e.getBoundingClientRect().left))), full = $("mc-pools").getBoundingClientRect();
+  T.check("boxes side by side where there is room, the one that adds a pool below them, full width", lefts.size === 2
+    && Math.abs($("mc-add").getBoundingClientRect().width - full.width) < 2 && $("mc-add").getBoundingClientRect().top >= full.bottom, [...lefts]);
+
   // ---- sorting ----
   const pick = v => { $("mc-sort").value = v; $("mc-sort").dispatchEvent(new w.Event("change")); };
   T.check("sort by: last run, last updated, last added, alphabetically", [...$("mc-sort").options].map(o => o.textContent).join() === "Last run,Last updated,Last added,Alphabetically"
