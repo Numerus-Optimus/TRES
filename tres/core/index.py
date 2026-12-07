@@ -184,9 +184,11 @@ class Index:
             except OSError:
                 pass
 
-    def close(self) -> None:
+    def close(self, remove: bool = False) -> None:
         with self._lock:
             self.db.close()
+            if remove:
+                self._remove()
 
     def meta(self, k: str):
         r = self.db.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()

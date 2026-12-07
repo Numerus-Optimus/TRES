@@ -19,7 +19,8 @@ from tres.core.problem_sets import problem_hash
 from tres.core.tests import check_scale, oracle
 from tres.core.tests.check_engine import RandomPool
 from tres.core.tests.check_pool import CFGS, fake_bin, make_problems
-from tres.ui.pool_api import PoolApi
+from tres.ui import pool_api
+from tres.ui.pool_api import PoolApi, PoolIndex
 from tres.ui.tests.common import Checks, main_for
 
 
@@ -30,6 +31,7 @@ def run(ctx) -> Checks:
         random_boards(c, tmp)
         stage(c, tmp)
         adding(c, tmp)
+        gone(c, tmp)
         large(c, tmp)
     return c
 
@@ -194,6 +196,11 @@ def adding(c, tmp: Path) -> None:
     st, d = api.handle("POST", "add", {}, {**body, "client_key": "k2", "to": "stage", "time_limit": 9})
     n = api.handle("GET", "board", {}, None)[1]["counts"]
     c("... very much work added to Stage", st == 200 and d["staged"] == 6000 and (n["queue"], n["stage"]) == (6000, 6000), (st, d, n))
+    saved, pool_api.BUNDLE_MAX = pool_api.BUNDLE_MAX, 1000
+    st, d = api.handle("GET", "export-work", {}, None)
+    pool_api.BUNDLE_MAX = saved
+    st2, d2 = api.handle("GET", "export-work", {}, None)
+    c("... too large to send from the page: said, with what to do; else sent", st == 413 and "push work" in d["error"] and st2 == 200 and d2["requests"] == 2, (st, d, st2))
     st, d = api.handle("GET", "requests", {}, None)
     c("... and the list of requests says how many configurations each has", [(r["configs"], r["solves"], r["done"]) for r in d["requests"]] == [(6000, 6000, 0)] * 2, d)
     api.close()
@@ -223,6 +230,20 @@ R["move"] = ms("move ms", lambda: post("board-move", {"solves": [last], "to": "q
 R["first"] = get("board", columns="queue", limit=1)[1]["columns"]["queue"]["cards"][0]["solve"] == last
 ms("requests", lambda: get("requests")); ms("ranking", lambda: get("results-ranking"))
 """
+
+
+def gone(c, tmp: Path) -> None:
+    pool = Pool.init(tmp / "pools" / "gone", uno_bin=fake_bin(tmp / "bin3"), seed=1)
+    pool.add_request(make_problems(tmp / "prg", ["g1"]), CFGS, tags=["g"])
+    ix = PoolIndex(roots=[tmp / "pools"])
+    ix.list()
+    f = next(iter(ix._apis.values())).index.path
+    there = Path(f).is_file()
+    pool.root.rename(tmp / "elsewhere")
+    left = [x["name"] for x in ix.list()["pools"] if x["name"] == "gone"]
+    c("a pool that has gone takes its database with it", there and not left and not Path(f).exists(), (there, left))
+    (tmp / "elsewhere").rename(pool.root)
+    c("... and back, it is made again", [x["tally"]["solves"] for x in ix.list()["pools"] if x["name"] == "gone"] == [3] and Path(f).is_file())
 
 
 def large(c, tmp: Path) -> None:

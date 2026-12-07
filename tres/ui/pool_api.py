@@ -53,6 +53,7 @@ def via_of(body) -> str:
 
 READ_S = 0.4                  # seconds a request may read new results for; a thread reads on
 SCAN, SCAN_MAX = 2_000, 200_000     # finished solves looked at for a search in Completed: at a time, and at most
+BUNDLE_MAX = 23 * 1024 * 1024 # a pool's work sent from the page (a third more in base64: serve.IMPORT_MAX)
 QUICK_SOLVES = 1_000_000      # a dry run of more solves than this,
 QUICK_CONFIGS = 20_000        # or more configurations, counts them without making them
 
@@ -231,7 +232,7 @@ class PoolIndex:
             self._which.pop(key, None)
             self._jobs_at.pop(key, None)
         if api is not None:
-            api.close()
+            api.close(gone=not api.pool.exists)
 
     def _get(self, key: str, path: str) -> "PoolApi":
         gone = []
@@ -382,9 +383,10 @@ class PoolApi:
         self._lock = threading.RLock()
         self._adding = threading.RLock()
 
-    def close(self) -> None:
+    def close(self, gone: bool = False) -> None:
+        """Let go of the pool's files; gone: the pool has gone, so its database goes too (made again if it comes back)."""
         if self._index is not None:
-            self._index.close()
+            self._index.close(remove=gone)
 
     def work(self):
         with self._lock:
@@ -539,6 +541,10 @@ class PoolApi:
                 return e.status, {"error": str(e), **e.more}
             except PoolError as e:
                 return 409, {"error": str(e)}
+            except FileNotFoundError:
+                if self.pool.exists:
+                    raise
+                return 404, {"error": f"{self.root} is not a pool (no pool.json)"}      # deleted just now
 
     # ---- reading ----
     def counts(self) -> dict:
@@ -770,9 +776,16 @@ class PoolApi:
         """The pool's work (requests, order, first lists; never results) as a bundle, base64."""
         import base64
         import tempfile
+        big = sum(x.stat().st_size for x in self.pool.path("requests.d").glob("*.db"))
         with tempfile.TemporaryDirectory(prefix="tres-export-") as d:
             f = Path(d) / "work.tar.gz"
-            info = self.pool.export_work(f)
+            size = big // 40                             # (it shrinks to about a tenth: not even tried if far too much)
+            if size < BUNDLE_MAX:
+                info = self.pool.export_work(f)
+                size = f.stat().st_size
+            if size >= BUNDLE_MAX:
+                raise ApiFail(413, f"this pool's work is too large to send from here ({len(self.pool.request_files())} request(s) with very many configurations): "
+                                   "send it with `python -m tres.core.push work POOL` on the machine it is on, or build it there")
             data = f.read_bytes()
         return {"bundle": base64.b64encode(data).decode(), "bytes": len(data), "requests": info["requests"],
                 "name": self.pool.meta().get("name"), "path": self.root}
