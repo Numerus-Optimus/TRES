@@ -57,6 +57,25 @@ T.main(async () => {
   $("b-tl").value = "7";
   $("b-tl").dispatchEvent(new w.Event("change"));
   T.check("settings in the form", B.spec.settings.tag === "page-build" && B.spec.settings.time_limit === 7, B.spec.settings);
+  const sum = () => $("b-settings-sum").textContent;
+  const setInput = (id, v) => { if (typeof v === "boolean") $(id).checked = v; else $(id).value = v; $(id).dispatchEvent(new w.Event("change")); };
+  T.check("Settings: two columns; the right says what the work will use", d.querySelectorAll('[data-b-view="settings"] .b-col').length === 2
+    && /7 s per solve: .* costs the full 7 s/.test(sum()) && /1 thread per solve; each solve once/.test(sum())
+    && /already done are skipped/.test(sum()) && /Tag page-build: names this work/.test(sum())
+    && /112 problems × 144 configurations × 1 repeat = 16,128 solves/.test(sum()), sum());
+  T.check("…and from the dry run: new, the estimate, the worst case", await until(() => /16,128 new/.test(sum()) && /Estimate: ≈/.test(sum())
+    && /At most .* if every new solve times out/.test(sum())), sum());
+  setInput("b-again", true);
+  setInput("b-repeats", "3");
+  T.check("again and 3 repeats: said", /A new round: solves this pool has already done run again/.test(sum()) && /each solve 3 times/.test(sum())
+    && /× 3 repeats = 48,384 solves/.test(sum()), sum());
+  setInput("b-again", false);
+  setInput("b-repeats", "1");
+  setInput("b-tag", "");
+  T.check("no tag: needed to add, marked", [...$("b-settings-sum").querySelectorAll("li.bad")].some(x => /No tag yet: needed to add/.test(x.textContent)), sum());
+  setInput("b-tag", "bad tag!");
+  T.check("a tag the helper refuses: its rule, marked", [...$("b-settings-sum").querySelectorAll("li.bad")].some(x => /only letters, digits/.test(x.textContent)), sum());
+  setInput("b-tag", "page-build");
   d.querySelector('[data-b-sub="review"]').click();
   T.check("the review", await until(() => /Solves: 16,128: 16,128 new/.test($("b-review").textContent)), $("b-review").textContent);
 

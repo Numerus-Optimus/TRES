@@ -601,6 +601,31 @@ const tresBuild = (() => {
     $("b-tag").value = s.tag || "";
   }
 
+  const TAG_RE = /^[A-Za-z0-9_.-]{1,64}$/;          // the helper's rule (pool_api.PoolApi._add)
+  const cpu = h => (h < 1 ? `${fmt(Math.round(h * 60))} CPU minutes` : `${h.toFixed(1)} CPU hours`);
+
+  /** Settings' right column: what the work will use, and what it means. */
+  function renderSettingsSummary() {
+    const s = B.spec.settings, ul = $("b-settings-sum");
+    ul.replaceChildren();
+    const li = (t, bad) => ul.append(el("li", t, bad ? "bad" : ""));
+    const tl = Number(s.time_limit), th = Number(s.threads), r = Number(s.repeats || 1);
+    li(`${fmt(tl)} s per solve: a solve still running then is a timeout, and costs the full ${fmt(tl)} s`);
+    li(`${fmt(th)} thread${th === 1 ? "" : "s"} per solve; each solve ${r === 1 ? "once" : `${fmt(r)} times`}`);
+    li(s.again ? "A new round: solves this pool has already done run again" : "Solves this pool has already done are skipped");
+    if (!s.tag) li("No tag yet: needed to add", true);
+    else if (!TAG_RE.test(s.tag)) li(`Tag ${s.tag}: only letters, digits, . _ - (at most 64)`, true);
+    else li(`Tag ${s.tag}: names this work in the Queue and Results`);
+    const np = chosenPaths().length, nc = configCount().configs;
+    li(`${fmt(np)} problems × ${fmt(nc)} configurations × ${fmt(r)} repeat${r === 1 ? "" : "s"} = ${fmt(np * nc * r)} solves`);
+    const pv = B.preview;
+    if (!pv) { li("Dry run: …"); return; }
+    if (pv.error) { li(`Dry run: ${pv.error}`, true); return; }
+    li(`${fmt(pv.new)} new, ${fmt(pv.already_done)} already done, ${fmt(pv.already_pending)} already pending`);
+    if (pv.estimate) li(`Estimate: ≈ ${cpu(pv.estimate.solve_hours)} (${pv.estimate.node_hours_improv.toFixed(2)} Improv node hours)`);
+    li(`At most ${cpu(pv.new * tl / 3600)} if every new solve times out`);
+  }
+
   function readSettings() {
     B.spec.settings = { time_limit: Number($("b-tl").value || 20), threads: Number($("b-threads").value || 1),
       repeats: Number($("b-repeats").value || 1), again: $("b-again").checked, tag: $("b-tag").value.trim() };
@@ -649,6 +674,7 @@ const tresBuild = (() => {
     renderProblems();
     renderConfigs();
     renderSettings();
+    renderSettingsSummary();
     renderBar();
     renderReview();
   }
@@ -673,6 +699,7 @@ const tresBuild = (() => {
     B.preview = pv;
     renderBar();
     renderConfigs();
+    renderSettingsSummary();
     renderReview();
     return B.preview;
   }

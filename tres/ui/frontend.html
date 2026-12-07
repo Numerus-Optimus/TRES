@@ -181,6 +181,10 @@ body.q-dragging, body.q-dragging * { cursor: grabbing !important; }
 #b-problems tr[data-path] { cursor: pointer; }
 #b-problems tr.in td:nth-child(2) { font-weight: 600; }
 .b-col h3 .b-link { font-size: 12px; font-weight: normal; margin-left: 8px; }
+.b-setting { margin: 4px 0 12px; }
+.b-setting .muted { font-size: 12px; margin-top: 2px; }
+.b-sum { margin: 4px 0; padding-left: 18px; }
+.b-sum li { margin: 3px 0; }
 .b-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .b-orow { border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; background: var(--surface-1); }
 .b-orow.flash { box-shadow: 0 0 0 2px var(--ink-1); }
@@ -662,12 +666,25 @@ aside.side {
               <strong id="b-ncfg"></strong><button type="button" id="b-graph">Show on the graph</button></div>
           </div>
           <div data-b-view="settings" hidden>
-            <div class="mc-form">
-              <label>time limit (s) <input id="b-tl" type="number" min="1" style="width:70px"></label>
-              <label>threads per solve <input id="b-threads" type="number" min="1" style="width:56px"></label>
-              <label>repeats <input id="b-repeats" type="number" min="1" style="width:56px"></label>
-              <label><input id="b-again" type="checkbox"> again (solve what is done once more, in a new round)</label>
-              <label>tag <input id="b-tag" placeholder="e.g. cute-large" size="16"></label></div>
+            <div class="b-cols">
+              <section class="b-col" aria-label="Settings">
+                <h3>Settings</h3>
+                <div class="b-setting"><label>time limit <input id="b-tl" type="number" min="1" style="width:70px"> s</label>
+                  <div class="muted">UNO stops a solve after this. A solve still running then is a timeout, and costs the whole limit.</div></div>
+                <div class="b-setting"><label>threads per solve <input id="b-threads" type="number" min="1" style="width:56px"></label>
+                  <div class="muted">The cores one solve uses (UNO's OpenMP threads). Runners pin that many cores to each solve.</div></div>
+                <div class="b-setting"><label>repeats <input id="b-repeats" type="number" min="1" style="width:56px"></label>
+                  <div class="muted">Each solve this many times, to see how much its time varies.</div></div>
+                <div class="b-setting"><label><input id="b-again" type="checkbox"> again</label>
+                  <div class="muted">Solve what this pool has already done once more, in a new round (earlier results stay in theirs).</div></div>
+                <div class="b-setting"><label>tag <input id="b-tag" placeholder="e.g. cute-large" size="16"></label>
+                  <div class="muted">Names the work in the Queue and Results: letters, digits, . _ - (needed to add).</div></div>
+              </section>
+              <section class="b-col" aria-label="Settings building with">
+                <h3>Building with</h3>
+                <ul id="b-settings-sum" class="b-sum"></ul>
+              </section>
+            </div>
           </div>
           <div data-b-view="review" hidden><div id="b-review"></div></div>
           <div class="b-bar">
