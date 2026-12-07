@@ -46,7 +46,8 @@ T.main(async () => {
   const shownRows = () => d.querySelectorAll("#b-problems tr").length - 1;
   T.check("a filter shows fewer problems", shownRows() === 9, shownRows());
   $("b-none").click();
-  T.check("Drop shown", /^112 of 121 chosen; 9 shown$/.test($("b-shown").textContent) && $("b-n-problems").textContent === "112", $("b-shown").textContent);
+  T.check("Drop shown", /^\(9 shown of 121 in hs_model_all\)$/.test($("b-shown").textContent) && $("b-n-problems").textContent === "112"
+    && /^112 problems: 112 from hs_model_all/.test($("b-chosen-sum").textContent), [$("b-shown").textContent, $("b-chosen-sum").textContent]);
   $("b-search").value = "";
   $("b-search").dispatchEvent(new w.Event("input"));
 
@@ -190,6 +191,46 @@ T.main(async () => {
   $("b-opt-search").value = "linear_solver";
   $("b-opt-search").dispatchEvent(new w.Event("input"));
   T.check("…and ticked on the left", d.querySelector('#b-opt-list input[data-option="linear_solver"]').checked);
+  // ---- Problems in two columns: one set's library on the left, the chosen problems (any sets) on the right ----
+  d.querySelector('[data-b-sub="problems"]').click();
+  $("b-search").value = "";
+  $("b-search").dispatchEvent(new w.Event("input"));
+  const chosenRows = () => [...$("b-chosen").querySelectorAll("tr[data-path]")];
+  const libBox = path => d.querySelector(`#b-problems input[data-path="${path}"]`);
+  const HS071 = "problems/HS_model/hs071.nl", HS001 = "problems/HS_model/hs001.nl";
+  T.check("Problems: two columns; the right lists the 121 chosen, with a summary", d.querySelectorAll('[data-b-view="problems"] .b-col').length === 2
+    && await until(() => chosenRows().length === 121) && /^121 problems: 121 from hs_model_all · variables/.test($("b-chosen-sum").textContent),
+    [chosenRows().length, $("b-chosen-sum").textContent]);
+  libBox(HS071).click();
+  T.check("untick one on the left: 120 on the right and in the bar", await until(() => chosenRows().length === 120 && $("b-n-problems").textContent === "120")
+    && !chosenRows().some(r => r.dataset.path === HS071));
+  d.querySelector(`#b-chosen tr[data-path="${HS001}"] button`).click();
+  T.check("× on the right: unticked on the left", await until(() => chosenRows().length === 119 && !libBox(HS001).checked));
+  libBox(HS071).closest("tr").querySelector("td:nth-child(2)").click();
+  T.check("a click on a problem's line ticks it too", await until(() => libBox(HS071).checked && chosenRows().length === 120));
+  const CUTE_SET = "problems/sets/cute_uno_subset.json";
+  $("b-set").value = CUTE_SET;
+  $("b-set").dispatchEvent(new w.Event("change"));
+  T.check("another set on the left: its problems, none ticked; the right keeps the 120", await until(() => w.tresBuild.B.library.problems.length === 425
+    && d.querySelectorAll("#b-problems tr[data-path]").length === 425) && !d.querySelector("#b-problems input:checked") && chosenRows().length === 120
+    && w.tresBuild.B.spec.problems.set === CUTE_SET, [chosenRows().length, w.tresBuild.B.spec.problems]);
+  const cute = w.tresBuild.B.library.problems.find(p => p.here);
+  libBox(cute.path).click();
+  T.check("tick a CUTE problem: on the right with its set; the summary says both sets", await until(() => chosenRows().length === 121)
+    && d.querySelector(`#b-chosen tr[data-path="${cute.path}"]`).textContent.includes("cute_uno_subset")
+    && /^121 problems: 120 from hs_model_all, 1 from cute_uno_subset/.test($("b-chosen-sum").textContent) && $("b-n-problems").textContent === "121",
+    $("b-chosen-sum").textContent);
+  T.check("…the dry run takes both sets", await until(() => w.tresBuild.B.preview && w.tresBuild.B.preview.problems === 121), w.tresBuild.B.preview);
+  await w.tres.build.save({ name: "mixed" }, { via: "page" });
+  $("b-clear").click();
+  T.check("Clear: nothing chosen, said on the right and in the bar", await until(() => !chosenRows().length && $("b-n-problems").textContent === "0")
+    && /^No problems yet/.test($("b-chosen-sum").textContent) && !d.querySelector("#b-problems input:checked"));
+  w.tresBuild.B.library.bySet = {};                       // forget what was read: the load must find the sets again
+  w.tresBuild.B.library.byPath = new Map();
+  await w.tres.build.load({ name: "mixed" });
+  T.check("a saved selection with problems from two sets loads back, each with its set", await until(() => chosenRows().length === 121
+    && /120 from hs_model_all, 1 from cute_uno_subset/.test($("b-chosen-sum").textContent)), [chosenRows().length, $("b-chosen-sum").textContent]);
+
   const table = [[{ kind: "double" }, 1e-8, "1e-08"], [{ kind: "double" }, "1e-3", "0.001"], [{ kind: "double" }, 1e10, "10000000000"],
     [{ kind: "double" }, "1E+16", "1e+16"], [{ kind: "double" }, 0.0001, "0.0001"], [{ kind: "double" }, "-0", "0"], [{ kind: "double" }, "2.50", "2.5"],
     [{ kind: "double" }, "inf", "inf"], [{ kind: "integer" }, "7", "7"], [{ kind: "integer" }, 2.5, "3"], [{ kind: "integer" }, "-2.5", "-2"],

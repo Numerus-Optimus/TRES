@@ -11,7 +11,7 @@
 const tresBuild = (() => {
   const $ = id => document.getElementById(id);
   const B = {
-    started: false, sub: "problems", library: { sets: [], problems: [], space: null, defaults: null },
+    started: false, sub: "problems", library: { sets: [], problems: [], space: null, defaults: null, bySet: {}, byPath: new Map() },
     spec: null, preview: null, previewTimer: null, setLoaded: null,
   };
 
@@ -40,7 +40,7 @@ const tresBuild = (() => {
     return JSON.parse(JSON.stringify(s));
   }
 
-  // ---- problems ----
+  // ---- problems: one set's library on the left; on the right the basket, from any sets ----
   function filters() {
     const num = id => ($(id).value === "" ? null : Number($(id).value));
     return { search: $("b-search").value.trim().toLowerCase(), nmin: num("b-nmin"), nmax: num("b-nmax"),
@@ -61,10 +61,20 @@ const tresBuild = (() => {
     return true;
   }
 
-  const chosenPaths = () => {
-    const all = B.library.problems.map(p => p.path);
-    return B.spec.problems.paths === null ? all : B.spec.problems.paths.filter(p => all.includes(p));
-  };
+  const setName = set => String(set || "").split("/").pop().replace(/\.json$/, "");
+  const setPaths = set => (B.library.bySet[set] || []).map(p => p.path);
+
+  /** The problems Build will use, from any sets (spec paths null = every problem of the left set). */
+  const chosenPaths = () => (B.spec.problems.paths === null ? setPaths(B.spec.problems.set) : B.spec.problems.paths.slice());
+
+  /** The basket as the spec writes it: null when it is exactly the left set. */
+  function setBasket(paths) {
+    const all = setPaths(B.spec.problems.set), cur = [...new Set(paths)];
+    B.spec.problems.paths = all.length && cur.length === all.length && all.every(p => cur.includes(p)) ? null : cur;
+  }
+
+  /** A chosen problem's facts (its set's row), or what its path says until that set is read. */
+  const problemOf = path => B.library.byPath.get(path) || { path, name: path.split("/").pop().replace(/\.nl$/, ""), set: null };
 
   function renderProblems() {
     const f = filters(), chosen = new Set(chosenPaths());
@@ -78,33 +88,110 @@ const tresBuild = (() => {
       if (!passes(p, f)) continue;
       shown++;
       const tr = el("tr");
+      tr.dataset.path = p.path;
       const cb = el("input");
       cb.type = "checkbox";
       cb.checked = chosen.has(p.path);
       cb.dataset.path = p.path;
+      cb.setAttribute("aria-label", `Build with ${p.name}`);
       cb.addEventListener("change", () => togglePaths([p.path], cb.checked, "page"));
+      if (chosen.has(p.path)) tr.classList.add("in");
+      tr.addEventListener("click", ev => { if (ev.target !== cb) togglePaths([p.path], !chosen.has(p.path), "page"); });
       const td = el("td");
       td.append(cb);
       tr.append(td, el("td", p.name), el("td", p.n ?? ""), el("td", p.m ?? ""), el("td", p.class || ""), el("td", p.fbest || ""),
         el("td", p.uno_subset ? "yes" : ""), el("td", p.here ? "" : "missing", p.here ? "" : "bad"));
       t.append(tr);
     }
-    $("b-shown").textContent = `${fmt(chosen.size)} of ${fmt(B.library.problems.length)} chosen; ${fmt(shown)} shown`;
+    $("b-shown").textContent = `(${fmt(shown)} shown of ${fmt(B.library.problems.length)} in ${setName(B.setLoaded)})`;
+    renderChosen();
+  }
+
+  /** The right column: every chosen problem, by set then name, with a summary. */
+  function renderChosen() {
+    const rows = chosenPaths().map(problemOf);
+    if (rows.some(r => !r.set)) learnPaths();
+    const bySet = new Map();
+    rows.forEach(r => bySet.set(r.set, (bySet.get(r.set) || 0) + 1));
+    const ns = rows.map(r => r.n).filter(x => x !== null && x !== undefined), missing = rows.filter(r => r.here === false).length;
+    const m = (tres.pools.current() || {}).machine;
+    $("b-chosen-sum").textContent = rows.length
+      ? `${fmt(rows.length)} problem${rows.length === 1 ? "" : "s"}: ${[...bySet].map(([s, n]) => `${fmt(n)} from ${s ? setName(s) : "a set not read yet"}`).join(", ")}`
+        + (ns.length ? ` · variables ${fmt(Math.min(...ns))}–${fmt(Math.max(...ns))}` : "")
+        + (missing ? ` · ${fmt(missing)} missing on ${m && m !== "local" ? m : "this machine"}` : "")
+      : "No problems yet: tick some on the left.";
+    $("b-clear").disabled = !rows.length;
+    const t = $("b-chosen");
+    t.replaceChildren();
+    const head = el("tr");
+    ["Problem", "Set", "Variables", "Constraints", "Class", "Here", ""].forEach(h => head.append(el("th", h)));
+    t.append(head);
+    rows.sort((a, b) => setName(a.set).localeCompare(setName(b.set)) || a.name.localeCompare(b.name));
+    for (const r of rows) {
+      const tr = el("tr");
+      tr.dataset.path = r.path;
+      const rm = el("button", "×", "b-link");
+      rm.type = "button";
+      rm.title = `Remove ${r.name}`;
+      rm.addEventListener("click", () => togglePaths([r.path], false, "page"));
+      const td = el("td");
+      td.append(rm);
+      tr.append(el("td", r.name), el("td", r.set ? setName(r.set) : ""), el("td", r.n ?? ""), el("td", r.m ?? ""), el("td", r.class || ""),
+        el("td", r.here === false ? "missing" : "", r.here === false ? "bad" : ""), td);
+      t.append(tr);
+    }
+  }
+
+  /** Read the other sets (once each) until every chosen problem is known: paths from a saved
+   *  selection or the agent may come from sets not shown yet. */
+  async function learnPaths() {
+    if (B.learning) return;
+    B.learning = true;
+    try {
+      const unknown = () => chosenPaths().some(p => !B.library.byPath.has(p));
+      for (const x of B.library.sets) {
+        if (!unknown()) break;
+        if (B.library.bySet[x.path]) continue;
+        try { remember(x.path, (await tres.build.problems({ set: x.path })).problems || []); } catch (e) { B.library.bySet[x.path] = []; }
+      }
+    } finally { B.learning = false; }
+    if (B.spec) renderChosen();
   }
 
   function togglePaths(paths, on, via) {
     const cur = new Set(chosenPaths());
     for (const p of paths) { if (on) cur.add(p); else cur.delete(p); }
-    B.spec.problems.paths = cur.size === B.library.problems.length ? null : [...cur];
+    setBasket([...cur]);
     changed(via);
+  }
+
+  function remember(set, rows) {
+    B.library.bySet[set] = rows;
+    for (const p of rows) if (!B.library.byPath.has(p.path)) B.library.byPath.set(p.path, Object.assign({ set }, p));
   }
 
   async function loadSet(set) {
     if (!set) return;
-    const d = await tres.build.problems({ set });
-    B.library.problems = d.problems || [];
+    if (!B.library.bySet[set] || !B.library.bySet[set].length) remember(set, (await tres.build.problems({ set })).problems || []);
+    B.library.problems = B.library.bySet[set];
     B.setLoaded = set;
     $("b-set").value = set;
+  }
+
+  /** The left column shows another set; what is chosen stays. */
+  async function showSet(set, via) {
+    const keep = chosenPaths();
+    B.spec.problems.set = set;
+    await loadSet(set);
+    setBasket(keep);
+    changed(via);
+  }
+
+  /** For the agent's context: how many problems, from which sets. */
+  function problemSummary() {
+    const bySet = new Map();
+    chosenPaths().map(problemOf).forEach(r => { const k = r.set ? setName(r.set) : "?"; bySet.set(k, (bySet.get(k) || 0) + 1); });
+    return { count: chosenPaths().length, sets: [...bySet].map(([set, n]) => ({ set, problems: n })) };
   }
 
   // ---- configurations (plans/build_options.md): any UNO option, as rows of values ----
@@ -650,16 +737,20 @@ const tresBuild = (() => {
   async function fill(part, via) {
     await ensure();
     const s = B.spec, notes = [];
-    if (part.problems) {
-      if (part.problems.set && part.problems.set !== B.setLoaded) {
-        s.problems.set = part.problems.set;
-        await loadSet(part.problems.set);
+    if (part.problems) {                   // replaces the chosen problems; with add, adds to them
+      const pp = part.problems, before = chosenPaths();
+      if (pp.set) {
+        s.problems.set = pp.set;
+        await loadSet(pp.set);
       }
-      if ("paths" in part.problems) s.problems.paths = part.problems.paths === null ? null : part.problems.paths.slice();
-      if (part.problems.names) {
-        const want = new Set(part.problems.names);
-        s.problems.paths = B.library.problems.filter(p => want.has(p.name)).map(p => p.path);
-      }
+      let picked;                          // undefined: this part names no problems
+      if ("paths" in pp) picked = pp.paths === null ? setPaths(s.problems.set) : pp.paths.slice();
+      else if (pp.names) {
+        const want = new Set(pp.names);
+        picked = B.library.problems.filter(p => want.has(p.name)).map(p => p.path);
+      } else if (pp.set) picked = setPaths(pp.set);
+      if (picked !== undefined) setBasket(pp.add ? before.concat(picked) : picked);
+      else setBasket(before);
     }
     if (part.configs) {
       const c = part.configs, dropped = [];
@@ -707,7 +798,8 @@ const tresBuild = (() => {
     B.started = true;
     if (B.retry) { B.retry = false; render(); listSelections().catch(() => {}); return void ensure().then(() => { render(); dryRun(); }).catch(e => { note(String(e.message || e), true); B.started = false; B.retry = true; }); }
     document.querySelectorAll("[data-b-sub]").forEach(b => b.addEventListener("click", () => showSub(b.dataset.bSub)));
-    $("b-set").addEventListener("change", async ev => { B.spec.problems.set = ev.target.value; B.spec.problems.paths = null; await loadSet(ev.target.value); changed("page"); });
+    $("b-set").addEventListener("change", ev => showSet(ev.target.value, "page").catch(e => note(String(e.message || e), true)));
+    $("b-clear").addEventListener("click", () => { B.spec.problems.paths = []; changed("page"); });
     for (const id of ["b-search", "b-nmin", "b-nmax", "b-mmin", "b-mmax", "b-class"]) $(id).addEventListener("input", renderProblems);
     for (const id of ["b-constrained", "b-subset"]) $(id).addEventListener("change", renderProblems);
     $("b-all").addEventListener("click", () => togglePaths(B.library.problems.filter(p => passes(p, filters())).map(p => p.path), true, "page"));
@@ -729,7 +821,7 @@ const tresBuild = (() => {
     $("b-dryrun").addEventListener("click", () => dryRun());
     $("b-push").addEventListener("click", async () => {
       const missing = new Set((B.preview && B.preview.missing) || []);
-      const paths = B.library.problems.filter(p => missing.has(p.name)).map(p => p.path);
+      const paths = chosenPaths().filter(p => missing.has(problemOf(p).name));
       try {
         const d = await tres.build.pushMissing({ paths }, { via: "page" });
         note(`pushed ${d.files} problem file(s) to ${d.machine}`);
@@ -759,7 +851,7 @@ const tresBuild = (() => {
     catch (e) { note(String(e.message || e), true); B.started = false; B.retry = true; }   // shown again: try again
   }
 
-  return { B, start, spec, fill, render, dryRun, showSub, ensure, chosenPaths, configCount, add, chooseTo, addTo, TO_KEY,
+  return { B, start, spec, fill, render, dryRun, showSub, ensure, chosenPaths, problemSummary, showSet, configCount, add, chooseTo, addTo, TO_KEY,
     vary, settable, settableRule, hasRow, rowValues, canonNumber, canonValue, rangePoints, normalizeConfigs, optMeta };
 })();
 window.tresBuild = tresBuild;

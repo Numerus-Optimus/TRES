@@ -1025,6 +1025,13 @@ class PoolApi:
             raise ApiFail(400, f"{n:,} solves: at most {library.MAX_SOLVES:,} in one request (fewer problems or "
                                "configurations, or add the work in parts)")
         set_rel = pspec.get("set") if isinstance(pspec, dict) else str(pspec)
+        if set_rel and isinstance(pspec, dict) and pspec.get("paths") is not None:
+            try:                                  # exact paths, maybe from several sets: the set's figure only if all are in it
+                inset = {p["path"] for p in library.problems(set_rel)}
+            except library.LibraryError:
+                inset = set()
+            if not all(library.repo_rel(f) in inset for f in files):
+                set_rel = None
         return {"files": files, "ex": ex, "settings": st, "set": set_rel}
 
     def _dry_run(self, body) -> dict:

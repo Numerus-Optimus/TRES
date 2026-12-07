@@ -142,6 +142,19 @@ def run(ctx) -> Checks:
                 est = pb._estimate(10, "problems/sets/hs_model_all.json", 10.0)
                 c("…on a PBS machine the estimate gives no minutes on its login node (jobs only)", "minutes_here" not in est
                   and est["solve_seconds"] > 0, est)
+                hs = "problems/HS_model/hs071.nl"
+                cute = next((p["path"] for p in library.problems("problems/sets/cute_uno_subset.json") if p["here"]), None)
+                hs_set = "problems/sets/hs_model_all.json"
+                one = pb._work_args({"problems": {"paths": [hs], "set": hs_set}, "configs": [{"linear_solver": "MA57"}]})
+                c("exact paths all in the set given: its figure is used for the estimate", one["set"] == hs_set
+                  and len(one["files"]) == 1, one["set"])
+                if cute:
+                    mixed = pb._work_args({"problems": {"paths": [hs, cute], "set": hs_set}, "configs": [{"linear_solver": "MA57"}]})
+                    st, dm = api("POST", "/api/pool/add", {"dry_run": True, "problems": {"paths": [hs, cute], "set": hs_set},
+                                                           "configs": [{"linear_solver": "MA57"}]})
+                    c("problems from two sets in one request: both chosen, the set's figure not used (not all are in it)",
+                      len(mixed["files"]) == 2 and mixed["set"] is None and st == 200 and dm["solves"] == 2 and not dm["missing"],
+                      (mixed["set"], st, dm.get("solves"), dm.get("missing")))
             st, d = api("POST", "/api/pool/add", {"dry_run": True, "problems": {"paths": fx_probs[:1] + ["problems/HS_model/nope.nl"]},
                                                   "configs": "all"})
             c("dry run lists problem files missing here", st == 400 or (st == 200 and "nope" in d["missing"]), d)

@@ -220,7 +220,8 @@ const tres = (() => {
   /** A Build spec ({problems, configs, settings}) as the body of POST add. */
   function addBody(spec) {
     const p = (spec && spec.problems) || {}, st = (spec && spec.settings) || {};
-    const problems = Array.isArray(p.paths) ? { paths: p.paths } : Array.isArray(p.names) ? { set: p.set, names: p.names }
+    const problems = Array.isArray(p.paths) ? Object.assign({ paths: p.paths }, p.set ? { set: p.set } : {})   // (set: the estimate's figure, if all are in it)
+      : Array.isArray(p.names) ? { set: p.set, names: p.names }
       : p.filters ? { set: p.set, filters: p.filters } : { set: p.set };
     return { problems, configs: configsFor(state.pool, (spec && spec.configs) || "all"), time_limit: st.time_limit ?? 20, threads: st.threads ?? 1,
       repeats: st.repeats ?? 1, again: !!st.again, tag: st.tag || "" };

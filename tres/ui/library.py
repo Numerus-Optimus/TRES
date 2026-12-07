@@ -122,6 +122,14 @@ def _size(f: Path) -> tuple:
     return _SIZES[key]
 
 
+def repo_rel(f: Path) -> str:
+    """A problem file as sets and Build requests name it: relative to the checkout."""
+    try:
+        return str(Path(f).relative_to(REPO_ROOT))
+    except ValueError:
+        return str(f)
+
+
 def problems(set_rel: str) -> list[dict]:
     """The problems of one set, with what is known of each."""
     out = []
@@ -131,10 +139,7 @@ def problems(set_rel: str) -> list[dict]:
         info = cute.get(name)
         here = f.is_file()
         n, m = (info["n"], info["m"]) if info and info["n"] is not None else (_size(f) if here else (None, None))
-        try:
-            rel = str(f.relative_to(REPO_ROOT))
-        except ValueError:
-            rel = str(f)
+        rel = repo_rel(f)
         out.append({"name": name, "path": rel, "here": here, "n": n, "m": m,
                     "class": info["class"] if info else None, "fbest": info["fbest"] if info else None,
                     "uno_subset": bool(info and info["uno_subset"]), "constrained": None if m is None else m > 0})

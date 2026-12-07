@@ -177,6 +177,10 @@ body.q-dragging, body.q-dragging * { cursor: grabbing !important; }
 #b-opt-list tr.off td { color: var(--ink-2); }
 #b-opt-list tr.in td:nth-child(2) { font-weight: 600; }
 #b-opt-list tr:not(.off) { cursor: pointer; }
+.b-ptable td { font-size: 12px; padding: 2px 6px; }
+#b-problems tr[data-path] { cursor: pointer; }
+#b-problems tr.in td:nth-child(2) { font-weight: 600; }
+.b-col h3 .b-link { font-size: 12px; font-weight: normal; margin-left: 8px; }
 .b-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .b-orow { border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; background: var(--surface-1); }
 .b-orow.flash { box-shadow: 0 0 0 2px var(--ink-1); }
@@ -613,17 +617,27 @@ aside.side {
             <button type="button" data-b-sub="review" aria-selected="false">Review</button>
           </nav>
           <div data-b-view="problems">
-            <div class="mc-form">
-              <label>Set <select id="b-set"></select></label>
-              <input id="b-search" placeholder="name" size="10">
-              <label>variables <input id="b-nmin" type="number" min="0" placeholder="min" style="width:64px">–<input id="b-nmax" type="number" min="0" placeholder="max" style="width:64px"></label>
-              <label>constraints <input id="b-mmin" type="number" min="0" placeholder="min" style="width:64px">–<input id="b-mmax" type="number" min="0" placeholder="max" style="width:64px"></label>
-              <label>constrained <select id="b-constrained"><option value="">any</option><option value="yes">yes</option><option value="no">no</option></select></label>
-              <input id="b-class" placeholder="class (e.g. QQR2)" size="12">
-              <label><input id="b-subset" type="checkbox"> UNO's subset</label>
-              <button type="button" id="b-all">Choose shown</button><button type="button" id="b-none">Drop shown</button>
-              <span id="b-shown" class="muted"></span></div>
-            <div class="b-scroll"><table id="b-problems"></table></div>
+            <div class="b-cols">
+              <section class="b-col" aria-label="Problem library">
+                <h3>Problem library <span id="b-shown" class="muted"></span></h3>
+                <div class="mc-form">
+                  <label>Set <select id="b-set"></select></label>
+                  <input id="b-search" placeholder="name" size="10" aria-label="Problem name contains">
+                  <label>variables <input id="b-nmin" type="number" min="0" placeholder="min" style="width:64px">–<input id="b-nmax" type="number" min="0" placeholder="max" style="width:64px"></label>
+                  <label>constraints <input id="b-mmin" type="number" min="0" placeholder="min" style="width:64px">–<input id="b-mmax" type="number" min="0" placeholder="max" style="width:64px"></label>
+                  <label>constrained <select id="b-constrained"><option value="">any</option><option value="yes">yes</option><option value="no">no</option></select></label>
+                  <input id="b-class" placeholder="class (e.g. QQR2)" size="12" aria-label="CUTE class contains">
+                  <label><input id="b-subset" type="checkbox"> UNO's subset</label>
+                  <button type="button" id="b-all">Choose shown</button><button type="button" id="b-none">Drop shown</button></div>
+                <div class="b-scroll"><table id="b-problems" class="b-ptable"></table></div>
+                <p class="muted">Tick a problem to build with it. Another set keeps what you chose: ticks there add to it.</p>
+              </section>
+              <section class="b-col" aria-label="Problems building with">
+                <h3>Building with <button type="button" id="b-clear" class="b-link">Clear</button></h3>
+                <p id="b-chosen-sum"></p>
+                <div class="b-scroll"><table id="b-chosen" class="b-ptable"></table></div>
+              </section>
+            </div>
           </div>
           <div data-b-view="configs" hidden>
             <div class="b-cols">
