@@ -35,9 +35,12 @@ def full_view(pool: Pool) -> dict:
         if rnd > newest.get(sid, ("",))[0]:
             newest[sid] = (rnd, row["category"])
     pend = w.pending()
+    rk = board.ranking(pool, w)
+    free = [a for a in pend if not rk.parked(w.attempts[a][0])]
     return {"solves": len(w.solves), "problems": len(w.problems), "configs": len(w.configs), "finished": len(newest),
             "outcomes": dict(Counter(cat for _, cat in newest.values())), "to_run": len(pend),
-            "again": sum(1 for a in pend if w.attempts[a][0] in newest), "staged": PoolApi(str(pool.root)).counts()["staged"]}
+            "again": sum(1 for a in free if w.attempts[a][1] != w.solves[w.attempts[a][0]]["rounds"][0]),
+            "staged": PoolApi(str(pool.root)).counts()["parked"]}
 
 
 def same(c: Checks, what: str, pool: Pool, t: Tally) -> dict:
@@ -124,6 +127,47 @@ def tally_checks(c: Checks, tmp: Path) -> None:
             wr.writerow({**line, "attempt": f"{s}@{rnd}", "solve": s, "round": rnd, "category": cat})
     got = same(c, "two rounds of one solve, the newer read first", two, Tally(two))
     c("…the newest round's outcome counts", got["outcomes"].get("solved") == 1 and not got["outcomes"].get("timeout"), got)
+
+
+def park_checks(c: Checks, tmp: Path) -> None:
+    """Park rules (the command line's `pool park`) hold solves back as Stage does: the boxes count them
+    as the board does (seen on Improv, where the boxes did not)."""
+    from tres.core.priority import Priority, op_park, op_unpark
+    pool = Pool.init(tmp / "park", uno_bin=fake_bin(tmp / "bin-park"), seed=15)
+    probs = make_problems(tmp / "probs-park", ["k1", "k2", "k3"])
+    pool.add_request(probs, CFGS[:2], tags=["now"])
+    pool.add_request(probs[:2], CFGS[2:3], tags=["later"])
+    prio, t = Priority(pool), Tally(pool)
+    ix = PoolIndex(roots=[])
+    ix.default_root = str(pool.root)
+    entry = lambda: next(x for x in ix.list()["pools"] if x["key"] == pool_key(pool.root))
+    prio.apply(op_park({"tags": ["later"]}), via="check", change="park later")
+    got = same(c, "a park rule by tag", pool, t)
+    c("…2 of 8 held back; the pool can still run", got["staged"] == 2 and got["to_run"] == 8 and entry()["status"] == "ready", (got, entry()["status"]))
+    cli("run", pool.root, "--cores", 2, "--poll", 0.2, "--quiet")
+    got = same(c, "run: only what the rule holds is left", pool, t)
+    c("…its box says so (nothing to run: no Run)", got["staged"] == got["to_run"] == 2 and entry()["status"] == "staged", (got, entry()["status"]))
+    w = pool.work()
+    sid = w.attempts[w.pending()[0]][0]
+    board.move(pool, w, [sid], to="queue", position="top", via="check")
+    got = same(c, "one of them released into the Queue (the rule stays)", pool, t)
+    c("…1 to run", got["staged"] == 1 and got["to_run"] == 2 and entry()["status"] == "stopped", (got, entry()["status"]))
+    pool.add_request(probs, CFGS[:2], tags=["now"], again=True)
+    got = same(c, "finished work asked for again, not held", pool, t)
+    c("…to run again: 6", got["again"] == 6 and got["staged"] == 1 and got["to_run"] == 8, got)
+    prio.apply(op_park({"tags": ["now"]}), via="check", change="park now")
+    got = same(c, "…and then held by another rule", pool, t)
+    c("…all 6 held, none to run again", got["again"] == 0 and got["staged"] == 7, got)
+    prio.apply(op_park({"problems": {"names": ["k1"]}, "configs": {"where": {"hessian_model": "exact"}}}), via="check", change="park k1 exact")
+    same(c, "a rule by problem and configuration", pool, t)
+    api = PoolApi(str(pool.root))
+    api.work()
+    c("the same with the work the helper has in memory", Tally(pool).read(api._work) == t.read(), (Tally(pool).read(api._work), t.read()))
+    prio.apply(op_unpark(None), via="check", change="unpark all")
+    got = same(c, "no rules any more", pool, t)
+    c("…nothing held", got["staged"] == 0 and got["again"] == 6, got)
+    cli("run", pool.root, "--cores", 2, "--poll", 0.2, "--quiet")
+    same(c, "all of it run", pool, t)
 
 
 def status_checks(c: Checks) -> None:
@@ -279,6 +323,7 @@ def run(ctx) -> Checks:
     with tempfile.TemporaryDirectory(prefix="tres-pools-") as tmp:
         tmp = Path(tmp)
         tally_checks(c, tmp)
+        park_checks(c, tmp)
         status_checks(c)
         list_checks(c, tmp)
         trash_checks(c, tmp)

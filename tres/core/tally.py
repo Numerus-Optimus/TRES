@@ -8,15 +8,17 @@ the full view (pool.Work) costs ~200 MB and seconds for a large pool.
                                       many distinct problems and configurations they come from
     "finished", "outcomes"            the solves with a result, and each one's outcome (its newest
                                       round's; a round's first row counts)
-    "to_run", "again", "staged"       attempts still to run; of those, solves with a result already
-                                      (asked for again); of those, held in Stage
+    "to_run", "staged", "again"       attempts still to run; of those, the ones held back (the board's
+                                      Stage column: held in Stage, or by a park rule of the command
+                                      line); of the others, those that run a solve again
     "pause", "stop", "order"          the order's switches and version
     "times": {work, order, results}   when each last changed (seconds), None if never
   }
 
 Results are read incrementally (only the bytes added since the last look), keeping one small entry
-per finished solve; the requests are counted again only when there are new ones. Stdlib only; the
-runners never import it.
+per finished solve; the requests are counted again only when there are new ones. Only a pool with
+park rules has its work expanded, once per set of rules and requests, to see which solves they match.
+Stdlib only; the runners never import it.
 """
 from __future__ import annotations
 
@@ -25,11 +27,12 @@ import json
 import os
 import threading
 
-from .pool import Pool, Work, _complete_lines
-from .priority import Priority, read_stage_file, stage_ref
+from .pool import Pool, Work, _complete_lines, solve_id
+from .priority import Matcher, Priority, is_stage_entry, read_stage_file, stage_ref
 
 OUTCOMES = ("solved", "unsolved", "timeout", "invalid", "crash", "other")       # at most 8 (3 bits)
 _SHIFT = 20                                # configurations per pool < 2**20
+_LOW = (1 << _SHIFT) - 1
 
 
 def _mtime(path) -> float | None:
@@ -46,7 +49,10 @@ class Tally:
         self._lock = threading.Lock()
         self._req_names: tuple | None = None
         self._req = {"solves": 0, "problems": 0, "configs": 0, "attempts": 0}
-        self._stage: tuple = (None, frozenset())        # (stage file, its held solves as ints)
+        self._again_all: list = []         # (solve, round) for every solve asked for again
+        self._stage: tuple = (None, frozenset(), frozenset())      # (stage file, held and released solves)
+        self._rules: tuple = (None, frozenset())        # (park rules and requests, the solves they match)
+        self._split: tuple = (None, 0, 0)               # (what it was counted from, staged, again)
         self._reset()
 
     def _reset(self) -> None:
@@ -60,6 +66,7 @@ class Tally:
         self._counts = [0] * len(OUTCOMES)
         self._done = 0                     # attempts with a result
         self._newest: float | None = None  # the newest results file's mtime
+        self._again = list(self._again_all)             # those of them not done yet
 
     # ---- requests ----
     def _count_requests(self) -> None:
@@ -70,13 +77,15 @@ class Tally:
         builds = {k: b.get("build") for k, b in self.pool.uno_bindings().items()}
         pno: dict = {}                     # problem -> its number; configuration -> its number
         cno: dict = {}
+        options: dict = {}                 # configuration number -> its options
+        again: list = []
         groups: dict = {}                  # (settings, repeat) -> the solves in it, as ints
         attempts = 0
         for f in files:
             try:
                 req = json.loads(f.read_text())
                 st = req["settings"]
-                skey = (builds.get(st["uno"]) or st["uno"], float(st["time_limit"]), int(st["threads"]))
+                skey = f"{builds.get(st['uno']) or 'unlinked:' + st['uno']}|{float(st['time_limit']):g}|{int(st['threads'])}"   # as Work's
                 mine: dict = {}            # repeat -> the solves this request names
                 if req.get("solves"):      # exactly those listed (a run again)
                     for p, cid, _, r in Work._items(req):
@@ -90,13 +99,19 @@ class Tally:
                         mine[r] = names_all
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue                   # unreadable: left out, as Work does
+            options.update((cno[c], v.get("options")) for c, v in req["configs"].items() if c in cno)
             for r, named in mine.items():
                 have = groups.setdefault((skey, r), set())
                 new = len(named - have)
-                attempts += len(named) if req.get("again") else new    # again: a new round of those there
+                if req.get("again"):       # a new round of those there already
+                    shas = list(pno)
+                    again += [(int(solve_id(shas[x >> _SHIFT], options[x & _LOW], skey, r), 16), req.get("round")) for x in named & have]
+                    new = len(named)
+                attempts += new
                 have |= named
         self._req = {"solves": sum(map(len, groups.values())), "problems": len(pno), "configs": len(cno),
                      "attempts": attempts}
+        self._again_all, self._again = again, list(again)
         self._req_names = names
 
     # ---- results ----
@@ -169,31 +184,64 @@ class Tally:
         self._offsets[f] = size - state["tail"]
 
     # ---- the order ----
-    def _held(self, cur: dict) -> frozenset:
+    @staticmethod
+    def _ints(solves) -> frozenset:
+        out = set()
+        for s in solves:
+            try:
+                out.add(int(s, 16))
+            except ValueError:
+                pass
+        return frozenset(out)
+
+    def _parked(self, cur: dict, work) -> frozenset:
+        """The solves held back, as the board's Stage column says: held in Stage, or matched by a park
+        rule and not released from it."""
         ref = stage_ref(cur)
         if self._stage[0] != ref:
-            held = set()
-            for s in read_stage_file(self.pool, ref)[0]:
-                try:
-                    held.add(int(s, 16))
-                except ValueError:
-                    pass
-            self._stage = (ref, frozenset(held))
-        return self._stage[1]
+            held, released = read_stage_file(self.pool, ref)
+            self._stage = (ref, self._ints(held), self._ints(released))
+        rules = [p for p in cur.get("park") or [] if not is_stage_entry(p)]
+        key = (json.dumps(rules, sort_keys=True), self._req_names) if rules else None
+        if self._rules[0] != key:
+            ruled = frozenset()
+            if rules:
+                names = {n[:-len(".json")] for n in self._req_names}
+                if work is None or set(work.request_ids) != names:      # (the caller's is the same work: not read twice)
+                    work = Work(self.pool, read_results=False)
+                m = Matcher(work)
+                ruled = self._ints(s for s in list(work.solves) if any(m.matches(x, s) for x in rules))
+            self._rules = (key, ruled)
+        _, held, released = self._stage
+        return held | (self._rules[1] - released) if self._rules[1] else held
 
-    def read(self) -> dict:
+    def _waiting(self, cur: dict, work) -> tuple[int, int]:
+        """(held back, to run again) of the attempts still to run."""
+        parked = self._parked(cur, work)
+        key = (self._stage[0], self._rules[0], self._req_names, self._done)
+        if self._split[0] != key:
+            last, no, more = self._last, self._round_no, self._more
+
+            def done(a) -> bool:
+                r = no.get(a[1])
+                return r is not None and a[0] in last and (last[a[0]] >> 3 == r or (a[0], r) in more)
+            self._again = [a for a in self._again if not done(a)]
+            staged_again = sum(1 for a in self._again if a[0] in parked) if parked else 0
+            first = len(parked) - len(parked & last.keys()) if parked else 0        # no result yet
+            self._split = (key, first + staged_again, len(self._again) - staged_again)
+        return self._split[1:]
+
+    def read(self, work=None) -> dict:
+        """The counts now. `work`: the pool's Work, if the caller has it (only park rules need it)."""
         with self._lock:
             self._count_requests()
             self._read_results()
             cur = self._prio.current()
-            held = self._held(cur)
             req, finished = self._req, len(self._last)
             to_run = max(0, req["attempts"] - self._done)
-            again = max(0, to_run - max(0, req["solves"] - finished))
-            held_done = len(held & self._last.keys()) if held else 0
-            # held solves with no result, and those asked for again (a held one that was running
-            # when it was held, and finished, is no longer waiting)
-            staged = min(to_run, len(held) - held_done + min(held_done, again))
+            staged, again = self._waiting(cur, work)
+            staged = min(staged, to_run)
+            again = min(again, to_run - staged)
             return {"solves": req["solves"], "problems": req["problems"], "configs": req["configs"],
                     "finished": finished, "outcomes": {k: n for k, n in zip(OUTCOMES, self._counts) if n or k != "other"},
                     "to_run": to_run, "again": again, "staged": staged,

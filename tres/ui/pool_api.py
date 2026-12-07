@@ -188,9 +188,10 @@ class PoolIndex:
         hit = self._tallies.get(x["key"])
         if hit is None or hit[0] != which:               # new, or made again in the same place
             hit = self._tallies[x["key"]] = (which, Tally(Pool(x["path"])))
+        api = self._apis.get(x["key"])
         try:
-            t = hit[1].read()
-        except (OSError, ValueError, KeyError, TypeError, PoolError):
+            t = hit[1].read(api._work if api is not None else None)
+        except Exception:                                # one pool that cannot be read never hides the others
             t = None
         times = (t or {}).pop("times", None) or {}
         at = lambda s: iso(datetime.fromtimestamp(s, timezone.utc)) if s else None

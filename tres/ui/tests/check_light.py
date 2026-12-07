@@ -42,7 +42,7 @@ import time
 from pathlib import Path
 
 from tres.core.pool import Work, pool_key
-from tres.core.priority import Priority, op_first
+from tres.core.priority import Priority, op_first, op_park, op_unpark
 from tres.core.tests import synth_pool
 from tres.ui.tests.common import Checks, main_for
 
@@ -171,10 +171,16 @@ def measure() -> dict:
                 pools_warm.append(t)
             Priority(pool).apply(op_first({"tags": ["small"]}, "small first"), via="check", change="first small")
             rerank, d2 = refresh(h, key, since)
+            Priority(pool).apply(op_park({"tags": ["small"]}), via="check", change="park small")
+            pools_park, px = pool_list(h, key)
+            pools_park2, _ = pool_list(h, key)
+            Priority(pool).apply(op_unpark(None), via="check", change="unpark")
+            refresh(h, key, since)
             out = {"cold_s": cold, "warm_s": warm, "warm_median_s": statistics.median(warm), "rerank_s": rerank,
                    "done_after": d2["status"]["done"], "next_after": [x["tier"] for x in d2["next"][:3]],
                    "pools_cold_s": pools_cold, "pools_warm_median_s": statistics.median(pools_warm),
-                   "tally_first": first, "tally_after": x["tally"]}
+                   "tally_first": first, "tally_after": x["tally"], "tally_park": px["tally"], "pools_park_s": pools_park,
+                   "pools_park2_s": pools_park2}
             out.update(measure_board(h, pool, key, work, todo[TICKS * TICK_ROWS:]))
             out["peak_mb"] = peak_mb(h.proc.pid)
         finally:
@@ -250,6 +256,9 @@ def run(ctx) -> Checks:
       f"{m['pools_cold_s']:.2f} s, {m['tally_first']}")
     c(f"the pool list, warm: median CPU <= {WARM_S} s (with {TICK_ROWS} new results each)", m["pools_warm_median_s"] <= WARM_S
       and m["tally_after"]["finished"] == 100_000 + TICKS * TICK_ROWS, f"{m['pools_warm_median_s']:.3f} s, {m['tally_after']}")
+    c(f"the pool list after a park rule (which solves it matches) <= {RERANK_S} s CPU, then <= {WARM_S} s", m["pools_park_s"] <= RERANK_S
+      and m["pools_park2_s"] <= WARM_S and 0 < m["tally_park"]["staged"] < m["tally_park"]["to_run"],
+      f"{m['pools_park_s']:.2f} s, {m['pools_park2_s']:.3f} s, {m['tally_park']}")
     c(f"board, warm: median CPU <= {BOARD_WARM_S} s (with {TICK_ROWS} new results each)", m["board_warm_median_s"] <= BOARD_WARM_S,
       f"{m['board_warm_median_s']:.3f} s; all {[round(x, 3) for x in m['board_warm_s']]}; cold {m['board_cold_s']:.2f} s")
     c(f"board: a move to the top, then the board again, <= {MOVE_S} s CPU", m["move_s"] <= MOVE_S and m["moved_first"],

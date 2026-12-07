@@ -943,7 +943,7 @@ def main(argv=None) -> int:
     port = args.public_port if args.socket else args.port
     url = f"http://127.0.0.1:{port}/?token={cfg.token}"
     print(f"TRES front end: {url}" + (f"  (listening on {args.socket})" if args.socket else ""))
-    found = cfg.pools.list()["pools"]
+    found = [cfg.pools.summary(k, p) for k, p in cfg.pools.paths().items()]     # the small files only: counting waits for the page
     print(f"  pools: {len(found)} found now ({sum(x['state'] == 'running' for x in found)} running)"
           + (f", {pool} first" if pool else "") + "; new ones are found while it runs")
     print(f"  UNO source: {f'{uno.path} at {uno.sha[:8]}' if uno.ok else 'not available: ' + str(uno.error)}")

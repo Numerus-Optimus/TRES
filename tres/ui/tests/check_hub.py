@@ -157,7 +157,7 @@ def far_pools_checks(c: Checks, api) -> None:
     m = next(x for x in d["machines"] if x["name"] == "far")
     far = [x for x in d["pools"] if x["machine"] == "far"]
     c("a far machine's pools carry their status and counts; it says whether it runs PBS jobs", far and all(x.get("status") and x.get("tally") for x in far)
-      and m["pbs"] is False and {"pool-cards", "pool-trash"} <= set(m["features"]), (m, [x.get("status") for x in far]))
+      and m["pbs"] is bool(serve.pbs_settings()) and {"pool-cards", "pool-trash"} <= set(m["features"]), (m, [x.get("status") for x in far]))
     st, made = api("POST", "/api/m/far/pools", {"name": "far-new", "via": "page"})
     listed = lambda: next((x for x in api("GET", "/api/pools")[1]["pools"] if x["machine"] == "far" and x["name"] == "far-new"), None)
     x = listed()
