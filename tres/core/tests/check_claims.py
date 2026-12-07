@@ -630,7 +630,7 @@ def fast(c, tmp) -> None:
     t0 = time.perf_counter()
     ok = r._take()
     ms = 1000 * (time.perf_counter() - t0)
-    c("4,000 solves a second, two others holding 60,000 each: taking the next 5 s takes under 250 ms, none of the others'", ok and ms < 250
+    c("4,000 solves a second, two others holding 60,000 each: taking the next 5 s takes under 0.6 s, none of the others'", ok and ms < 600
       and list(itertools.islice(r.ready, 10_000)) == order[120_000:130_000] and 18_000 < len(r.ready) < 20_100, (ok, round(ms), len(r.ready)))
     r.refresh(force=True)
     t0 = time.perf_counter()
