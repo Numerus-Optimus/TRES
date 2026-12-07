@@ -58,6 +58,15 @@ T.main(async () => {
   T.check("…and a cat that runs", await cat(box("fixture").status) === "Process running", await cat(box("fixture").status));
   const top = box("fixture").el.getBoundingClientRect().top, word = box("fixture").status.getBoundingClientRect();
   T.check("…in the room the status has anyway (the box is no taller for it)", box("fixture").meter.getBoundingClientRect().top - top < 80 && word.height < 30, word.height);
+  // every status has its cat, as the user chose (2026-12-07)
+  const cats = { running: ["running", "starting"], paused: ["paused", "stopping", "queued", "staged"], stopped: ["stopped", "completed", "ready", "empty", "unreachable"] };
+  const st = box("fixture").status, now = st.className, wrong = [];
+  for (const [which, list] of Object.entries(cats)) for (const s of list) {
+    st.className = `mc-status s-${s}`;
+    if (await cat(st) !== `Process ${which}`) wrong.push(s);
+  }
+  st.className = now;
+  T.check("…every status has its cat", !wrong.length && Object.values(cats).flat().sort().join() === Object.keys(w.tresControls.STATUS).sort().join(), wrong);
   const q = $("q-run-status"), was = q.className;
   q.className = "mc-status s-running";
   T.check("…not on the Queue tab", await cat(q) === null);
@@ -133,7 +142,7 @@ T.main(async () => {
   w.tresShell.show("home");
   T.check("its box: no work yet", status("zz-fresh") === "No work yet" && buttons("zz-fresh") === "work delete" && !seen(box("zz-fresh").meter)
     && seen(box("zz-fresh").cur) && !seen($("mc-add-form")), [status("zz-fresh"), buttons("zz-fresh")]);
-  T.check("…and no cat", await cat(box("zz-fresh").status) === null);
+  T.check("…its cat sleeps", await cat(box("zz-fresh").status) === "Process stopped", await cat(box("zz-fresh").status));
   $("mc-add-open").click();
   $("mc-add-name").value = "zz-fresh";
   submit();
