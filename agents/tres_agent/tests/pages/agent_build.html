@@ -60,6 +60,22 @@ T.main(async () => {
   T.check("the agent's changes are logged as the agent's", w.tresPage.eventLog.items.some(e => e.type === "build" && e.actor === "agent")
     && w.tresPage.eventLog.items.some(e => e.type === "add" && e.actor === "agent"));
 
+  // problems from a second set, added to the chosen ones
+  const CUTE_SET = "problems/sets/cute_uno_subset.json";
+  const cuteOne = ((await w.tres.build.problems({ set: CUTE_SET })).problems || []).find(p => p.here);
+  const fakeAdd = w.fakeAdapter([
+    { content: "", tool_calls: [{ name: "build_fill", arguments: { problems: { set: CUTE_SET, names: [cuteOne.name], add: true } } }] },
+    { content: "Added it to the two HS problems." },
+  ]);
+  A().useAdapter(fakeAdd, "fake-model");
+  d.getElementById("chat-input").value = `also run ${cuteOne.name} from UNO's subset`;
+  d.getElementById("chat-form").requestSubmit();
+  T.check("the add turn ends", await waitIdle());
+  const ctxAdd = A().contextBlock();
+  T.check("build_fill with add: a problem from another set joins the two; the context names both sets",
+    w.tresBuild.chosenPaths().length === 3 && w.tresBuild.chosenPaths().includes(cuteOne.path)
+    && /Build form: 3 problem\(s\) \(2 from hs_model_all, 1 from cute_uno_subset\)/.test(ctxAdd), [w.tresBuild.chosenPaths(), ctxAdd]);
+
   // the form's options on the option graph, from the chat
   const fake2 = w.fakeAdapter([
     { content: "", tool_calls: [{ name: "build_fill", arguments: { configs: { options: { hessian_model: "all", globalization_mechanism: "all" } } } }] },

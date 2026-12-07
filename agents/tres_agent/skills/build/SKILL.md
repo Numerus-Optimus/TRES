@@ -11,6 +11,9 @@ New work is **problems × configurations × settings**, added to a pool as one r
   = UNO's 425-problem benchmark, cute_all = 727 CUTE problems), narrowed by `names` or `filters`
   (size: `n_min`/`n_max` variables, `m_min`/`m_max` constraints; `constrained`; CUTE `class`;
   `uno_subset`). `problem_list` shows what a set holds.
+  - One request may hold problems from **several sets**. With `build_fill`, `problems.add: true`
+    adds a set's problems (or its `names`) to those already chosen; without it they replace them.
+    The Problems tab shows the chosen ones on the right, each with its set.
 - **Configurations**: **rows** of UNO options (`options`). Each row has its values, and the rows
   multiply into every combination.
   - **Which options:** `config_space` with `query`, `kind` or `group` lists the options Build can

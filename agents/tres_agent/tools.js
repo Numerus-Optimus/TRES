@@ -203,8 +203,9 @@ const tresAgentDef = (() => {
       }, "build"),
     tool("build_form", "build.form", "read", "What the Build form says now (problems, configurations, settings).", obj({}), async () => tres.build.form({}), "build"),
     tool("build_fill", "build.fill", "pool",
-      "Fill in the Build form (whole or in part) and bring the Build tab forward, so the user sees and can change it. Problems {set, names | paths | null for every problem of the set}, configs, settings.",
-      obj({ problems: obj({ set: str("A problem set's path."), names: strs("Only these problems."), paths: strs("Exact problem files.") }),
+      "Fill in the Build form (whole or in part) and bring the Build tab forward, so the user sees and can change it. Problems {set, names | paths | null for every problem of the set} replace the chosen ones; with add: true they are added to them (problems from several sets in one request). Configs, settings.",
+      obj({ problems: obj({ set: str("A problem set's path (also the set Build's Problems tab shows)."), names: strs("Only these problems of the set."),
+        paths: strs("Exact problem files, from any sets."), add: { type: "boolean", description: "Add these problems to those already chosen instead of replacing them." } }),
         configs: CONFIGS, settings: SETTINGS }),
       async a => { tres.page.show({ tab: "build" }, AGENT); return tres.build.fill(a, AGENT); }, "build"),
     tool("build_preview", "build.preview", "read",
@@ -323,9 +324,9 @@ const tresAgentDef = (() => {
     try {
       const B = window.tresBuild && tresBuild.B;
       if (B && B.started && B.spec) {
-        const sp = B.spec, n = tresBuild.chosenPaths().length, c = tresBuild.configCount().configs;
+        const sp = B.spec, ps = tresBuild.problemSummary(), c = tresBuild.configCount().configs;
         const pv = B.preview;
-        out.push(`Build form: ${n} problem(s)${sp.problems && sp.problems.set ? ` from ${sp.problems.set}` : ""} × ${c} configuration(s)`
+        out.push(`Build form: ${ps.count} problem(s)${ps.sets.length ? ` (${ps.sets.map(x => `${x.problems} from ${x.set}`).join(", ")})` : ""} × ${c} configuration(s)`
           + ` × time limit ${sp.settings.time_limit} s, ${sp.settings.threads} thread(s), ${sp.settings.repeats} repeat(s)${sp.settings.again ? ", a new round" : ""}`
           + `${sp.settings.tag ? `, tag ${sp.settings.tag}` : ""}` + (pv ? `; last dry run: ${pv.new} new, ${pv.already_done} done, ${pv.already_pending} pending` : ""));
         const rows = Object.entries(sp.configs.options || {}).map(([k, v]) => v.range ? `${k} ${v.n} ${v.scale || "linear"} ${v.range[0]}–${v.range[1]}`
