@@ -13,10 +13,20 @@ const tresShell = (() => {
     { id: "queue", label: "Queue" }, { id: "results", label: "Results" }];            // in the bar's order
   const GRAPH_PARAMS = ["focus", "sel", "mode", "hide", "layout"];
   const shown = new Map();                          // tab id -> [listeners, called when it is shown]
+  const subs = new Map();                           // tab id -> the label of its open sub-tab
   let current = null;
 
   const label = id => (TABS.find(t => t.id === id) || { label: id }).label;
   const active = () => current;
+
+  /** A tab with sub-tabs: f() is the label of the one that is open. */
+  function sub(id, f) { subs.set(id, f); }
+
+  /** Where the user is, in words ("Build, sub-tab Configurations"); of another tab, when one is given. */
+  function where(id = current) {
+    const s = subs.has(id) ? subs.get(id)() : "";
+    return label(id) + (s ? `, sub-tab ${s}` : "");
+  }
 
   /** Call f each time the tab id is brought to the front. */
   function onShow(id, f) { (shown.get(id) || shown.set(id, []).get(id)).push(f); }
@@ -60,6 +70,6 @@ const tresShell = (() => {
   });
   for (const b of document.querySelectorAll("[data-goto]")) b.addEventListener("click", () => show(b.dataset.goto, { via: "card" }));
 
-  return { TABS, show, start, active, label, onShow };
+  return { TABS, show, start, active, label, onShow, sub, where };
 })();
 window.tresShell = tresShell;

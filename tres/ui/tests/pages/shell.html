@@ -66,6 +66,13 @@ T.main(async () => {
   arrow("results", "ArrowRight");
   T.check("…and round to Mission Control, whose URL is empty", !view("home").hidden && w.location.hash === "", w.location.hash);
   T.check("the context block says the user is on Mission Control", w.tresAgent.contextBlock().includes("Now: tab Mission Control"));
+  const now = () => /Now: tab ([^;]*);/.exec(w.tresAgent.contextBlock())[1];
+  w.tresShell.show("build");
+  await T.sleep(300);
+  const at = [now()];
+  for (const x of ["configs", "settings", "review", "problems"]) { d.querySelector(`[data-b-sub=${x}]`).click(); at.push(now()); }
+  T.check("…and which of Build's sub-tabs, on that tab only", at.join("|") === ["Problems", "Configurations", "Settings", "Review", "Problems"].map(x => `Build, sub-tab ${x}`).join("|"), at);
+  w.tresShell.show("home");
   w.tresPage.MOTION.ms = 0;
   await w.tresGraph.highlight(["state:FUNNEL", "state:FR"]);
   const last = w.tresPage.eventLog.items.filter(e => e.type === "tab").at(-1);

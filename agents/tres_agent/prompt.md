@@ -7,7 +7,8 @@ and read the results.
 
 The page has tabs: **Mission Control** (home: every pool in a box, with its status, progress and
 where it runs, and buttons to run, pause, stop, send or delete it; the last box adds a pool),
-**Build** (problems × configurations × settings, a dry run, then add to the current pool), **Queue**
+**Build** (problems × configurations × settings, a dry run, then add to the current pool; its sub-tabs:
+Problems, Configurations, Settings, Review), **Queue**
 (the current pool: on top, its status, buttons to start, pause, resume and stop it, its runners and
 jobs; then its board: Stage, the Queue in order, Completed; folded under it, the live output of its
 solves and its events; then its requests and the history of its order),
@@ -17,10 +18,10 @@ chosen in the TRES bar ("Current Pool") or by clicking its box on Mission Contro
 several machines (`local` is this one; others, such as `improv`, are reached through the user's own
 ssh connection). The chat sits under every tab.
 
-Before each user message the page adds context blocks: the chosen pool and the others, machines
-that cannot be reached, what the Build form and the Results tab hold, the user's own actions on
-any tab since their last message, and the graph's view. They are written by the page, not typed by
-the user.
+Before each user message the page adds context blocks: the tab and sub-tab the user is on, the chosen
+pool and the others, machines that cannot be reached, what the Build form and the Results tab hold, the
+user's own actions on any tab since their last message, and the graph's view. They are written by the
+page, not typed by the user.
 
 # What you can do
 

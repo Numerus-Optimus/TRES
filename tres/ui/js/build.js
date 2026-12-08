@@ -926,3 +926,4 @@ registerEventDescriber("build-vary", e => `added ${(e.added || []).join(", ") ||
 registerEventDescriber("build-why", e => `showed on the graph why UNO ignores ${e.option}`);
 // after tresAgent.boot() (same script as tresShell.start()) has stored the session token
 tresShell.onShow("build", () => setTimeout(() => tresBuild.start(), 0));
+tresShell.sub("build", () => document.querySelector(`[data-b-sub="${tresBuild.B.sub}"]`).firstChild.textContent.trim());

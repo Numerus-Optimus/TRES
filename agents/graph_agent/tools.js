@@ -177,7 +177,7 @@ const graphAgent = (() => {
     const lines = ["[Graph context, written by the page, not typed by the user]"];
     lines.push(acts.length ? "User actions since their last message:" : "User actions since their last message: none.");
     for (const e of acts) lines.push(`- ${describeEvent(e)}`);
-    const tab = typeof tresShell !== "undefined" && tresShell.active() ? tresShell.label(tresShell.active()) : "UNO options";
+    const tab = typeof tresShell !== "undefined" && tresShell.active() ? tresShell.where() : "UNO options";
     lines.push(`Now: tab ${tab}; focus ${v.focus || "none"}; highlight ${v.highlight ? `${v.highlight.ids.join(", ")} (${v.highlight.mode})` : "none"}; `
       + `layout ${v.layout}; filters on: ${on.join(", ") || "none"}; relations ${f.relations ? f.relations.join(", ") : "hidden"}`
       + (v.moved.length ? `; nodes you moved: ${v.moved.join(", ")}` : ""));
