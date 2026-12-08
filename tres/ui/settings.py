@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import urllib.error
 import urllib.parse
@@ -162,8 +163,15 @@ def save_base_url(url: str) -> None:
         rest.insert(0, old.rstrip("/"))
     data["llm_base_url"] = url
     data["llm_base_urls"] = [url, *rest][:MAX_SAVED]
+    try:
+        mode = stat.S_IMODE(LOCAL_FILE.stat().st_mode)      # who may read and write it stays as the user set it
+    except FileNotFoundError:
+        mode = 0o600
     tmp = LOCAL_FILE.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.unlink(missing_ok=True)
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as fh:
+        os.fchmod(fh.fileno(), mode)                        # (whatever the umask, or the folder's default ACL, says)
+        fh.write(json.dumps(data, indent=2) + "\n")
     os.replace(tmp, LOCAL_FILE)
 
 

@@ -316,6 +316,21 @@ def _settings_checks(c: Checks) -> None:
             os.environ["TRES_LLM_BASE_URL"] = "https://other.example/v1"
             c("TRES_LLM_BASE_URL wins over the file", settings.llm_base_url() == "https://other.example/v1")
             del os.environ["TRES_LLM_BASE_URL"]
+            modes = []
+            old_umask = os.umask(0o002)                      # a group's: new files are 664
+            try:
+                for mode in (None, 0o640, 0o600, 0o664):
+                    settings.LOCAL_FILE.unlink(missing_ok=True)
+                    if mode is not None:
+                        settings.LOCAL_FILE.write_text(json.dumps({"uno_src": "kept"}))
+                        settings.LOCAL_FILE.chmod(mode)
+                    settings.save_base_url("https://lab.example/api/v1")
+                    modes.append((settings.LOCAL_FILE.stat().st_mode & 0o777, settings.local_settings().get("uno_src")))
+            finally:
+                os.umask(old_umask)
+            c("saving an address keeps who may read and write the local file; a new one is the user's own",
+              modes == [(0o600, None), (0o640, "kept"), (0o600, "kept"), (0o664, "kept")] and os.listdir(tmp) == ["settings.local.json"],
+              ([(oct(m), k) for m, k in modes], os.listdir(tmp)))
             settings.LOCAL_FILE.write_text("{not json")
             buf = io.StringIO()
             with contextlib.redirect_stderr(buf):
