@@ -319,16 +319,19 @@ function createAgent(def) {
   // ------------------------------------------------------------------------------------------ //
   // the loop
   // ------------------------------------------------------------------------------------------ //
-  async function send(text) {
+  /** The user's message. about: what it is about on the page, { label, block }: the block goes to the model, before
+   *  their words; the label stays with the message, for the chat. */
+  async function send(text, { about = null } = {}) {
     text = String(text || "").trim();
     if (!text) return;
     if (agent.busy) throw new Error("the agent is still answering");
     if (!agent.adapter) throw new Error("no model is connected");
     if (!agent.system) agent.system = instructions();
     const context = def.contextBlock ? def.contextBlock({ commit: true }) : "";
-    agent.history.push({ role: "user", content: context ? `${context}\n\n${text}` : text, display: text, t: Date.now() });
+    agent.history.push(Object.assign({ role: "user", content: [context, about && about.block, text].filter(Boolean).join("\n\n"),
+      display: text, t: Date.now() }, about ? { about: { label: about.label } } : {}));
     save();
-    emit("onUser", text);
+    emit("onUser", text, about);
     agent.busy = true;
     agent.controller = new AbortController();
     const signal = agent.controller.signal;

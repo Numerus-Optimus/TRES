@@ -3,7 +3,8 @@
 // agents/core/js/loop.js). Docked along the bottom of the graph (drag its top edge to resize it, ▾ to fold it;
 // both are remembered), with the messages (model text rendered as safe Markdown: built from DOM
 // nodes with textContent, never as HTML), tool calls as compact chips that open to show their
-// arguments and results, and the controls (model, tour, export, new chat, stop). It shows only
+// arguments and results, and the controls (model, tour, export, new chat, stop). Text the user highlighted
+// on the page (highlight.js) shows above the box and goes with the next message. The chat shows only
 // when tresAgent.boot() finds the helper; the node details keep the side panel.
 
 const chatUI = (() => {
@@ -197,12 +198,15 @@ const chatUI = (() => {
 
   function scroll() { log.scrollTop = log.scrollHeight; }
 
+  /** A message of the user's, with the highlighted text it was about. */
+  const userBubble = (text, about) => bubble("user", about ? el("div", { class: "msg-about" }, "About: ", el("q", null, about.label)) : null, text);
+
   function renderHistory() {
     setChildren(log);
     chips.clear();
     const results = new Map(tresAgent.history.filter(m => m.role === "tool").map(m => [m.tool_call_id, m]));
     for (const m of tresAgent.history) {
-      if (m.role === "user") bubble("user", m.display || m.content);
+      if (m.role === "user") userBubble(m.display || m.content, m.about);
       else if (m.role === "assistant") {
         if (m.content) bubble("assistant", renderMarkdown(m.content));
         for (const tc of m.tool_calls || []) {
@@ -241,7 +245,7 @@ const chatUI = (() => {
       modelSel.value = current || "";
       modelSel.hidden = !models.length;
     },
-    onUser(text) { bubble("user", text); },
+    onUser(text, about) { userBubble(text, about); },
     onAssistantStart() { streamText = ""; streamEl = bubble("assistant streaming"); },
     onDelta(t) {
       streamText += t;
@@ -287,7 +291,16 @@ const chatUI = (() => {
     const text = input.value.trim();
     if (!text || tresAgent.busy) return;
     input.value = "";
-    tresAgent.send(text);
+    tresAgent.send(text, { about: tresHighlight.take() });
+  });
+  tresHighlight.on(h => {
+    $("chat-about").hidden = !h;
+    setChildren($("chat-about-text"), h ? ["About: ", el("q", null, h.label)] : []);
+  });
+  $("chat-about-off").addEventListener("click", () => {
+    window.getSelection().removeAllRanges();
+    tresHighlight.clear();
+    input.focus();
   });
   input.addEventListener("keydown", ev => {
     if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); form.requestSubmit(); }

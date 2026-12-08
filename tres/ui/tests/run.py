@@ -49,7 +49,7 @@ PAGE_FILE = serve.PAGE
 # same with no model API yet, set up from the page
 GROUPS = [("privacy", "py"), ("probe", "py"), ("skills", "py"), ("serve", "py"), ("engine", "py"), ("index", "py"), ("board", "py"), ("scale", "py"), ("format1", "py"), ("pool", "py"), ("claims", "py"), ("launch", "py"), ("push", "py"), ("light", "py"), ("pools", "py"), ("build_api", "py"), ("jobs", "py"), ("hub", "py"), ("results_api", "py"), ("static", "file"), ("shell", "page"), ("layout", "page"), ("panel", "page"),
           ("commands", "page"), ("select", "page"), ("hide", "page"), ("setup", "setup"),
-          ("chat_fake", "page"), ("chat_live", "live"), ("mission", "py"), ("mission_control", "mission"), ("queue", "mission"), ("pool_details", "mission"), ("build", "mission"), ("jobs_panel", "mission"), ("agent_pools", "mission"), ("agent_build", "mission"),
+          ("chat_fake", "page"), ("chat_live", "live"), ("mission", "py"), ("mission_control", "mission"), ("queue", "mission"), ("pool_details", "mission"), ("build", "mission"), ("jobs_panel", "mission"), ("agent_pools", "mission"), ("agent_highlight", "mission"), ("agent_build", "mission"),
           ("agent_jobs", "mission"), ("hub_page", "mission"), ("results", "mission"),
           ("agent_results", "mission"), ("agent_turns", "mission"), ("web", "py"), ("agent_web", "mission"),
           ("finish", "page")]

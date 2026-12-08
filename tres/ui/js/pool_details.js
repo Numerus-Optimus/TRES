@@ -203,6 +203,7 @@ const tresDetails = (() => {
     D.live = { file, offset: 0, finished: false, pool: tres.pools.current() };
     $("q-d-livebox").hidden = false;
     $("q-d-livetitle").textContent = `${title} (${file})`;
+    $("q-d-livebox").dataset.about = `the live output of ${title}, file ${file}`;      // (highlight.js)
     $("q-d-liveout").textContent = "";
     pollLive();
   }

@@ -260,6 +260,7 @@ const tresResults = (() => {
       b.addEventListener("click", async () => {
         try {
           $("r-report").textContent = (await tres.pools.report({ name: r.name, stamp: r.stamp })).markdown;
+          $("r-report").dataset.about = `the saved report ${r.name} of ${r.stamp}`;
           $("r-report").hidden = false;
         } catch (e) { note(String(e.message || e), true); }
       });
@@ -331,6 +332,7 @@ const tresResults = (() => {
         const c = await tres.results.cell({ group: R.group, config: h.config.config_id, problem: h.problem });
         const d = await tres.pools.log({ attempt: c.attempt });
         $("r-log").textContent = `${h.config.label} × ${h.problem} (${h.outcome}, attempt ${c.attempt})\n\n` + ((d.logs || [])[0] || {}).text;
+        $("r-log").dataset.about = `the log of ${h.config.label} × ${h.problem} (${h.outcome}), attempt ${c.attempt}`;    // (highlight.js)
         $("r-log").hidden = false;
       } catch (e) { note(String(e.message || e), true); }
     });

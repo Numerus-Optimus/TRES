@@ -446,7 +446,7 @@ aside.side {
 .chat.collapsed { height: auto !important; }
 .chat.collapsed .chat-main { display: none; }
 .chat-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.chat.setup .chat-log, .chat.setup .chat-form, .chat.setup .chat-tour { display: none; }
+.chat.setup .chat-log, .chat.setup .chat-form, .chat.setup .chat-tour, .chat.setup .chat-about { display: none; }
 .chat-setup { flex: 1; min-height: 0; overflow: auto; padding: 10px 14px; max-width: 760px; }
 .chat-setup[hidden] { display: none; }
 .chat-setup h4 { margin: 0 0 4px; font-size: 14px; }
@@ -511,6 +511,15 @@ aside.side {
 .tool.running summary::after { content: " …"; }
 .tool.error { border-color: var(--c-discrete); }
 .tool .tool-err { color: var(--ink-1); }
+.chat-about { display: flex; align-items: center; gap: 8px; padding: 5px 14px 0; border-top: 1px solid var(--grid); color: var(--ink-2); font-size: 12px; }
+.chat-about[hidden] { display: none; }
+.chat-about + .chat-form { border-top-color: transparent; }
+.chat-about[hidden] + .chat-form { border-top-color: var(--grid); }
+#chat-about-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-left: 3px solid var(--series-1); padding-left: 7px; }
+#chat-about-text q, .msg-about q { color: var(--ink-1); }
+#chat-about-off { flex: none; font: inherit; line-height: 1; padding: 3px 6px; color: var(--ink-2); background: none; border: 0; border-radius: 4px; cursor: pointer; }
+#chat-about-off:hover, #chat-about-off:focus-visible { color: var(--ink-1); background: var(--grid); }
+.msg-about { margin-bottom: 4px; color: var(--ink-2); font-size: 12px; border-left: 3px solid var(--series-1); padding-left: 7px; white-space: normal; }
 .chat-form { display: flex; align-items: flex-end; gap: 8px; padding: 8px 14px 10px; border-top: 1px solid var(--grid); }
 .chat-form textarea { flex: 1; min-height: 38px; }
 .chat-form textarea {
@@ -944,6 +953,10 @@ aside.side {
         <button type="button" id="chat-tour-end">End</button>
       </div>
       <div class="chat-log" id="chat-log" aria-live="polite"></div>
+      <div class="chat-about" id="chat-about" title="You highlighted this: your next message will be about it" hidden>
+        <span id="chat-about-text"></span>
+        <button type="button" id="chat-about-off" aria-label="Leave the highlighted text out" title="Leave it out">✕</button>
+      </div>
       <form class="chat-form" id="chat-form">
         <textarea id="chat-input" rows="2" placeholder="Ask about an option, or ask me to show something… (Enter sends, Shift+Enter for a new line)" aria-label="Message"></textarea>
         <div class="chat-actions">
@@ -961,13 +974,14 @@ aside.side {
 <script src="js/option_graph.js"></script>
 <script src="js/graph_api.js"></script>
 <script src="js/tres_api.js"></script>
-<!-- the agent: the shared core (agents/core), then this page's agent (agents/graph_agent) -->
+<!-- the agent: the shared core (agents/core), then this page's agent (agents/tres_agent, on agents/graph_agent) -->
 <script src="../../agents/core/js/adapters/fake.js"></script>
 <script src="../../agents/core/js/adapters/openai_compat.js"></script>
 <script src="../../agents/core/js/loop.js"></script>
 <script src="../../agents/core/js/web_tools.js"></script>
 <script src="../../agents/graph_agent/tools.js"></script>
 <script src="../../agents/tres_agent/tools.js"></script>
+<script src="js/highlight.js"></script>
 <script src="js/chat_ui.js"></script>
 <script src="js/shell.js"></script>
 <script src="js/pools.js"></script>
