@@ -45,6 +45,12 @@ The cat beside the status shows what the pool is doing:
 |:---:|:---:|:---:|
 | running | paused or waiting | stopped, done or not started |
 
+### UNO options: how the options depend on each other
+
+Many of UNO's options matter only when other options have certain values. This graph shows these dependencies. Click an option to highlight what it depends on and what depends on it. The panel on the right describes the option and links to the relevant lines of UNO's source code. Its **Vary in Build** button adds the option to the Build tab.
+
+![The graph of UNO's options: a click on globalization_strategy, then on FUNNEL, lights what each depends on in purple and what depends on it in green](docs/images/graph.gif)
+
 ### Build: choose what to run
 
 Choose the **problems**, the **configurations** and the **settings** (time limit, threads, repeats). Build makes a solve for every problem with every configuration. To choose configurations, tick UNO options on the left, then give each one its values, or a range, on the right.
@@ -70,12 +76,6 @@ The names are short for the ingredients. For example, `IPM.exact.pd.LS.fletcher`
 Tick up to eight configurations to draw their performance profiles. If you tick exactly two, they are also compared problem by problem. The outcome grid below shows how every configuration did on every problem; click a cell to read UNO's output for that solve.
 
 ![Performance profiles of four configurations, above the grid of outcomes: one row per configuration, one column per problem](docs/images/results_profiles.png)
-
-### UNO options: how the options depend on each other
-
-Many of UNO's options matter only when other options have certain values. This graph shows these dependencies. Click an option to highlight what it depends on and what depends on it. The panel on the right describes the option and links to the relevant lines of UNO's source code. Its **Vary in Build** button adds the option to the Build tab.
-
-![The graph of UNO's options: a click on globalization_strategy, then on FUNNEL, lights what each depends on in purple and what depends on it in green](docs/images/graph.gif)
 
 ### Chat: ask an agent (optional)
 
