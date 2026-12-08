@@ -23,7 +23,9 @@ T.main(async () => {
   const now = () => w.tresHighlight.current(), block = () => (now() || { block: "" }).block;
   const label = () => (shown("chat-about") ? $("chat-about-text").textContent : null);
   const sel = () => w.getSelection();
+  const down = e => e.dispatchEvent(new w.PointerEvent("pointerdown", { bubbles: true, clientX: e.getBoundingClientRect().left + 2, clientY: e.getBoundingClientRect().top + 2 }));
   const up = e => e.dispatchEvent(new w.PointerEvent("pointerup", { bubbles: true }));
+  const painted = () => [...w.CSS.highlights.get("tres-kept")].map(String).join();       // what the page itself shows as highlighted
 
   /** Highlight from a place in one text to one in another (an element: all of its text), as a drag does. */
   async function mark(from, to = from, a = 0, b = null) {
@@ -31,13 +33,14 @@ T.main(async () => {
     const r = d.createRange(), s = text(from, false), e = text(to, true);
     r.setStart(s, a);
     r.setEnd(e, b === null ? e.length : b);
+    down(s.parentElement);
     sel().removeAllRanges();
     sel().addRange(r);
     up(s.parentElement);
     await T.sleep(250);
   }
   /** A click that undoes the highlight, as the browser does. */
-  async function press(e) { sel().removeAllRanges(); up(e); await T.sleep(250); }
+  async function press(e) { down(e); sel().removeAllRanges(); up(e); await T.sleep(250); }
   /** Send a message; -> what the model got as it. */
   async function say(text, reply = "I see.") {
     const fake = w.fakeAdapter([{ content: reply }]);
@@ -75,27 +78,46 @@ T.main(async () => {
   T.check("highlighted: shown above the chat box", label() === "About: 5" && $("chat-about").getBoundingClientRect().bottom <= $("chat-form").getBoundingClientRect().top + 1, label());
   T.check("…where: the tab and the pool's box", block().includes(`Where: tab Mission Control; pool fixture (${key})\n`), block());
   T.check("…around it: its line", block().includes("\nAround it: 5 of 9 solves finished (55%)") && block().includes("\n> 5\n[End of the highlight]"), block());
-  sel().removeAllRanges();                                        // as clicking into the chat box does
-  up($("chat-input"));
-  await T.sleep(250);
-  T.check("clicking into the chat keeps it", label() === "About: 5", label());
+  await press($("chat-input"));                                   // the browser undoes it there
+  T.check("clicking into the chat keeps it, and the page still shows it", label() === "About: 5" && painted() === "5" && sel().isCollapsed, [label(), painted()]);
   await w.tresPools.tick(false);
-  count.replaceChildren(...[...count.childNodes].map(x => x.cloneNode(true)));
+  const line = count.textContent;
+  count.textContent = line;
   await T.sleep(250);
-  T.check("a refresh of the page keeps it", label() === "About: 5", label());
+  T.check("a refresh of the page keeps it, shown", label() === "About: 5" && painted() === "5", [label(), painted()]);
+  count.textContent = line.replace("5 of 9", "6 of 9");
+  await T.sleep(100);
+  T.check("…not where it says something else now", label() === "About: 5" && painted() === "", [label(), painted()]);
+  count.textContent = line.replace("of 9", "of 8");
+  await T.sleep(100);
+  T.check("…nor the same amid something else", label() === "About: 5" && painted() === "", [label(), painted()]);
+  count.textContent = line;
+  await T.sleep(100);
+  T.check("…and again once it is back", painted() === "5", painted());
   $("chat-input").value = "my own words";
   $("chat-input").focus();
   $("chat-input").select();
   await T.sleep(250);
   T.check("my own words in the chat box are not a highlight", label() === "About: 5", label());
   await mark(d.querySelector("#mc h2"));
-  T.check("another highlight takes its place", label() === "About: Mission Control", label());
+  T.check("another highlight takes its place", label() === "About: Mission Control" && painted() === "Mission Control", [label(), painted()]);
   $("chat-about-off").click();
-  T.check("✕ leaves it out, also on the page", label() === null && !now() && sel().isCollapsed && d.activeElement === $("chat-input"), label());
+  T.check("✕ leaves it out, also on the page", label() === null && !now() && sel().isCollapsed && painted() === "" && d.activeElement === $("chat-input"), label());
   await mark(count);
   T.check("highlighted again", now() && label() !== null);
+  await press($("chat-input"));
+  down(d.querySelector("#mc h2"));
+  T.check("pressing elsewhere: no longer shown", painted() === "", painted());
   await press(d.querySelector("#mc h2"));
-  T.check("clicking elsewhere undoes it", label() === null && !now(), label());
+  T.check("clicking elsewhere undoes it", label() === null && !now() && painted() === "", [label(), painted()]);
+  await mark(count, count, 0, 1);
+  await press($("chat-input"));
+  const scroller = d.querySelector('[data-tab-view="home"]'), edge = scroller.getBoundingClientRect();
+  const bar = t => scroller.dispatchEvent(new w.PointerEvent(t, { bubbles: true, clientX: edge.left + scroller.clientLeft + scroller.clientWidth + 1, clientY: edge.top + 9 }));
+  bar("pointerdown");
+  bar("pointerup");
+  await T.sleep(100);
+  T.check("the scroll bar leaves it", painted() === "5" && label() === "About: 5", [label(), painted()]);
 
   // ---- sent ---------------------------------------------------------------------------------------------------
   await mark(count, count, 0, 1);
@@ -103,7 +125,7 @@ T.main(async () => {
   T.check("sent: after the page's context, before the user's words", /\[End of graph context\]\n\n\[Highlighted on the page by the user[^\n]*\n(?:(?!\[Highlighted)[^])*> 5\n\[End of the highlight\]\n\nwhat does it count\?$/.test(got), got.slice(-600));
   const user = () => [...d.querySelectorAll("#chat-log .msg.user")].at(-1);
   T.check("the sent message says what it was about", user().textContent === "About: 5what does it count?" && user().querySelector(".msg-about q").textContent === "5", user().textContent);
-  T.check("it went with that message: gone from above the box", label() === null && !now());
+  T.check("it went with that message: gone from above the box and from the page", label() === null && !now() && painted() === "", [label(), painted()]);
   const next = await say("and now?");
   T.check("…and not with the next one", !next.includes("[Highlighted") && !user().querySelector(".msg-about"), next.slice(-300));
   const reply = [...d.querySelectorAll("#chat-log .msg.assistant")].at(-1);
