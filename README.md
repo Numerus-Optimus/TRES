@@ -4,8 +4,6 @@
 
 You choose the problems and the options, run the solves on your workstation or a cluster, steer them while they run, and read the results, all from one page in your browser. Nearly everything can be done from the command line too. TRES needs only Python and UNO.
 
-![Mission Control: six pools of solves in boxes, one running, the others stopped, paused, completed, not started or held back](docs/images/mission_control.png)
-
 **Contents:** [Why](#why) · [A tour of the page](#a-tour-of-the-page) · [Quick start](#quick-start) · [How solves are ranked](#how-solves-are-ranked) · [On a cluster](#on-a-cluster) · [Problems](#problems) · [Settings and privacy](#settings-and-privacy) · [The code](#the-code) · [References](#references)
 
 ## Why
@@ -35,7 +33,9 @@ Work is kept in **pools**. A pool is a folder of **solves**, and a solve is one 
 
 ### Mission Control: every pool at a glance
 
-The home tab, pictured above, shows each pool in a box: its status, how far it is, and how its solves ended. Run, pause, stop or delete a pool from its box, or click the box to open the pool. A deleted pool goes to a trash folder and can be brought back.
+The home tab shows each pool in a box: its status, how far it is, and how its solves ended. Run, pause, stop or delete a pool from its box, or click the box to open the pool. A deleted pool goes to a trash folder and can be brought back.
+
+![Mission Control: six pools of solves in boxes. One is running, with a cat chasing a laser dot beside its status and its progress bar growing; the others are stopped, paused, completed, not started or held back](docs/images/mission_control.gif)
 
 The cat tells you the status from across the room:
 
@@ -55,7 +55,7 @@ Before you add the work, a dry run tells you how many solves are new, how long t
 
 One card is one solve. Drag cards within the **Queue** to change the order, into **Stage** to hold them back, or out of **Completed** to run them again. This works while solves are running: the next free core takes the card at the top. Start, pause and stop are at the top of the tab, and you can watch the output of any running solve.
 
-![The Queue tab: a running pool's progress and its Start, Pause and Stop buttons, above the columns Stage, Queue and Completed](docs/images/queue.png)
+![The Queue tab: a card is dragged from Stage into the Queue, another from the Queue into Stage, and a third to the top of the Queue](docs/images/queue.gif)
 
 ### Results: see what works
 
@@ -73,13 +73,13 @@ Tick some configurations to draw their performance profiles, or exactly two to c
 
 UNO reads many options only when others have certain values. This graph shows which. Click an option to light up what it depends on and what depends on it, with links to the lines of UNO's source that say so. **Vary in Build** takes it straight to Build.
 
-![The graph of UNO's options, with globalization_strategy in focus: what it depends on in purple, what depends on it in green](docs/images/graph.png)
+![The graph of UNO's options: a click on globalization_strategy, then on FUNNEL, lights what each depends on in purple and what depends on it in green](docs/images/graph.gif)
 
 ### Chat: ask an agent (optional)
 
-Connect a model API, and an agent sits at the bottom of every tab. It explains UNO's options, shows them on the graph, reads UNO's source, and can do most of what you can do on the page: fill in Build, change the Queue, start runs, read the results. (In this picture the reply is an example.)
+Connect a model API, and an agent sits at the bottom of every tab. It explains UNO's options, shows them on the graph, reads UNO's source, and can do most of what you can do on the page: fill in Build, change the Queue, start runs, read the results. Here it adds problems to Build (the reply is an example):
 
-![The chat: asked when the funnel options matter, the agent has lit them on the graph and explains](docs/images/chat.png)
+![The chat: the message "Add the portfl problems from CUTE" is typed, and the agent adds the five problems to Build](docs/images/chat.gif)
 
 ## Quick start
 
