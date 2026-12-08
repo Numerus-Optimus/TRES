@@ -102,6 +102,8 @@ T.main(async () => {
   const dragged = card(ids("queue")[2]);
   await press(dragged, mid($("q-list-stage")), {}, { release: false });
   T.check("(a drag in progress)", !!Q.drag && !!d.querySelector(".q-ghost"));
+  T.check("the dragged card is drawn in the theme's colours", getComputedStyle(d.querySelector(".q-ghost")).backgroundColor === getComputedStyle(d.querySelector(".q-card")).backgroundColor
+    && getComputedStyle(d.querySelector(".q-ghost")).backgroundColor !== "rgba(0, 0, 0, 0)");
   await QQ.load();
   T.check("a refresh mid-drag: nothing redrawn, kept for later", ids("queue").join() === before && !!Q.pending);
   w.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));

@@ -353,7 +353,7 @@ const tresQueue = (() => {
     const ids = moving(a.col, a.sid);
     const c = cardEl(a.sid);
     const ghost = el("div", ids.length > 1 ? `${ids.length} solves` : c ? c.firstChild.textContent : a.sid, "q-ghost");
-    document.body.append(ghost);
+    document.querySelector(".viz-root").append(ghost);      // (the theme's colours are defined there)
     document.body.classList.add("q-dragging");
     Q.drag = { col: a.col, ids, ghost, target: null };
     for (const col of COLS) colEl(col).classList.toggle("drop-no", col === "completed" || (a.col === "stage" && col === "stage"));
