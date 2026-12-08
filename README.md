@@ -65,7 +65,7 @@ The ranking is kept up to date as solves finish. Here it is for all 180 strategi
 
 ![The Results tab: configurations ranked by how many problems they solved, then by time](docs/images/results.png)
 
-The names are short for the ingredients. For example, `IPM.exact.pd.LS.fletcher` means interior point, exact Hessian, primal-dual inertia correction, line search and Fletcher's filter method. A name that begins with `IC` means inequality constrained instead of interior point.
+The names are short for the ingredients. For example, `IPM.exact.pd.LS.fletcher` means interior point, exact Hessian, primal-dual inertia correction, line search and the Fletcher filter method. A name that begins with `IC` means inequality constrained instead of interior point.
 
 Tick up to eight configurations to draw their performance profiles. If you tick exactly two, they are also compared problem by problem. The outcome grid below shows how every configuration did on every problem; click a cell to read UNO's output for that solve.
 
@@ -175,7 +175,7 @@ The problem files themselves are not in this repository. It has only lists of pr
 |---|---|
 | `cute_all` | 727 CUTE problems, from COCONUT's Library 2 |
 | `cute_uno_subset` | 425 of those CUTE problems: the ones that UNO's own benchmark uses |
-| `hs_model_all` | 121 Hock–Schittkowski problems, from Vanderbei's AMPL models |
+| `hs_model_all` | 121 Hock–Schittkowski problems |
 
 [`problems/CUTE/summary.csv`](problems/CUTE/summary.csv) gives the size, class and best known objective of each CUTE problem.
 
@@ -282,5 +282,3 @@ python -m tres.ui.build_frontend
 - Gould & Toint. *Nonlinear programming without a penalty function or a filter.* Mathematical Programming (2010). This is where the method behind UNO's `funnel_method` comes from.
 
 TRES is released under the [MIT License](LICENSE).
-
-*From an idea by Nick Gould, who asked Sven whether he had explored all configurations.*
