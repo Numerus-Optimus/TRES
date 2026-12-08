@@ -71,6 +71,22 @@ T.main(async () => {
   T.check("the running solve", run.length === 1 && run[0].textContent.includes("fixnode.777/slot-000"));
   run[0].click();
   T.check("…clicking it shows its output", await until(() => !$("q-d-livebox").hidden && /OPT/.test($("q-d-liveout").textContent)), $("q-d-liveout").textContent.slice(0, 200));
+  const out = $("q-d-liveout"), more = n => until(() => out.textContent.split("iteration 59").length === n + 1);
+  const bottom = () => out.scrollHeight - out.scrollTop - out.clientHeight < 8;
+  await fetch("/_tests/hook/live-more");
+  T.check("…as it grows, following its end", await more(1) && out.scrollHeight > out.clientHeight + 100 && bottom(), [out.scrollTop, out.scrollHeight]);
+  const line = d.createRange(), text = out.firstChild.textContent;
+  line.setStart(out.firstChild, text.indexOf("OPT"));
+  line.setEnd(out.firstChild, text.indexOf("OPT") + 3);
+  w.getSelection().removeAllRanges();
+  w.getSelection().addRange(line);
+  out.scrollTop = 0;
+  await fetch("/_tests/hook/live-more");
+  T.check("…a highlight in it stays, and so does where the user is", await more(2) && String(w.getSelection()) === "OPT" && out.scrollTop === 0, [String(w.getSelection()), out.scrollTop]);
+  out.scrollTop = out.scrollHeight;
+  await fetch("/_tests/hook/live-more");
+  T.check("…even at its end", await more(3) && String(w.getSelection()) === "OPT" && !bottom(), [String(w.getSelection()), bottom()]);
+  w.getSelection().removeAllRanges();
   $("q-d-events").open = true;
   T.check("the events", /idle: test idle/.test($("q-d-eventlist").textContent), $("q-d-eventlist").textContent);
 

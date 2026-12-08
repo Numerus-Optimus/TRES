@@ -300,7 +300,7 @@ def run_mission(chrome: str, name: str) -> Checks:
     from tres.core.pool import Pool, iso, write_atomic
     from tres.core.priority import Priority
     from tres.core.tests.check_pool import CFGS, fake_bin, make_problems
-    from tres.core.tests.fixtures import make_fixture_pool
+    from tres.core.tests.fixtures import LIVE_FILE, make_fixture_pool
     saved = os.environ["TRES_POOL_REGISTRY"]
     with tempfile.TemporaryDirectory(prefix="tres-mc-page-") as tmp:
         os.environ["TRES_POOL_REGISTRY"] = str(Path(tmp, "registry"))   # only this check's pools
@@ -373,7 +373,11 @@ def run_mission(chrome: str, name: str) -> Checks:
             free, real_list = threading.Event(), server.cfg.pools.list      # the pool list, held back by a check
             free.set()
             server.cfg.pools.list = lambda: (free.wait(15), real_list())[1]
-            server.httpd.hooks = {"new-pool": new_pool, "hold-pools": free.clear, "free-pools": free.set,
+
+            def live_more():                                                 # the running solve goes on
+                with open(pool.path("live.d", LIVE_FILE + ".log"), "a") as fh:
+                    fh.writelines(f"iteration {k} of the fake solve\n" for k in range(60))
+            server.httpd.hooks = {"new-pool": new_pool, "hold-pools": free.clear, "free-pools": free.set, "live-more": live_more,
                                   "runner-gone": lambda: pool.path("status.d", "fixnode.777.json").unlink(missing_ok=True)}
             if hub is not None:
                 server.httpd.hooks.update({"far-down": far_down, "far-up": far_up})

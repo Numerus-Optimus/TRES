@@ -6646,11 +6646,12 @@ const tresDetails = (() => {
     try {
       const d = await tres.pools.tail({ pool: L.pool, file: L.file, offset: L.offset });
       if (D.live !== L) return;
+      const atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 8, sel = window.getSelection();
       if (d.offset < L.offset) pre.textContent = "";
-      pre.textContent += d.text;
+      if (d.text) pre.append(d.text);                  // (added to what is there: text the user highlighted stays so)
       L.offset = d.offset;
       L.finished = d.finished;
-      pre.scrollTop = pre.scrollHeight;
+      if (atEnd && (sel.isCollapsed || !sel.containsNode(pre, true))) pre.scrollTop = pre.scrollHeight;   // (else the user is reading)
     } catch (e) { note(String(e.message || e), true); }
     if (D.live === L && !L.finished) setTimeout(pollLive, D.liveMs);
   }
