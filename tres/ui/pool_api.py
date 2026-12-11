@@ -1100,12 +1100,8 @@ class PoolApi:
             raise ApiFail(400, "sort is name or solved")
         return self.results.grid(q.get("group"), self._source(q), labels, sort)
 
-    def get_results_profile(self, q):
-        labels = self._labels()
-        cfgs = [c for c in (q.get("configs") or "").split(",") if c][:8]
-        if not cfgs:
-            raise ApiFail(400, "give configs (ids, comma-separated, at most 8)")
-        return self.results.profile(q.get("group"), self._source(q), labels, cfgs)
+    def get_results_pareto(self, q):
+        return self.results.pareto(q.get("group"), self._source(q), self._labels(), common=q.get("common") in ("1", "true"))
 
     def get_results_compare(self, q):
         labels = self._labels()

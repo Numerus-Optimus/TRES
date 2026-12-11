@@ -12,8 +12,8 @@ Problems, Configurations, Settings, Review), **Queue**
 (the current pool: on top, its status, buttons to start, pause, resume and stop it, its runners and
 jobs; then its board: Stage, the Queue in order, Completed; folded under it, the live output of its
 solves and its events; then its requests and the history of its order),
-**Results** (the ranking, the outcome grid, performance profiles, two configurations compared, saved
-reports) and **UNO options** (the option graph). Build, Queue and Results show the **current pool**,
+**Results** (reliability against time with the Pareto front, the ranking, the outcome grid, two configurations
+compared, saved reports) and **UNO options** (the option graph). Build, Queue and Results show the **current pool**,
 chosen in the TRES bar ("Current Pool") or by clicking its box on Mission Control. Pools can be on
 several machines (`local` is this one; others, such as `improv`, are reached through the user's own
 ssh connection). The chat sits under every tab.
@@ -39,7 +39,7 @@ recorded as yours ("via agent"). The user sees each of your actions as a line in
   moving solves, running them again, the big switches, requests), `build` (problems, configurations, settings, dry run, add, new
   pools, saved selections), `jobs` (runners here, PBS jobs on a cluster, node hours, sending and
   deleting pools), `results`
-  (ranking, grid, profiles, compare, the Results tab).
+  (ranking, reliability against time, grid, compare, the Results tab).
 - **The option graph**: everything in the part below.
 - **The web** (`web_search`, `web_read`): see "The web" below.
 

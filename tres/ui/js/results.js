@@ -5,20 +5,21 @@
 //     every configuration finished), a table; choose configurations from it (up to 8);
 //   - the grid: configurations (ranked) × problems, one cell per outcome; hover names it, a click
 //     shows that solve's log;
-//   - performance profiles (Dolan and Moré) of the chosen configurations;
+//   - reliability against cumulative time, a dot per configuration, with the Pareto front (the best trade-offs);
+//     hovering a dot says its options, clicking it highlights it (chooses it, as its tick in the ranking does);
 //   - two chosen configurations compared problem by problem.
 // Colours (validated with the dataviz skill's validator, 2026-12-06): outcomes take the first
 // three categorical slots (solved blue, unsolved orange, timeout aqua: all pairs pass in light
-// and dark), invalid or crash a dark neutral, not done the grid's tone; profile lines take the
-// eight slots in fixed order, a configuration keeping its colour while it stays chosen. Colour
-// never stands alone: legends with labels, direct labels on up to four lines, hover text, and a
-// table view of every chart. Everything goes through window.tres.results, as the agent's tools do.
+// and dark), invalid or crash a dark neutral, not done the grid's tone; chosen configurations take the
+// eight slots in fixed order, a configuration keeping its colour while it stays chosen; the front is the
+// strong ink, the other dots faint. Colour never stands alone: legends with labels, direct labels on up
+// to four chosen dots, hover text, and a table view of the front. Everything goes through window.tres.results, as the agent's tools do.
 // Values from the server are written with textContent. window.tresResults exposes the state.
 
 const tresResults = (() => {
   const $ = id => document.getElementById(id);
   const SVG = "http://www.w3.org/2000/svg";
-  const R = { shown: false, group: null, source: "cpu", common: false, chosen: [], slots: new Map(), ranking: null, grid: null, profile: null };
+  const R = { shown: false, group: null, source: "cpu", common: false, chosen: [], slots: new Map(), ranking: null, grid: null, pareto: null };
   const OUTCOMES = [["s", "solved", "--o-solved"], ["u", "unsolved", "--o-unsolved"], ["t", "timeout", "--o-timeout"],
     ["i", "invalid", "--o-failed"], ["c", "crash", "--o-failed"], ["-", "not done", "--o-none"]];
   const css = v => getComputedStyle(document.querySelector(".viz-root")).getPropertyValue(v).trim();
@@ -50,6 +51,7 @@ const tresResults = (() => {
     logEvent("results", { value: on ? "chose" : "dropped", config: (R.ranking.rows.find(r => r.config_id === cid) || {}).label || cid }, { actor: "user" });
     renderRanking();
     drawGrid();
+    drawPareto();
     loadCharts();
   }
 
@@ -69,7 +71,7 @@ const tresResults = (() => {
       cb.type = "checkbox";
       cb.checked = R.chosen.includes(r.config_id);
       cb.dataset.config = r.config_id;
-      cb.title = "compare and profile";
+      cb.title = "highlight it (on the chart above too); two are compared";
       cb.addEventListener("change", () => choose(r.config_id, cb.checked));
       const td = el("td");
       td.append(cb);
@@ -152,68 +154,117 @@ const tresResults = (() => {
     }
   }
 
-  // ---- performance profiles (SVG, log tau) ----
-  function drawProfile() {
-    const box = $("r-profile");
+  // ---- reliability against time: a dot per configuration, the Pareto front drawn (SVG, time on a log scale) ----
+  const TIME = { cpu: "CPU time", solve: "solve time", wall: "wall time" };
+  const pct = v => `${(100 * v).toFixed(1)}%`;
+  const secs = t => (t >= 100 ? fmt(Math.round(t)) : t >= 1 ? t.toFixed(2) : t.toPrecision(2));
+
+  /** What the hover says of a configuration: its name, how it did, its UNO options. */
+  function describe(p, pp) {
+    const opts = Object.entries(p.options || {}).map(([k, v]) => `${k} = ${v}`);
+    return [`${p.label}${p.front ? "  (on the front)" : ""}`,
+      `solved ${p.n_solved} of ${pp.problems} (${pct(p.reliability)}) · ${TIME[pp.time_source] || pp.time_source} ${secs(p.cum_time)} s`,
+      ...opts, R.chosen.includes(p.config_id) ? "click: no longer highlighted" : "click: highlight it"].join("\n");
+  }
+
+  function drawPareto() {
+    const box = $("r-pareto"), pp = R.pareto, pts = (pp && pp.points) || [];
     box.replaceChildren();
-    const pf = R.profile;
-    $("r-profile-wrap").hidden = !pf || !pf.series.length;
-    if (!pf || !pf.series.length) return;
-    const W = Math.max(360, box.clientWidth || 700), H = 300, m = { l: 44, r: 150, t: 10, b: 34 };
-    const x = tau => m.l + (Math.log10(tau) / Math.log10(pf.taus[pf.taus.length - 1])) * (W - m.l - m.r);
-    const y = v => m.t + (1 - v) * (H - m.t - m.b);
-    const s = svg("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "performance profiles" });
-    for (const v of [0, 0.25, 0.5, 0.75, 1]) {
-      s.append(svg("line", { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), stroke: css("--grid"), "stroke-width": 1 }));
-      const t = svg("text", { x: m.l - 6, y: y(v) + 4, "text-anchor": "end", class: "r-axis" }); t.textContent = `${Math.round(v * 100)}%`; s.append(t);
-    }
-    const top = pf.taus[pf.taus.length - 1] * 1.0001;
-    let ticks = [0, 1, 2, 3, 4].flatMap(k => [1, 2, 5].map(b => b * 10 ** k)).filter(t => t <= top);
-    if (ticks.length > 9) ticks = ticks.filter(t => Math.log10(t) % 1 === 0);
-    for (const tau of ticks) {
-      const t = svg("text", { x: x(tau), y: H - m.b + 16, "text-anchor": "middle", class: "r-axis" }); t.textContent = `${tau}×`; s.append(t);
-    }
-    const xl = svg("text", { x: (m.l + W - m.r) / 2, y: H - 4, "text-anchor": "middle", class: "r-axis" });
-    xl.textContent = `within τ × the best ${pf.time_source} time (log scale)`;
-    s.append(xl);
-    const ends = [];
-    for (const sr of pf.series) {
-      const d = pf.taus.map((tau, i) => `${i ? "L" : "M"}${x(tau).toFixed(1)},${y(sr.values[i]).toFixed(1)}`).join("");
-      s.append(svg("path", { d, fill: "none", stroke: css(`--series-${slotOf(sr.config_id)}`), "stroke-width": 2, "stroke-linejoin": "round" }));
-      ends.push({ y: y(sr.values[sr.values.length - 1]), label: sr.label, slot: slotOf(sr.config_id) });
-    }
-    if (pf.series.length <= 4) {                         // direct labels, nudged apart
-      ends.sort((a, b) => a.y - b.y);
-      for (let i = 1; i < ends.length; i++) ends[i].y = Math.max(ends[i].y, ends[i - 1].y + 13);
-      for (const e of ends) { const t = svg("text", { x: W - m.r + 6, y: e.y + 4, class: "r-direct" }); t.textContent = e.label; s.append(t); }
-    }
-    const cross = svg("line", { y1: m.t, y2: H - m.b, stroke: css("--ink-2"), "stroke-width": 1, visibility: "hidden" });
-    s.append(cross);
-    const hit = svg("rect", { x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: "transparent" });
-    hit.addEventListener("mousemove", ev => {
-      const rect = s.getBoundingClientRect(), px = ev.clientX - rect.left;
-      const i = Math.max(0, Math.min(pf.taus.length - 1, Math.round(((px - m.l) / (W - m.l - m.r)) * (pf.taus.length - 1))));
-      cross.setAttribute("x1", x(pf.taus[i])); cross.setAttribute("x2", x(pf.taus[i])); cross.setAttribute("visibility", "visible");
-      tip(`τ = ${pf.taus[i]}: ` + pf.series.map(sr => `${sr.label} ${(100 * sr.values[i]).toFixed(1)}%`).join(" · "), ev.clientX, ev.clientY);
-    });
-    hit.addEventListener("mouseleave", () => { cross.setAttribute("visibility", "hidden"); tip(null); });
-    s.append(hit);
-    box.append(s);
-    legend("r-profile-legend", pf.series.map(sr => [`${sr.label} (solved ${sr.solved})`, `--series-${slotOf(sr.config_id)}`]));
-    $("r-profile-legend").append(el("span", `· out of the ${pf.problems} problems at least one of these solved`, "muted"));
-    const t = $("r-profile-table");
+    $("r-pareto-wrap").hidden = !pp || !pp.group;
+    if (!pp || !pp.group) return;
+    const time = TIME[pp.time_source] || pp.time_source, others = pp.configs - pp.not_finished - pts.length;
+    $("r-pareto-note").textContent = (pts.length ? `${fmt(pp.configs - pp.not_finished)} configurations over ${pp.common ? "the " : "all "}${fmt(pp.problems)} problems`
+      + `${pp.common ? " every configuration finished" : ""}; ${fmt(pp.front)} on the front (the line)` : "Nothing to draw yet")
+      + (others > 0 ? `; with the front, the ${fmt(pts.length - pp.front)} most reliable of the others are drawn` : "")
+      + (pp.not_finished && !pp.common ? `. ${fmt(pp.not_finished)} configuration(s) have not finished every problem: tick "only the problems every configuration finished" to compare them all on those.` : ".")
+      + (pp.note ? ` ${pp.note}.` : "");
+    legend("r-pareto-legend", [["on the front: no other is as reliable in less time", "--ink-1"], ["the others", "--ink-2"],
+      ...R.chosen.filter(c => pts.some(p => p.config_id === c)).map(c => [pts.find(p => p.config_id === c).label, `--series-${slotOf(c)}`])]);
+    const t = $("r-pareto-table");
     t.replaceChildren();
-    const marks = [1, 2, 4, 10, 100];
     const head = el("tr");
-    head.append(el("th", "Configuration"));
-    marks.forEach(mk => head.append(el("th", `τ ≤ ${mk}`)));
+    ["Configuration", "Solved", "Reliability", `${time} (s)`].forEach((h, i) => head.append(el("th", h, i ? "r-num" : null)));
     t.append(head);
-    for (const sr of pf.series) {
+    for (const p of pts.filter(q => q.front)) {
       const tr = el("tr");
-      tr.append(el("td", sr.label));
-      marks.forEach(mk => { const i = pf.taus.findIndex(tau => tau >= mk); tr.append(el("td", i < 0 ? "" : `${(100 * sr.values[i]).toFixed(1)}%`)); });
+      tr.append(el("td", p.label), el("td", fmt(p.n_solved), "r-num"), el("td", pct(p.reliability), "r-num"), el("td", fmtT(p.cum_time), "r-num"));
       t.append(tr);
     }
+    if (!pts.length) return;
+
+    const W = Math.max(420, box.clientWidth || 800), H = 340, m = { l: 48, r: 24, t: 12, b: 40 }, pw = W - m.l - m.r, ph = H - m.t - m.b;
+    const lt = p => Math.log10(Math.max(p.cum_time, 1e-6));
+    let a = Math.min(...pts.map(lt)), b = Math.max(...pts.map(lt));
+    if (b - a < 0.5) { const c = (a + b) / 2; a = c - 0.25; b = c + 0.25; }
+    const pad = 0.04 * (b - a);
+    a -= pad; b += pad;
+    const low = Math.min(...pts.map(p => p.reliability)), span = 1 - low;
+    const step = span <= 0.08 ? 0.02 : span <= 0.2 ? 0.05 : span <= 0.5 ? 0.1 : 0.2;
+    const y0 = Math.min(1 - step, Math.max(0, Math.floor(low / step + 1e-9) * step)), y1 = 1 + step * 0.06;
+    const x = tm => m.l + ((Math.log10(Math.max(tm, 1e-6)) - a) / (b - a)) * pw;
+    const y = v => m.t + (1 - (v - y0) / (y1 - y0)) * ph;
+    const s = svg("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
+      "aria-label": `reliability against cumulative ${time}: a dot per configuration; the front as a table below` });
+    for (let v = y0; v <= 1 + 1e-9; v += step) {
+      s.append(svg("line", { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), stroke: css("--grid"), "stroke-width": 1 }));
+      const tx = svg("text", { x: m.l - 6, y: y(v) + 4, "text-anchor": "end", class: "r-axis" });
+      tx.textContent = `${Math.round(v * 100)}%`;
+      s.append(tx);
+    }
+    let ticks = [];
+    for (let k = Math.floor(a) - 1; k <= Math.ceil(b) + 1; k++) for (const f of [1, 2, 5]) ticks.push(f * 10 ** k);
+    ticks = ticks.filter(v => Math.log10(v) >= a && Math.log10(v) <= b);
+    if (ticks.length > 8) ticks = ticks.filter(v => Math.abs(Math.log10(v) - Math.round(Math.log10(v))) < 1e-9);
+    for (const v of ticks) {
+      s.append(svg("line", { x1: x(v), x2: x(v), y1: m.t, y2: H - m.b, stroke: css("--grid"), "stroke-width": 1 }));
+      const tx = svg("text", { x: x(v), y: H - m.b + 16, "text-anchor": "middle", class: "r-axis" });
+      tx.textContent = String(+v.toPrecision(1));
+      s.append(tx);
+    }
+    const xl = svg("text", { x: m.l + pw / 2, y: H - 4, "text-anchor": "middle", class: "r-axis" });
+    xl.textContent = `cumulative ${time} over the ${fmt(pp.problems)} problems (s, log scale): further left is faster`;
+    const yl = svg("text", { x: 12, y: m.t + ph / 2, "text-anchor": "middle", class: "r-axis", transform: `rotate(-90 12 ${m.t + ph / 2})` });
+    yl.textContent = "reliability (solved)";
+    s.append(xl, yl);
+    const dot = (p, r, attrs) => svg("circle", Object.assign({ cx: x(p.cum_time).toFixed(1), cy: y(p.reliability).toFixed(1), r }, attrs));
+    for (const p of pts.filter(q => !q.front))                     // the others, faint, under the front
+      s.append(dot(p, 4, { fill: css("--ink-2"), "fill-opacity": 0.35, class: "r-dot" }));
+    const fr = pts.filter(q => q.front).sort((p, q) => p.cum_time - q.cum_time);
+    const path = fr.map((p, i) => (i ? `H${x(p.cum_time).toFixed(1)}V${y(p.reliability).toFixed(1)}` : `M${x(p.cum_time).toFixed(1)},${y(p.reliability).toFixed(1)}`)).join("") + `H${W - m.r}`;
+    s.append(svg("path", { d: path, fill: "none", stroke: css("--ink-1"), "stroke-width": 2, "stroke-linejoin": "round", class: "r-front" }));
+    for (const p of fr) s.append(dot(p, 4.5, { fill: css("--ink-1"), stroke: css("--page"), "stroke-width": 1.5, class: "r-dot r-onfront" }));
+    const chosen = R.chosen.map(c => pts.find(p => p.config_id === c)).filter(Boolean);
+    for (const p of chosen)
+      s.append(dot(p, 6.5, { fill: css(`--series-${slotOf(p.config_id)}`), stroke: css("--page"), "stroke-width": 2, class: "r-dot r-chosen" }));
+    if (chosen.length <= 4) {                                       // direct labels over their dots' right (left near the edge: off the front's line), nudged apart
+      const labels = chosen.map(p => ({ p, at: y(p.reliability) - 6, right: x(p.cum_time) + 10 + 6.2 * p.label.length < W }))
+        .sort((u, v) => u.at - v.at);
+      for (let i = 1; i < labels.length; i++) labels[i].at = Math.max(labels[i].at, labels[i - 1].at + 14);
+      for (const { p, at, right } of labels) {
+        const tx = svg("text", { x: x(p.cum_time) + (right ? 8 : -8), y: at, "text-anchor": right ? "start" : "end", class: "r-direct" });
+        tx.textContent = p.label;
+        s.append(tx);
+      }
+    }
+    const ring = svg("circle", { r: 8, fill: "none", stroke: css("--ink-1"), "stroke-width": 1.5, visibility: "hidden", "pointer-events": "none" });
+    const hit = svg("rect", { x: 0, y: 0, width: W, height: H - m.b + 6, fill: "transparent" });
+    s.append(ring, hit);
+    const near = ev => {                                            // the dot nearest the pointer, within 12 px
+      const r = s.getBoundingClientRect(), px = ev.clientX - r.left, py = ev.clientY - r.top;
+      let best = null, bd = 144;
+      for (const p of pts) { const d = (x(p.cum_time) - px) ** 2 + (y(p.reliability) - py) ** 2; if (d < bd) { bd = d; best = p; } }
+      return best;
+    };
+    hit.addEventListener("mousemove", ev => {
+      const p = near(ev);
+      hit.style.cursor = p ? "pointer" : "default";
+      if (!p) { ring.setAttribute("visibility", "hidden"); tip(null); return; }
+      ring.setAttribute("cx", x(p.cum_time)); ring.setAttribute("cy", y(p.reliability)); ring.setAttribute("visibility", "visible");
+      tip(describe(p, pp), ev.clientX, ev.clientY);
+    });
+    hit.addEventListener("mouseleave", () => { ring.setAttribute("visibility", "hidden"); tip(null); });
+    hit.addEventListener("click", ev => { const p = near(ev); if (p) { tip(null); choose(p.config_id, !R.chosen.includes(p.config_id)); } });
+    box.append(s);
   }
 
   function tip(text, cx, cy) {
@@ -221,8 +272,9 @@ const tresResults = (() => {
     if (!text) { t.hidden = true; return; }
     t.textContent = text;
     t.hidden = false;
-    t.style.left = `${cx + 12}px`;
-    t.style.top = `${cy + 12}px`;
+    const w = t.offsetWidth, h = t.offsetHeight;                  // (kept in the window: beside the pointer, or before it)
+    t.style.left = `${cx + 12 + w > window.innerWidth - 4 ? Math.max(4, cx - 12 - w) : cx + 12}px`;
+    t.style.top = `${cy + 12 + h > window.innerHeight - 4 ? Math.max(4, cy - 12 - h) : cy + 12}px`;
   }
 
   // ---- two configurations ----
@@ -290,6 +342,8 @@ const tresResults = (() => {
       R.ranking = await tres.results.ranking({ group: R.group, time_source: R.source, common: R.common });
       R.chosen = R.chosen.filter(c => R.ranking.rows.some(r => r.config_id === c));
       renderRanking();
+      R.pareto = await tres.results.pareto({ group: R.group, time_source: R.source, common: R.common });
+      drawPareto();
       R.grid = await tres.results.grid({ group: R.group, time_source: R.source });
       drawGrid();
       legend("r-grid-legend", OUTCOMES.filter(o => o[0] !== "c").map(([, label, v]) => [label === "invalid" ? "invalid or crash" : label, v]));
@@ -299,8 +353,6 @@ const tresResults = (() => {
 
   async function loadCharts() {
     try {
-      R.profile = R.chosen.length ? await tres.results.profile({ group: R.group, time_source: R.source, configs: R.chosen }) : null;
-      drawProfile();
       R.compare = R.chosen.length === 2 ? await tres.results.compare({ group: R.group, time_source: R.source, a: R.chosen[0], b: R.chosen[1] }) : null;
       renderCompare();
     } catch (e) { note(String(e.message || e), true); }
@@ -336,7 +388,7 @@ const tresResults = (() => {
         $("r-log").hidden = false;
       } catch (e) { note(String(e.message || e), true); }
     });
-    window.addEventListener("resize", () => { if (R.shown) { drawGrid(); drawProfile(); } });
+    window.addEventListener("resize", () => { if (R.shown) { drawGrid(); drawPareto(); } });
     tres.on("pool", ref => {               // another pool: a fresh view (the first, automatic choice keeps a link's)
       const k = ref ? tres.refText(ref) : null;
       if (R.pool != null && k !== R.pool) { R.group = null; R.chosen = []; R.slots.clear(); if (R.shown) load(); }
@@ -366,7 +418,7 @@ const tresResults = (() => {
     }, 0);
   });
   for (const t of ["home", "build", "queue", "graph"]) tresShell.onShow(t, () => { R.shown = false; });
-  return { R, load, show, drawGrid, drawProfile };
+  return { R, load, show, drawGrid, drawPareto };
 })();
 window.tresResults = tresResults;
 registerEventDescriber("results", e => `${e.value} ${e.config} on the Results tab`);

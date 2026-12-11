@@ -5,12 +5,12 @@ Solves are compared only within a group of the same UNO build, time limit, threa
 each (problem, configuration) counts once: of its repeats the one with the newest round, then the first. The
 ranking is as tres.core.run_batch.summarize ranks: complete first, then reliability, then the cumulative time
 charged (a timeout charges the time limit). It, and the grid, give the best LIMIT configurations and say how
-many there are; performance profiles (Dolan and More) and comparisons are of chosen ones. What takes long is
-remembered until the results change.
+many there are; reliability against time has a point per configuration, with the Pareto front; comparisons are of
+chosen ones. What takes long is remembered until the results change.
 """
 from __future__ import annotations
 
-import math
+import itertools
 
 from tres.core.classify import TIME_SOURCES
 from tres.core.index import CATS, Index
@@ -18,6 +18,7 @@ from tres.core.index import CATS, Index
 CODE = {"solved": "s", "unsolved": "u", "timeout": "t", "invalid": "i", "crash": "c"}
 LIMIT = 1_000                 # configurations in the ranking and the grid
 COMMON_MAX = 2_000            # with more, "common problems" is not worked out
+PARETO_LIMIT = 2_000          # configurations drawn against time: the front, then the most reliable others
 
 
 class Results:
@@ -135,38 +136,48 @@ class Results:
         names, rows = self._memoized(("grid", g, sort, source), build)
         return {"group": gk, "problems": names, "configs": [{"config_id": c, "label": _label(labels, c)} for c in ranked], "rows": rows, "n_configs": rk["configs"]}
 
-    # ---- performance profiles ----
-    def profile(self, key: str | None, source: str, labels, configs: list[str], taus: list[float] | None = None) -> dict:
-        """Dolan-Moré: for each configuration, the share of the problems (that some chosen
-        configuration solved) it solved within tau times the best time."""
+    # ---- reliability against time: a point per configuration, and the front ----
+    def pareto(self, key: str | None, source: str, labels, common: bool = False, limit: int | None = None) -> dict:
+        """Each configuration's reliability and cumulative time: over every problem of the group (then only the
+        configurations that finished them all are shown), or with common over the problems every configuration
+        finished. On the front: no other configuration is as reliable in less time, or more reliable in as little
+        (one that solves nothing is never on it). The front whole, then the most reliable of the others, up to limit."""
+        limit = PARETO_LIMIT if limit is None else limit
         at = self.group(key)
-        if at is None or not configs:
-            return {"group": None, "taus": [], "series": []}
+        if at is None:
+            return {"group": None, "points": [], "problems": 0, "configs": 0, "not_finished": 0, "front": 0}
         g, gk = at
+        probs = self._problems(g)
+        n_cfg = self.index.q1("SELECT count(*) FROM tally WHERE grp=? AND n>0", (g,))[0]
         si = TIME_SOURCES.index(source)
-        best: dict = {}
-        times: dict = {c: {} for c in configs}
-        for sha, *_ in self._problems(g):
-            for cid, cell in self._cells(g, sha, _ints(configs)).items():
-                if cell[2] == 0:
-                    t = max(cell[4 + si], 1e-6)
-                    times[f"{cid:012x}"][sha] = t
-                    best[sha] = min(best.get(sha, math.inf), t)
-        n = len(best)
-        if not taus:                       # 81 log-spaced points from 1 to a round number past the largest ratio
-            worst = max((t / best[sha] for c in configs for sha, t in times[c].items()), default=1.0)
-            top = next((v for v in (b * 10 ** k for k in range(5) for b in (2, 5, 10)) if v >= worst * 1.05), 10 ** 4)
-            taus = [round(top ** (i / 80), 4) for i in range(81)]
-        series = []
-        for cid in configs:
-            ratios = sorted(times[cid][sha] / best[sha] for sha in times[cid])
-            vals, j = [], 0
-            for tau in taus:
-                while j < len(ratios) and ratios[j] <= tau * (1 + 1e-9):
-                    j += 1
-                vals.append(j / n if n else 0.0)
-            series.append({"config_id": cid, "label": _label(labels, cid), "values": vals, "solved": len(ratios)})
-        return {"group": gk, "taus": taus, "problems": n, "time_source": source, "series": series}
+
+        def tallies():
+            if common:
+                if n_cfg > COMMON_MAX:
+                    return [], 0
+                full = [p[0] for p in probs if p[2] == n_cfg]
+                return [(r[0], r[1], r[2], r[8]) for r in self._common(g, full, si)], len(full)
+            return self.index.q(f"SELECT cid, n, c0, {TIME_SOURCES[si]} FROM tally WHERE grp=? AND n>0", (g,)), len(probs)
+        rows, n = self._memoized(("pareto", g, source, common), tallies)
+        pts = [(cid, solved / n, t, solved) for cid, done, solved, t in rows if n and done == n]
+        front, best = set(), 0.0
+        for _, same in itertools.groupby(sorted(pts, key=lambda p: (p[2], -p[1])), key=lambda p: p[2]):
+            same = list(same)                      # (by time; at each, the most reliable first)
+            if same[0][1] > best:
+                best = same[0][1]
+                front.update(p[0] for p in same if p[1] == best)
+        on = sorted((p for p in pts if p[0] in front), key=lambda p: (p[2], p[0]))
+        off = sorted((p for p in pts if p[0] not in front), key=lambda p: (-p[1], p[2], p[0]))
+
+        def point(p):
+            cid = f"{p[0]:012x}"
+            return {"config_id": cid, "label": _label(labels, cid), "options": dict((labels.get(cid) or {}).get("options") or {}),
+                    "reliability": p[1], "n_solved": p[3], "cum_time": p[2], "front": p[0] in front}
+        out = {"group": gk, "time_source": source, "common": common, "problems": n, "configs": n_cfg, "not_finished": n_cfg - len(pts),
+               "front": len(on), "points": [point(p) for p in on + off[:max(0, limit - len(on))]]}
+        if common and n_cfg > COMMON_MAX:
+            out["note"] = f"too many configurations ({n_cfg:,}) to compare on the problems all of them have finished"
+        return out
 
     # ---- two configurations, problem by problem ----
     def compare(self, key: str | None, source: str, labels, a: str, b: str) -> dict:

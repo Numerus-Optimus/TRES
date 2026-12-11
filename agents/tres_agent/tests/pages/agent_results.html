@@ -4,7 +4,7 @@
 <script>
 "use strict";
 // The agent on Results, with the scripted fake model against a fixture pool: it reads the
-// ranking, then shows two configurations on the Results tab (profiled and compared) for the user.
+// ranking and reliability against time, then highlights two configurations on the Results tab (and compares them) for the user.
 // Run by tres.ui.tests.run (group agent_results).
 
 async function until(pred, ms = 10000) {
@@ -24,8 +24,9 @@ T.main(async () => {
   const fake = w.fakeAdapter((messages, n) => {
     if (n === 1) return { content: "", tool_calls: [{ name: "use_skill", arguments: { name: "results" } }] };
     if (n === 2) return { content: "", tool_calls: [{ name: "results_ranking", arguments: { time_source: "cpu" } }] };
-    if (n === 3) { const rk = tr(messages).at(-1); return { content: "", tool_calls: [{ name: "show_results",
-      arguments: { configs: rk.rows.slice(0, 2).map(r => r.config_id) } }] }; }
+    if (n === 3) return { content: "", tool_calls: [{ name: "results_pareto", arguments: { common: true } }] };
+    if (n === 4) { const rk = tr(messages).at(-2); return { content: "", tool_calls: [{ name: "show_results",
+      arguments: { common: true, configs: rk.rows.slice(0, 2).map(r => r.config_id) } }] }; }
     return { content: "The top two are on the Results tab." };
   });
   A().useAdapter(fake, "fake-model");
@@ -35,8 +36,11 @@ T.main(async () => {
   T.check("the turn ends", await waitIdle());
   const rk = tr(fake.calls[2].messages).at(-1);
   T.check("it read the ranking", rk.rows && rk.rows.length >= 2 && rk.time_source === "cpu", rk);
-  T.check("and showed two on the Results tab: profiled and compared", !d.querySelector('[data-tab-view="results"]').hidden
-    && await until(() => w.tresResults.R.chosen.length === 2 && d.getElementById("r-profile").querySelectorAll("path").length === 2
+  const pa = tr(fake.calls[3].messages).at(-1);
+  T.check("it read reliability against time: the front with each one's options, and the others", pa.common === true && pa.front.length >= 1
+    && pa.front.length + pa.others.length === 3 && pa.front.every(p => p.options && p.options.preset && typeof p.cum_time === "number") && !("points" in pa), pa);
+  T.check("and highlighted two on the Results tab: on the chart, and compared", !d.querySelector('[data-tab-view="results"]').hidden
+    && await until(() => w.tresResults.R.chosen.length === 2 && d.getElementById("r-pareto").querySelectorAll("circle.r-chosen").length === 2
       && !d.getElementById("r-compare-wrap").hidden), w.tresResults.R.chosen);
   T.check("logged as the agent's", w.tresPage.eventLog.items.some(e => e.type === "results" && e.actor === "agent"));
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);

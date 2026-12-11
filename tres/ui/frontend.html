@@ -224,9 +224,9 @@ body.q-dragging, body.q-dragging * { cursor: grabbing !important; }
 .r-gridbox { overflow-x: auto; border: 1px solid var(--border); border-radius: 6px; padding: 2px; }
 .r-gridbox canvas { display: block; cursor: crosshair; }
 .r-tip { position: fixed; z-index: 20; pointer-events: none; background: var(--surface-1); color: var(--ink-1);
-  border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; max-width: 520px; }
+  border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; max-width: 520px; white-space: pre-line; }
 .r-axis { font-size: 11px; fill: var(--ink-2); }
-.r-direct { font-size: 11px; fill: var(--ink-1); }
+.r-direct { font-size: 11px; fill: var(--ink-1); paint-order: stroke; stroke: var(--page); stroke-width: 3px; stroke-linejoin: round; }
 .results th.r-num, .results td.r-num { text-align: right; font-variant-numeric: tabular-nums; }
 /* Build (js/build.js) */
 .b-subtabs { display: flex; gap: 4px; margin: 10px 0 8px; border-bottom: 1px solid var(--border); }
@@ -841,14 +841,15 @@ aside.side {
               <label><input id="r-common" type="checkbox"> only the problems every configuration finished</label>
               <span id="r-note" class="muted"></span></div>
             <p id="r-summary" class="muted"></p>
-            <h3>Ranking <span class="muted">(tick up to 8 to profile them; two to compare them)</span></h3>
-            <div class="b-scroll"><table id="r-ranking"></table></div>
-            <div id="r-profile-wrap" hidden>
-              <h3>Performance profiles</h3>
-              <div id="r-profile-legend" class="r-legend"></div>
-              <div id="r-profile"></div>
-              <details><summary>As a table</summary><table id="r-profile-table"></table></details>
+            <div id="r-pareto-wrap" hidden>
+              <h3>Reliability against time <span class="muted">(a dot per configuration: hover for its options, click to highlight it)</span></h3>
+              <p id="r-pareto-note" class="muted"></p>
+              <div id="r-pareto-legend" class="r-legend"></div>
+              <div id="r-pareto"></div>
+              <details><summary>The front as a table</summary><table id="r-pareto-table"></table></details>
             </div>
+            <h3>Ranking <span class="muted">(tick up to 8 to highlight them; two are compared)</span></h3>
+            <div class="b-scroll"><table id="r-ranking"></table></div>
             <div id="r-compare-wrap" hidden><h3>Two configurations</h3><div id="r-compare"></div></div>
             <h3>Outcome grid <span class="muted">(configurations, ranked, × problems; hover a cell, click it for the solve's log)</span></h3>
             <div id="r-grid-legend" class="r-legend"></div>

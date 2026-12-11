@@ -1,6 +1,6 @@
 ---
 name: results
-description: Reading a pool's results on the Results tab: the ranking of configurations (reliability, then time), the outcome grid, performance profiles, two configurations compared problem by problem, one solve's log, and saved reports. Load it before answering questions about results.
+description: Reading a pool's results on the Results tab: the ranking of configurations (reliability, then time), reliability against time (the Pareto front), the outcome grid, two configurations compared problem by problem, one solve's log, and saved reports. Load it before answering questions about results.
 load: on_demand
 ---
 # Results
@@ -18,10 +18,14 @@ once: its latest round.
 - **Grid** (`results_grid`): configurations × problems, one letter per cell (s solved, u unsolved,
   t timeout, i invalid, c crash, - not done); use it to find problems no configuration solves, or
   configurations that fail a whole family.
-- **Performance profiles** (`results_profile`, up to 8 configurations): for each, the share of the
-  problems (solved by at least one of them) it solved within τ times the best time. Higher and
-  further left is better; the value at τ = 1 is how often it was the fastest; the value at the
-  right end is its reliability on those problems.
+- **Reliability against time** (`results_pareto`), the chart at the top of the Results tab: a dot per
+  configuration, its reliability against its cumulative time (log scale). The **front** is the best
+  trade-offs: no other configuration is as reliable in less time. A dot off the front is beaten by one on
+  it. Without `common`, only configurations that finished every problem have a dot; with it, every
+  configuration does, over the problems they all finished. Each comes with its UNO options.
+- **Highlighting** for the user: `show_results` with configuration ids (up to 8) colours and labels their
+  dots and ticks them in the ranking; two are also compared. They stay until the user or you change
+  them; an empty list clears them. The user highlights the same way, by clicking a dot or a tick.
 - **Compare** (`results_compare`): two configurations problem by problem: solved by both (and who
   was faster), by one only, by neither.
 - **A solve's output** (`results_cell` gives the attempt; then `solve_log`).

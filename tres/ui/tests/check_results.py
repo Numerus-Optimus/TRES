@@ -2,7 +2,7 @@
 
 The live aggregates agree with what tres.core.report writes (per configuration: done, solved,
 reliability, cumulative cpu time), on a pool run with the fake UNO; the endpoints answer (groups,
-ranking, common problems, grid, profiles, compare, a cell's attempt and its log); a new result
+ranking, common problems, grid, reliability against time with its front, compare, a cell's attempt and its log); a new result
 moves the numbers without reading the results again.
 """
 from __future__ import annotations
@@ -55,9 +55,18 @@ def run(ctx) -> Checks:
               and all(len(r) == 5 for r in gr["rows"]) and set("".join(gr["rows"])) <= set("sutic-")
               and all(r[gr["problems"].index("rfail")] != "s" for r in gr["rows"]), gr)
             ids = [r["config_id"] for r in rk["rows"]]
-            st, pf = api("GET", f"/api/pool/results-profile?configs={','.join(ids)}")
-            mono = all(all(a <= b for a, b in zip(s["values"], s["values"][1:])) and s["values"][-1] <= 1 for s in pf["series"])
-            c("profiles: one per configuration, rising to at most 1", st == 200 and len(pf["series"]) == 3 and mono, pf)
+            st, pa = api("GET", "/api/pool/results-pareto?time_source=cpu")
+            pts = {p["config_id"]: p for p in pa.get("points", [])}
+            c("reliability against time: a point per configuration, as the ranking says, with its options", st == 200 and set(pts) == set(ids)
+              and all(pts[r["config_id"]]["reliability"] == r["reliability"] and abs(pts[r["config_id"]]["cum_time"] - r["cum_time"]) < 1e-9 for r in rk["rows"])
+              and all(p["options"].get("preset") for p in pts.values()) and pa["not_finished"] == 0 and pa["problems"] == 5, pa)
+            beaten = lambda p: any(q["reliability"] >= p["reliability"] and q["cum_time"] <= p["cum_time"]
+                                   and (q["reliability"] > p["reliability"] or q["cum_time"] < p["cum_time"]) for q in pts.values())
+            c("…on the front exactly those no other beats (and that solve something), the front first", all(p["front"] == (not beaten(p) and p["reliability"] > 0) for p in pts.values())
+              and pa["front"] == sum(p["front"] for p in pts.values()) >= 1 and [p["front"] for p in pa["points"]] == sorted((p["front"] for p in pa["points"]), reverse=True),
+              [(p["label"], p["reliability"], p["cum_time"], p["front"]) for p in pts.values()])
+            st, pc = api("GET", "/api/pool/results-pareto?common=1&time_source=solve")
+            c("…over the common problems, by another time source", st == 200 and pc["common"] and len(pc["points"]) == 3 and pc["time_source"] == "solve", pc)
             st, cp = api("GET", f"/api/pool/results-compare?a={ids[0]}&b={ids[1]}")
             s = cp["summary"]
             c("compare: the four counts cover every problem", st == 200 and s["both"] + s["a_only"] + s["b_only"] + s["neither"] == 5, cp)
@@ -92,6 +101,11 @@ def run(ctx) -> Checks:
             c("a new result moves the numbers (read from where the last look stopped)", st == 200 and first["n_done"] == 6, first)
             c("…and the other configurations are no longer complete (ranked after)", rk2["rows"][0]["config_id"] == first["config_id"]
               or not rk2["rows"][-1]["complete"], [(r["label"], r["n_done"], r["complete"]) for r in rk2["rows"]])
+            st, pa2 = api("GET", "/api/pool/results-pareto")
+            st2, pc2 = api("GET", "/api/pool/results-pareto?common=1")
+            c("…so against time only the one that finished every problem has a point, or all three over the problems all finished",
+              st == st2 == 200 and [p["config_id"] for p in pa2["points"]] == [first["config_id"]] and pa2["not_finished"] == 2
+              and len(pc2["points"]) == 3 and pc2["problems"] == 5, (pa2, pc2["problems"]))
         finally:
             httpd.shutdown()
             httpd.server_close()

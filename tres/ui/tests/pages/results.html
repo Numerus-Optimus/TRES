@@ -4,8 +4,9 @@
 <script>
 "use strict";
 // The Results tab against a fixture pool: the ranking, the time source, the grid (its legend,
-// hover text, a click opening that solve's log), choosing configurations (profiles with a legend,
-// direct labels and a table view; two compared). Run by tres.ui.tests.run (group results).
+// hover text, a click opening that solve's log), reliability against time (a dot per configuration, the front, a dot's
+// options on hover, a click highlighting it as its tick does; a legend, direct labels and a table view); two chosen
+// compared. Run by tres.ui.tests.run (group results).
 
 async function until(pred, ms = 10000) {
   const t0 = Date.now();
@@ -36,17 +37,47 @@ T.main(async () => {
   $("r-grid").dispatchEvent(new w.MouseEvent("click", at));
   T.check("clicking it shows that solve's log", await until(() => !$("r-log").hidden && /Optimization status/.test($("r-log").textContent)),
     $("r-log").textContent.slice(0, 200));
+  // ---- reliability against time ----
+  const dots = sel => $("r-pareto").querySelectorAll(sel);
+  const unfinished = R.pareto && R.pareto.not_finished;
+  T.check("against time: a dot for each configuration that finished every problem; the chart says what to do for the others", !$("r-pareto-wrap").hidden
+    && unfinished >= 1 && dots("circle.r-dot").length === 3 - unfinished
+    && $("r-pareto-note").textContent.includes(`${unfinished} configuration(s) have not finished every problem: tick "only the problems every configuration finished"`), $("r-pareto-note").textContent);
+  $("r-common").checked = true;
+  $("r-common").dispatchEvent(new w.Event("change"));
+  T.check("…over the problems they all finished: a dot each, the front drawn, a legend and the front as a table", await until(() => dots("circle.r-dot").length === 3)
+    && dots("path.r-front").length === 1 && dots("circle.r-onfront").length === R.pareto.front && R.pareto.front >= 1
+    && /on the front/.test($("r-pareto-legend").textContent) && $("r-pareto-table").querySelectorAll("tr").length === R.pareto.front + 1
+    && /cumulative CPU time over the \d+ problems/.test($("r-pareto").textContent), [dots("circle").length, $("r-pareto-note").textContent]);
+  const svgBox = $("r-pareto").querySelector("svg"), first = $("r-pareto").querySelector("circle.r-onfront");
+  const atDot = c => { const r = c.getBoundingClientRect(); return { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true }; };
+  const hitRect = () => $("r-pareto").querySelector("svg > rect");
+  hitRect().dispatchEvent(new w.MouseEvent("mousemove", atDot(first)));
+  const front = R.pareto.points.find(p => p.front);
+  T.check("hovering a dot: its configuration, how it did, its UNO options", !$("r-tip").hidden && $("r-tip").textContent.startsWith(front.label)
+    && /solved \d+ of \d+ \(\d+\.\d%\) · CPU time/.test($("r-tip").textContent) && /\npreset = \w+/.test($("r-tip").textContent)
+    && /click: highlight it$/.test($("r-tip").textContent), $("r-tip").textContent);
+  hitRect().dispatchEvent(new w.MouseEvent("click", atDot(first)));
   const boxes = () => [...$("r-ranking").querySelectorAll("input[type=checkbox]")];
-  boxes()[0].click();
-  T.check("one configuration chosen: its profile, with a legend and a table view", await until(() => !$("r-profile-wrap").hidden
-    && $("r-profile").querySelectorAll("path").length === 1 && $("r-profile-legend").textContent.includes("solved")
-    && $("r-profile-table").querySelectorAll("tr").length === 2), $("r-profile-legend").textContent);
-  boxes()[1].click();
-  T.check("two: both profiled (direct labels), and compared", await until(() => $("r-profile").querySelectorAll("path").length === 2
-    && $("r-profile").querySelectorAll("text.r-direct").length === 2 && !$("r-compare-wrap").hidden
-    && /on the \d+ problems both finished/.test($("r-compare").textContent)), $("r-compare").textContent);
-  T.check("a chosen configuration keeps its colour (slot) as others come and go", (() => { const first = R.chosen[0], s = R.slots.get(first);
-    boxes()[1].click(); return R.slots.get(first) === s; })());
+  const ticked = () => boxes().filter(b => b.checked).map(b => b.dataset.config);
+  T.check("clicking it highlights it: its colour and label on the chart, its tick in the ranking", await until(() => R.chosen.join() === front.config_id
+    && dots("circle.r-chosen").length === 1 && $("r-pareto").querySelector("text.r-direct").textContent === front.label && ticked().join() === front.config_id
+    && $("r-pareto-legend").textContent.includes(front.label)), [R.chosen, ticked()]);
+  T.check("…logged as the user's", w.tresPage.eventLog.items.filter(e => e.type === "results").at(-1).config === front.label);
+  boxes().find(b => !b.checked).click();
+  T.check("ticking another highlights it too: two, compared", await until(() => dots("circle.r-chosen").length === 2 && dots("text.r-direct").length === 2
+    && !$("r-compare-wrap").hidden && /on the \d+ problems both finished/.test($("r-compare").textContent)), $("r-compare").textContent);
+  hitRect().dispatchEvent(new w.MouseEvent("click", atDot($("r-pareto").querySelector(`circle.r-chosen`))));
+  T.check("clicking a highlighted dot again: no longer highlighted", await until(() => R.chosen.length === 1 && dots("circle.r-chosen").length === 1));
+  const blank = $("r-pareto").querySelector("svg").getBoundingClientRect();
+  hitRect().dispatchEvent(new w.MouseEvent("click", { clientX: blank.left + 3, clientY: blank.top + 3, bubbles: true }));
+  T.check("…and a click on no dot changes nothing", R.chosen.length === 1);
+  boxes().find(b => !b.checked).click();
+  T.check("a chosen configuration keeps its colour (slot) as others come and go", (() => { const one = R.chosen[0], s = R.slots.get(one);
+    boxes().find(b => b.checked && b.dataset.config !== one).click(); return R.slots.get(one) === s; })());
+  $("r-source").value = "wall";
+  $("r-source").dispatchEvent(new w.Event("change"));
+  T.check("the chart follows the time source", await until(() => /cumulative wall time/.test($("r-pareto").textContent)));
   $("r-source").value = "solve";
   $("r-source").dispatchEvent(new w.Event("change"));
   T.check("the time source changes the ranking's time", await until(() => /Time \(solve, s\)/.test($("r-ranking").textContent)));

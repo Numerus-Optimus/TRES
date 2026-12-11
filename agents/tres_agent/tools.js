@@ -252,13 +252,15 @@ const tresAgentDef = (() => {
         configs: int("At most this many configurations (default 20).", { minimum: 1, maximum: 240 }) }),
       async a => { const d = await tres.results.grid({ pool: poolOf(a), group: a.group, sort: a.sort });
         const n = a.configs || 20; return { group: d.group, problems: d.problems, configs: d.configs.slice(0, n), rows: d.rows.slice(0, n) }; }, "results"),
-    tool("results_profile", "results.profile", "read", "Performance profiles of up to 8 configurations: for each, the share of problems solved within tau times the best time.",
-      obj({ pool: POOL, group: str("A group key."), time_source: str("cpu, solve or wall.", { enum: ["cpu", "solve", "wall"] }),
-        configs: strs("Configuration ids (results_ranking), at most 8.") }, ["configs"]),
-      async a => { const d = await tres.results.profile({ pool: poolOf(a), group: a.group, time_source: a.time_source, configs: a.configs });
-        const pick = [0, 6, 12, 20, 40, 60, 80].filter(i => i < d.taus.length);
-        return { group: d.group, problems: d.problems, time_source: d.time_source,
-          series: d.series.map(s => ({ label: s.label, solved: s.solved, at: Object.fromEntries(pick.map(i => [`tau ${d.taus[i]}`, s.values[i]])) })) }; }, "results"),
+    tool("results_pareto", "results.pareto", "read",
+      "Reliability against cumulative time, as the Results tab draws it (a dot per configuration): the Pareto front (no other configuration is as reliable in less time), each with its UNO options, and the most reliable of the others.",
+      obj({ pool: POOL, group: str("A group key."), time_source: str("cpu, solve or wall (default cpu).", { enum: ["cpu", "solve", "wall"] }),
+        common: { type: "boolean", description: "Over the problems every configuration finished (then every configuration has a point); else only those that finished every problem." },
+        others: int("How many of the others to list (default 10).", { minimum: 0, maximum: 200 }) }),
+      async a => { const d = await tres.results.pareto({ pool: poolOf(a), group: a.group, time_source: a.time_source, common: a.common });
+        const pick = p => ({ config_id: p.config_id, label: p.label, options: p.options, n_solved: p.n_solved, reliability: p.reliability, cum_time: p.cum_time });
+        const { points, ...rest } = d;
+        return { ...rest, front: points.filter(p => p.front).map(pick), others: points.filter(p => !p.front).slice(0, a.others ?? 10).map(pick) }; }, "results"),
     tool("results_compare", "results.compare", "read", "Two configurations problem by problem: solved by both (who was faster), by one only, by neither; the problems where they differ.",
       obj({ pool: POOL, group: str("A group key."), time_source: str("cpu, solve or wall.", { enum: ["cpu", "solve", "wall"] }),
         a: str("A configuration id."), b: str("Another.") }, ["a", "b"]),
@@ -267,7 +269,7 @@ const tresAgentDef = (() => {
     tool("results_cell", "results.cell", "read", "The attempt behind a configuration × a problem (then solve_log reads its output).",
       obj({ pool: POOL, group: str("A group key."), config: str("A configuration id."), problem: str("A problem's name.") }, ["config", "problem"]),
       async a => tres.results.cell({ pool: poolOf(a), group: a.group, config: a.config, problem: a.problem }), "results"),
-    tool("show_results", "results.show", "pool", "Bring the Results tab forward with a group, a time source, common, and chosen configurations (profiled, and compared if two).",
+    tool("show_results", "results.show", "pool", "Bring the Results tab forward with a group, a time source, common, and chosen configurations: highlighted (in colour, labelled on the reliability-against-time chart, ticked in the ranking), and compared if two. An empty list clears the highlights.",
       obj({ group: str("A group key."), time_source: str("cpu, solve or wall.", { enum: ["cpu", "solve", "wall"] }),
         common: { type: "boolean", description: "Only common problems." }, configs: strs("Configuration ids, at most 8.") }),
       async a => tres.results.show(a, AGENT), "results"),
@@ -434,7 +436,7 @@ const tresAgentDef = (() => {
       case "results_groups": return "listed the result groups";
       case "results_ranking": return `read the ranking (${a.time_source || "cpu"}${a.common ? ", common problems" : ""})`;
       case "results_grid": return "read the outcome grid";
-      case "results_profile": return `profiled ${(a.configs || []).length} configuration(s)`;
+      case "results_pareto": return "read reliability against time (the Pareto front)";
       case "results_compare": return "compared two configurations";
       case "results_cell": return `found the solve of ${a.problem}`;
       case "show_results": return "showed the Results tab";
