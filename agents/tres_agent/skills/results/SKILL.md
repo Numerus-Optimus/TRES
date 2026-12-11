@@ -26,6 +26,11 @@ once: its latest round.
 - **Highlighting** for the user: `show_results` with configuration ids (up to 8) colours and labels their
   dots and ticks them in the ranking; two are also compared. They stay until the user or you change
   them; an empty list clears them. The user highlights the same way, by clicking a dot or a tick.
+- **Marked** configurations: the user drags a rectangle on the chart to mark several dots (Shift adds
+  more); the context block lists them, and "these", "the marked ones" or "this group" mean them.
+  `results_pareto` with `marked: true` gives them with their options (all of them, when the context
+  lists only 40). You can mark dots for the user with `show_results`'s `marked` (any number), e.g. a
+  family you are talking about.
 - **Compare** (`results_compare`): two configurations problem by problem: solved by both (and who
   was faster), by one only, by neither.
 - **A solve's output** (`results_cell` gives the attempt; then `solve_log`).

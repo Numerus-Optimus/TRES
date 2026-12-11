@@ -256,10 +256,12 @@ const tresAgentDef = (() => {
       "Reliability against cumulative time, as the Results tab draws it (a dot per configuration): the Pareto front (no other configuration is as reliable in less time), each with its UNO options, and the most reliable of the others.",
       obj({ pool: POOL, group: str("A group key."), time_source: str("cpu, solve or wall (default cpu).", { enum: ["cpu", "solve", "wall"] }),
         common: { type: "boolean", description: "Over the problems every configuration finished (then every configuration has a point); else only those that finished every problem." },
-        others: int("How many of the others to list (default 10).", { minimum: 0, maximum: 200 }) }),
+        others: int("How many of the others to list (default 10).", { minimum: 0, maximum: 200 }),
+        marked: { type: "boolean", description: "Only the configurations the user marked on the chart (the context block names them), each with its options." } }),
       async a => { const d = await tres.results.pareto({ pool: poolOf(a), group: a.group, time_source: a.time_source, common: a.common });
-        const pick = p => ({ config_id: p.config_id, label: p.label, options: p.options, n_solved: p.n_solved, reliability: p.reliability, cum_time: p.cum_time });
+        const pick = p => ({ config_id: p.config_id, label: p.label, options: p.options, n_solved: p.n_solved, reliability: p.reliability, cum_time: p.cum_time, front: p.front });
         const { points, ...rest } = d;
+        if (a.marked) { const M = tresResults.R.marked; return { ...rest, marked: points.filter(p => M.has(p.config_id)).map(pick) }; }
         return { ...rest, front: points.filter(p => p.front).map(pick), others: points.filter(p => !p.front).slice(0, a.others ?? 10).map(pick) }; }, "results"),
     tool("results_compare", "results.compare", "read", "Two configurations problem by problem: solved by both (who was faster), by one only, by neither; the problems where they differ.",
       obj({ pool: POOL, group: str("A group key."), time_source: str("cpu, solve or wall.", { enum: ["cpu", "solve", "wall"] }),
@@ -269,9 +271,10 @@ const tresAgentDef = (() => {
     tool("results_cell", "results.cell", "read", "The attempt behind a configuration × a problem (then solve_log reads its output).",
       obj({ pool: POOL, group: str("A group key."), config: str("A configuration id."), problem: str("A problem's name.") }, ["config", "problem"]),
       async a => tres.results.cell({ pool: poolOf(a), group: a.group, config: a.config, problem: a.problem }), "results"),
-    tool("show_results", "results.show", "pool", "Bring the Results tab forward with a group, a time source, common, and chosen configurations: highlighted (in colour, labelled on the reliability-against-time chart, ticked in the ranking), and compared if two. An empty list clears the highlights.",
+    tool("show_results", "results.show", "pool", "Bring the Results tab forward with a group, a time source, common, and chosen configurations: highlighted (in colour, labelled on the reliability-against-time chart, ticked in the ranking), and compared if two. An empty list clears the highlights. marked: configurations to mark on the chart (rings, any number), as the user does with a drag; an empty list clears the marks.",
       obj({ group: str("A group key."), time_source: str("cpu, solve or wall.", { enum: ["cpu", "solve", "wall"] }),
-        common: { type: "boolean", description: "Only common problems." }, configs: strs("Configuration ids, at most 8.") }),
+        common: { type: "boolean", description: "Only common problems." }, configs: strs("Configuration ids to highlight, at most 8."),
+        marked: strs("Configuration ids to mark on the chart (replaces the marks).") }),
       async a => tres.results.show(a, AGENT), "results"),
     // ---- runners and PBS jobs (skill: jobs); the job limits are people's only: no tool ----
     tool("jobs_status", "jobs.list", "read",
@@ -366,6 +369,10 @@ const tresAgentDef = (() => {
       const R = window.tresResults && tresResults.R;
       if (R && R.ranking) {
         const lab = id => ((R.ranking.rows || []).find(x => x.config_id === id) || {}).label || id;
+        const pts = (R.pareto && R.pareto.points) || [], marked = pts.filter(p => R.marked && R.marked.has(p.config_id));
+        if (marked.length) out.push(`Marked by the user on the Results tab's chart (reliability against ${R.source} time): ${marked.length} configuration(s): `
+          + marked.slice(0, 40).map(p => `${p.label} (${p.config_id}: ${(100 * p.reliability).toFixed(1)}%, ${p.cum_time.toFixed(3)} s${p.front ? ", on the front" : ""})`).join("; ")
+          + (marked.length > 40 ? `; and ${marked.length - 40} more: results_pareto with marked: true lists them all` : ""));
         out.push(`Results tab: group ${R.group}, ${R.source} time${R.common ? ", common problems only" : ""}; `
           + `chosen: ${R.chosen.length ? R.chosen.map(lab).join("; ") : "none"}`);
       }

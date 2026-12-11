@@ -226,6 +226,10 @@ body.q-dragging, body.q-dragging * { cursor: grabbing !important; }
 .r-tip { position: fixed; z-index: 20; pointer-events: none; background: var(--surface-1); color: var(--ink-1);
   border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; max-width: 520px; white-space: pre-line; }
 .r-axis { font-size: 11px; fill: var(--ink-2); }
+#r-pareto svg { user-select: none; touch-action: none; }
+.r-marks { display: flex; align-items: center; gap: 10px; font-size: 12px; margin: 4px 0; }
+.r-marks[hidden] { display: none; }
+.r-marks button { font: inherit; border: 1px solid var(--border); border-radius: 6px; padding: 1px 10px; background: var(--surface-1); color: var(--ink-1); cursor: pointer; }
 .r-direct { font-size: 11px; fill: var(--ink-1); paint-order: stroke; stroke: var(--page); stroke-width: 3px; stroke-linejoin: round; }
 .results th.r-num, .results td.r-num { text-align: right; font-variant-numeric: tabular-nums; }
 /* Build (js/build.js) */
@@ -842,11 +846,15 @@ aside.side {
               <span id="r-note" class="muted"></span></div>
             <p id="r-summary" class="muted"></p>
             <div id="r-pareto-wrap" hidden>
-              <h3>Reliability against time <span class="muted">(a dot per configuration: hover for its options, click to highlight it)</span></h3>
+              <h3>Reliability against time <span class="muted">(a dot per configuration: hover for its options, click to highlight it,
+                drag to mark several for the chat; Shift+drag adds)</span></h3>
               <p id="r-pareto-note" class="muted"></p>
               <div id="r-pareto-legend" class="r-legend"></div>
               <div id="r-pareto"></div>
+              <div id="r-pareto-marks" class="r-marks" role="status" hidden><span id="r-pareto-marks-text"></span>
+                <button type="button" id="r-pareto-clear">Clear</button></div>
               <details><summary>The front as a table</summary><table id="r-pareto-table"></table></details>
+              <details><summary>The marked as a table</summary><table id="r-pareto-marked"></table></details>
             </div>
             <h3>Ranking <span class="muted">(tick up to 8 to highlight them; two are compared)</span></h3>
             <div class="b-scroll"><table id="r-ranking"></table></div>

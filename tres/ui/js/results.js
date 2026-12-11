@@ -6,7 +6,8 @@
 //   - the grid: configurations (ranked) × problems, one cell per outcome; hover names it, a click
 //     shows that solve's log;
 //   - reliability against cumulative time, a dot per configuration, with the Pareto front (the best trade-offs);
-//     hovering a dot says its options, clicking it highlights it (chooses it, as its tick in the ranking does);
+//     hovering a dot says its options, clicking it highlights it (chooses it, as its tick in the ranking does); a drag
+//     marks the dots in its rectangle (Shift adds to them; a click on no dot clears them): the chat sees what is marked;
 //   - two chosen configurations compared problem by problem.
 // Colours (validated with the dataviz skill's validator, 2026-12-06): outcomes take the first
 // three categorical slots (solved blue, unsolved orange, timeout aqua: all pairs pass in light
@@ -19,7 +20,7 @@
 const tresResults = (() => {
   const $ = id => document.getElementById(id);
   const SVG = "http://www.w3.org/2000/svg";
-  const R = { shown: false, group: null, source: "cpu", common: false, chosen: [], slots: new Map(), ranking: null, grid: null, pareto: null };
+  const R = { shown: false, group: null, source: "cpu", common: false, chosen: [], slots: new Map(), marked: new Set(), ranking: null, grid: null, pareto: null };
   const OUTCOMES = [["s", "solved", "--o-solved"], ["u", "unsolved", "--o-unsolved"], ["t", "timeout", "--o-timeout"],
     ["i", "invalid", "--o-failed"], ["c", "crash", "--o-failed"], ["-", "not done", "--o-none"]];
   const css = v => getComputedStyle(document.querySelector(".viz-root")).getPropertyValue(v).trim();
@@ -53,6 +54,17 @@ const tresResults = (() => {
     drawGrid();
     drawPareto();
     loadCharts();
+  }
+
+  /** Mark configurations on the chart (any number; colours stay for the chosen): ids, adding to the marks or not. */
+  function mark(ids, { add = false, via = "page" } = {}) {
+    const before = R.marked.size;
+    if (!add) R.marked.clear();
+    for (const c of ids) R.marked.add(c);
+    if (via !== "auto" && (R.marked.size || before))
+      logEvent("results", { value: R.marked.size ? "marked" : "cleared the marks", config: R.marked.size ? `${R.marked.size} configuration(s) on the chart` : "" },
+        { actor: via === "agent" ? "agent" : "user" });
+    drawPareto();
   }
 
   // ---- the ranking ----
@@ -185,6 +197,21 @@ const tresResults = (() => {
       + (others > 0 ? `; with the front, the ${fmt(pts.length - pp.front)} most reliable of the others are drawn` : "")
       + (pp.not_finished && !pp.common ? `. ${fmt(pp.not_finished)} configuration(s) have not finished every problem: tick "only the problems every configuration finished" to compare them all on those.` : ".")
       + (pp.note ? ` ${pp.note}.` : "");
+    const marked = pts.filter(p => R.marked.has(p.config_id));
+    $("r-pareto-marks").hidden = !marked.length;
+    $("r-pareto-marks-text").textContent = `${fmt(marked.length)} marked: the chat sees them with your next message`;
+    const mt = $("r-pareto-marked");
+    mt.replaceChildren();
+    if (marked.length) {
+      const h = el("tr");
+      ["Configuration", "Solved", "Reliability", `${time} (s)`].forEach((x, i) => h.append(el("th", x, i ? "r-num" : null)));
+      mt.append(h);
+      for (const p of marked.slice().sort((u, v) => v.reliability - u.reliability || u.cum_time - v.cum_time)) {
+        const tr = el("tr");
+        tr.append(el("td", p.label), el("td", fmt(p.n_solved), "r-num"), el("td", pct(p.reliability), "r-num"), el("td", fmtT(p.cum_time), "r-num"));
+        mt.append(tr);
+      }
+    }
     legend("r-pareto-legend", [["on the front: no other is as reliable in less time", "--ink-1"], ["the others", "--ink-2"],
       ...R.chosen.filter(c => pts.some(p => p.config_id === c)).map(c => [pts.find(p => p.config_id === c).label, `--series-${slotOf(c)}`])]);
     const t = $("r-pareto-table");
@@ -240,6 +267,8 @@ const tresResults = (() => {
     const path = fr.map((p, i) => (i ? `H${x(p.cum_time).toFixed(1)}V${y(p.reliability).toFixed(1)}` : `M${x(p.cum_time).toFixed(1)},${y(p.reliability).toFixed(1)}`)).join("") + `H${W - m.r}`;
     s.append(svg("path", { d: path, fill: "none", stroke: css("--ink-1"), "stroke-width": 2, "stroke-linejoin": "round", class: "r-front" }));
     for (const p of fr) s.append(dot(p, 4.5, { fill: css("--ink-1"), stroke: css("--page"), "stroke-width": 1.5, class: "r-dot r-onfront" }));
+    for (const p of marked)                                        // marked: a ring, whatever the dot
+      s.append(dot(p, 7.5, { fill: "none", stroke: css("--ink-1"), "stroke-width": 2, class: "r-mark" }));
     const chosen = R.chosen.map(c => pts.find(p => p.config_id === c)).filter(Boolean);
     for (const p of chosen)
       s.append(dot(p, 6.5, { fill: css(`--series-${slotOf(p.config_id)}`), stroke: css("--page"), "stroke-width": 2, class: "r-dot r-chosen" }));
@@ -253,9 +282,10 @@ const tresResults = (() => {
         s.append(tx);
       }
     }
-    const ring = svg("circle", { r: 8, fill: "none", stroke: css("--ink-1"), "stroke-width": 1.5, visibility: "hidden", "pointer-events": "none" });
-    const hit = svg("rect", { x: 0, y: 0, width: W, height: H - m.b + 6, fill: "transparent" });
-    s.append(ring, hit);
+    const ring = svg("circle", { r: 10, fill: "none", stroke: css("--ink-2"), "stroke-width": 1.5, visibility: "hidden", "pointer-events": "none" });
+    const brush = svg("rect", { fill: css("--ink-1"), "fill-opacity": 0.06, stroke: css("--ink-2"), "stroke-dasharray": "4 3", visibility: "hidden", "pointer-events": "none", class: "r-brush" });
+    const hit = svg("rect", { x: 0, y: 0, width: W, height: H - m.b + 6, fill: "transparent", class: "r-hit" });
+    s.append(ring, brush, hit);
     const near = ev => {                                            // the dot nearest the pointer, within 12 px
       const r = s.getBoundingClientRect(), px = ev.clientX - r.left, py = ev.clientY - r.top;
       let best = null, bd = 144;
@@ -270,7 +300,39 @@ const tresResults = (() => {
       tip(describe(p, pp), ev.clientX, ev.clientY);
     });
     hit.addEventListener("mouseleave", () => { ring.setAttribute("visibility", "hidden"); tip(null); });
-    hit.addEventListener("click", ev => { const p = near(ev); if (p) { tip(null); choose(p.config_id, !R.chosen.includes(p.config_id)); } });
+    hit.addEventListener("click", ev => {
+      if (performance.now() - (R.dragEnd || -1e9) < 400) return;    // (the click that ends a drag is not a click; the chart may be new by then)
+      const p = near(ev);
+      tip(null);
+      if (p) choose(p.config_id, !R.chosen.includes(p.config_id));
+      else if (R.marked.size) mark([]);                              // on no dot: the marks go
+    });
+    hit.addEventListener("pointerdown", ev => {                    // a drag: a rectangle, and the dots in it marked
+      if (ev.button) return;
+      ev.preventDefault();                                         // (no text selected on the way)
+      const r = s.getBoundingClientRect(), at = e => [Math.min(Math.max(e.clientX - r.left, m.l), W - m.r), Math.min(Math.max(e.clientY - r.top, m.t), H - m.b)];
+      const [x0, y0] = at(ev);
+      let box = null;
+      const move = e => {
+        const [x1, y1] = at(e);
+        if (!box && Math.hypot(x1 - x0, y1 - y0) < 5) return;
+        box = [Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)];
+        tip(null);
+        ring.setAttribute("visibility", "hidden");
+        Object.entries({ x: box[0], y: box[1], width: box[2], height: box[3], visibility: "visible" }).forEach(([k, v]) => brush.setAttribute(k, v));
+      };
+      const up = e => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+        brush.setAttribute("visibility", "hidden");
+        if (!box) return;
+        R.dragEnd = performance.now();
+        const [bx, by, bw, bh] = box, inside = pts.filter(p => { const px = x(p.cum_time), py = y(p.reliability); return px >= bx - 4 && px <= bx + bw + 4 && py >= by - 4 && py <= by + bh + 4; });
+        mark(inside.map(p => p.config_id), { add: e.shiftKey });
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+    });
     box.append(s);
   }
 
@@ -348,12 +410,14 @@ const tresResults = (() => {
       sel.value = R.group;
       R.ranking = await tres.results.ranking({ group: R.group, time_source: R.source, common: R.common });
       R.chosen = R.chosen.filter(c => R.ranking.rows.some(r => r.config_id === c));
+      const known = new Set(R.ranking.rows.map(r => r.config_id));
       renderRanking();
       const ref = tres.pools.current(), m = (tres.state.machines || []).find(x => x.name === ref.machine);
       try {                                                        // (a machine of older TRES has no such chart; the rest still loads)
         R.pareto = m && !(m.features || []).includes("results-pareto") ? { old: ref.machine }
           : await tres.results.pareto({ group: R.group, time_source: R.source, common: R.common });
       } catch (e) { R.pareto = { error: String(e.message || e) }; }
+      if (R.pareto.points) { R.pareto.points.forEach(p => known.add(p.config_id)); R.marked = new Set([...R.marked].filter(c => known.has(c))); }
       drawPareto();
       R.grid = await tres.results.grid({ group: R.group, time_source: R.source });
       drawGrid();
@@ -370,19 +434,21 @@ const tresResults = (() => {
   }
 
   /** The view as the agent (or a link) asks: group, time source, common, chosen configurations. */
-  async function show({ group, time_source, common, configs } = {}) {
+  async function show({ group, time_source, common, configs, marked } = {}) {
     if (group) R.group = group;
     if (time_source) { R.source = time_source; $("r-source").value = time_source; }
     if (common !== undefined) { R.common = !!common; $("r-common").checked = R.common; }
     if (Array.isArray(configs)) { R.chosen = []; R.slots.clear(); configs.slice(0, 8).forEach(c => { R.chosen.push(c); slotOf(c); }); }
+    if (Array.isArray(marked)) R.marked = new Set(marked);
     await load();
-    return { group: R.group, time_source: R.source, common: R.common, chosen: R.chosen.slice() };
+    return { group: R.group, time_source: R.source, common: R.common, chosen: R.chosen.slice(), marked: [...R.marked] };
   }
 
   function start() {
     if (R.started || !$("r-body")) return;
     R.started = true;
-    $("r-group").addEventListener("change", ev => { R.group = ev.target.value; R.chosen = []; R.slots.clear(); load(); });
+    $("r-group").addEventListener("change", ev => { R.group = ev.target.value; R.chosen = []; R.slots.clear(); R.marked.clear(); load(); });
+    $("r-pareto-clear").addEventListener("click", () => mark([]));
     $("r-source").addEventListener("change", ev => { R.source = ev.target.value; load(); });
     $("r-common").addEventListener("change", ev => { R.common = ev.target.checked; load(); });
     const cv = $("r-grid");
@@ -402,7 +468,7 @@ const tresResults = (() => {
     window.addEventListener("resize", () => { if (R.shown) { drawGrid(); drawPareto(); } });
     tres.on("pool", ref => {               // another pool: a fresh view (the first, automatic choice keeps a link's)
       const k = ref ? tres.refText(ref) : null;
-      if (R.pool != null && k !== R.pool) { R.group = null; R.chosen = []; R.slots.clear(); if (R.shown) load(); }
+      if (R.pool != null && k !== R.pool) { R.group = null; R.chosen = []; R.slots.clear(); R.marked.clear(); if (R.shown) load(); }
       R.pool = k;
     });
     tres.on("overview", renderReports);
@@ -429,7 +495,7 @@ const tresResults = (() => {
     }, 0);
   });
   for (const t of ["home", "build", "queue", "graph"]) tresShell.onShow(t, () => { R.shown = false; });
-  return { R, load, show, drawGrid, drawPareto };
+  return { R, load, show, mark, drawGrid, drawPareto };
 })();
 window.tresResults = tresResults;
-registerEventDescriber("results", e => `${e.value} ${e.config} on the Results tab`);
+registerEventDescriber("results", e => `${e.value}${e.config ? ` ${e.config}` : ""} on the Results tab`);

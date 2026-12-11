@@ -26,7 +26,7 @@ T.main(async () => {
     if (n === 2) return { content: "", tool_calls: [{ name: "results_ranking", arguments: { time_source: "cpu" } }] };
     if (n === 3) return { content: "", tool_calls: [{ name: "results_pareto", arguments: { common: true } }] };
     if (n === 4) { const rk = tr(messages).at(-2); return { content: "", tool_calls: [{ name: "show_results",
-      arguments: { common: true, configs: rk.rows.slice(0, 2).map(r => r.config_id) } }] }; }
+      arguments: { common: true, configs: rk.rows.slice(0, 2).map(r => r.config_id), marked: rk.rows.map(r => r.config_id) } }] }; }
     return { content: "The top two are on the Results tab." };
   });
   A().useAdapter(fake, "fake-model");
@@ -42,6 +42,9 @@ T.main(async () => {
   T.check("and highlighted two on the Results tab: on the chart, and compared", !d.querySelector('[data-tab-view="results"]').hidden
     && await until(() => w.tresResults.R.chosen.length === 2 && d.getElementById("r-pareto").querySelectorAll("circle.r-chosen").length === 2
       && !d.getElementById("r-compare-wrap").hidden), w.tresResults.R.chosen);
+  T.check("…and marked all three on the chart", w.tresResults.R.marked.size === 3 && d.getElementById("r-pareto").querySelectorAll("circle.r-mark").length === 3);
+  const marked = await A().runTool("results_pareto", JSON.stringify({ common: true, marked: true }));
+  T.check("results_pareto with marked: those, each with its options", marked.ok && marked.result.marked.length === 3 && marked.result.marked.every(p => p.options.preset) && !("others" in marked.result), marked);
   T.check("logged as the agent's", w.tresPage.eventLog.items.some(e => e.type === "results" && e.actor === "agent"));
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
 });

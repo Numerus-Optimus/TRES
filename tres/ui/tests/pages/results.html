@@ -51,7 +51,7 @@ T.main(async () => {
     && /cumulative CPU time over the \d+ problems/.test($("r-pareto").textContent), [dots("circle").length, $("r-pareto-note").textContent]);
   const svgBox = $("r-pareto").querySelector("svg"), first = $("r-pareto").querySelector("circle.r-onfront");
   const atDot = c => { const r = c.getBoundingClientRect(); return { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true }; };
-  const hitRect = () => $("r-pareto").querySelector("svg > rect");
+  const hitRect = () => $("r-pareto").querySelector("rect.r-hit");
   hitRect().dispatchEvent(new w.MouseEvent("mousemove", atDot(first)));
   const front = R.pareto.points.find(p => p.front);
   T.check("hovering a dot: its configuration, how it did, its UNO options", !$("r-tip").hidden && $("r-tip").textContent.startsWith(front.label)
@@ -72,6 +72,54 @@ T.main(async () => {
   const blank = $("r-pareto").querySelector("svg").getBoundingClientRect();
   hitRect().dispatchEvent(new w.MouseEvent("click", { clientX: blank.left + 3, clientY: blank.top + 3, bubbles: true }));
   T.check("…and a click on no dot changes nothing", R.chosen.length === 1);
+
+  // ---- marking several with a drag ----
+  const rings = () => dots("circle.r-mark").length;
+  const centre = c => { const r = c.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+  async function drag([x0, y0], [x1, y1], shiftKey = false) {
+    const at = (x, y) => ({ clientX: x, clientY: y, bubbles: true, button: 0, pointerId: 1, shiftKey });
+    hitRect().dispatchEvent(new w.PointerEvent("pointerdown", at(x0, y0)));
+    hitRect().dispatchEvent(new w.PointerEvent("pointermove", at((x0 + x1) / 2, (y0 + y1) / 2)));
+    hitRect().dispatchEvent(new w.PointerEvent("pointermove", at(x1, y1)));
+    T.check(`…the rectangle shows while dragging${shiftKey ? " (Shift)" : ""}`, $("r-pareto").querySelector("rect.r-brush").getAttribute("visibility") === "visible");
+    hitRect().dispatchEvent(new w.PointerEvent("pointerup", at(x1, y1)));
+    hitRect().dispatchEvent(new w.MouseEvent("click", at(x1, y1)));          // (the click a drag ends with)
+    await T.sleep(50);
+  }
+  const plot = $("r-pareto").querySelector("svg").getBoundingClientRect();
+  await drag([plot.left + 2, plot.top + 2], [plot.right - 2, plot.bottom - 2]);
+  const n = R.pareto.points.length;
+  T.check("a drag over the whole chart marks every dot: a ring each, a line saying so, a table", R.marked.size === n && rings() === n && R.chosen.length === 1
+    && !$("r-pareto-marks").hidden && $("r-pareto-marks-text").textContent === `${n} marked: the chat sees them with your next message`
+    && $("r-pareto-marked").querySelectorAll("tr").length === n + 1, [R.marked.size, rings(), $("r-pareto-marks-text").textContent]);
+  const ctx = w.tresAgent.contextBlock();
+  T.check("…the chat's context lists them, with their ids and numbers", ctx.includes(`Marked by the user on the Results tab's chart (reliability against cpu time): ${n} configuration(s): `)
+    && R.pareto.points.every(p => ctx.includes(`${p.label} (${p.config_id}: `)), ctx);
+  T.check("…and the user's action is in its log", w.tresPage.eventLog.items.filter(e => e.type === "results").at(-1).config === `${n} configuration(s) on the chart`
+    && ctx.includes(`marked ${n} configuration(s) on the chart on the Results tab`), ctx.slice(0, 900));
+  const all = [...dots("circle.r-dot")].filter(c => !c.classList.contains("r-chosen")).map(centre);   // (where they are: the chart is drawn anew)
+  const around = ([cx, cy], k = 9) => [[cx - k, cy - k], [cx + k, cy + k]];
+  const one = all[0], other = all.find(([cx, cy]) => Math.hypot(cx - one[0], cy - one[1]) > 30);
+  T.check("(two dots apart to mark)", !!other, all);
+  await T.sleep(450);
+  await drag(...around(one));
+  T.check("a new drag replaces the marks", R.marked.size >= 1 && R.marked.size < n && rings() === R.marked.size, [R.marked.size, n]);
+  const before = R.marked.size;
+  await T.sleep(450);
+  await drag(...around(other), true);
+  T.check("Shift+drag adds to them", R.marked.size > before && rings() === R.marked.size, [before, R.marked.size]);
+  await T.sleep(450);
+  hitRect().dispatchEvent(new w.MouseEvent("click", { clientX: blank.left + 3, clientY: blank.top + 3, bubbles: true }));
+  T.check("a click on no dot clears the marks (not the highlight)", R.marked.size === 0 && rings() === 0 && $("r-pareto-marks").hidden && R.chosen.length === 1
+    && !w.tresAgent.contextBlock().includes("Marked by the user"), [R.marked.size, R.chosen]);
+  await drag([plot.left + 2, plot.top + 2], [plot.right - 2, plot.bottom - 2]);
+  $("r-pareto-clear").click();
+  T.check("…as does Clear", R.marked.size === 0 && rings() === 0 && $("r-pareto-marks").hidden);
+  await w.tresResults.show({ marked: [R.pareto.points[0].config_id] });
+  T.check("the agent can mark too (show_results)", R.marked.size === 1 && rings() === 1);
+  await w.tresResults.load();
+  T.check("…and the marks stay when the results are read again", R.marked.size === 1 && rings() === 1);
+  w.tresResults.mark([]);
   boxes().find(b => !b.checked).click();
   T.check("a chosen configuration keeps its colour (slot) as others come and go", (() => { const one = R.chosen[0], s = R.slots.get(one);
     boxes().find(b => b.checked && b.dataset.config !== one).click(); return R.slots.get(one) === s; })());
