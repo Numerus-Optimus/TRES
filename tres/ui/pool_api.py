@@ -32,7 +32,7 @@ from tres.core.trash import in_trash, restore_pool, trash_pool, trashed_pools
 from tres.core.utils import REPO_ROOT
 
 # what this helper's API offers (a hub tells the page)
-FEATURES_UI = ("board", "stage", "rerun-solves", "send", "config-options", "pool-cards", "pool-trash")
+FEATURES_UI = ("board", "stage", "rerun-solves", "send", "config-options", "pool-cards", "pool-trash", "results-pareto")
 JOBS_EVERY = 60.0         # seconds between looks at whether a pool's PBS jobs have ended (qstat)
 LIVE_RE = re.compile(r"^[A-Za-z0-9_.\[\]-]+/slot-\d{3}$")
 READ_MAX = 256 * 1024

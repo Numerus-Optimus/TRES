@@ -91,6 +91,23 @@ T.main(async () => {
   T.check("results still being read: how far", await until(() => /reading the results: 34% so far/.test($("r-note").textContent)), $("r-note").textContent);
   w.tres.results.ranking = ranking;
   w.tres.results.groups = groups;
+  // a machine of older TRES, without the chart; a chart that fails: said there, and the rest still loads
+  const here = w.tres.state.machines.find(m => m.name === "local"), had = here.features;
+  here.features = had.filter(f => f !== "results-pareto");
+  R.grid = null;
+  await w.tresResults.load();
+  T.check("a machine of older TRES: the chart says so and what to do; the grid still loads", /^local's helper runs older TRES, without this chart\. Push the code there/.test($("r-pareto-note").textContent)
+    && $("r-pareto").querySelectorAll("circle").length === 0 && R.grid && R.grid.rows.length > 0, $("r-pareto-note").textContent);
+  here.features = had;
+  const pareto = w.tres.results.pareto;
+  w.tres.results.pareto = async () => { throw new Error("no endpoint GET /api/pool/results-pareto"); };
+  R.grid = null;
+  await w.tresResults.load();
+  T.check("…and a chart that fails says why, the grid still loads", $("r-pareto-note").textContent === "Not drawn: no endpoint GET /api/pool/results-pareto"
+    && R.grid && R.grid.rows.length > 0 && !/no endpoint/.test($("r-note").textContent), [$("r-pareto-note").textContent, $("r-note").textContent]);
+  w.tres.results.pareto = pareto;
+  await w.tresResults.load();
+  T.check("…and drawn again once it can be", $("r-pareto").querySelectorAll("circle.r-dot:not(.r-chosen)").length === 3, $("r-pareto-note").textContent);
   T.check("choices are logged as the user's", w.tresPage.eventLog.items.some(e => e.type === "results" && e.actor === "user"));
   T.check("no errors in the page", (T.errors || []).length === 0, T.errors);
 });

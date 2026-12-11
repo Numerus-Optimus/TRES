@@ -170,7 +170,14 @@ const tresResults = (() => {
   function drawPareto() {
     const box = $("r-pareto"), pp = R.pareto, pts = (pp && pp.points) || [];
     box.replaceChildren();
-    $("r-pareto-wrap").hidden = !pp || !pp.group;
+    $("r-pareto-wrap").hidden = !pp || !(pp.group || pp.old || pp.error);
+    if (pp && (pp.old || pp.error)) {
+      $("r-pareto-note").textContent = pp.old ? `${pp.old}'s helper runs older TRES, without this chart. Push the code there `
+        + "(python -m tres.core.push code), then restart Mission Control here: it restarts the one there." : `Not drawn: ${pp.error}`;
+      $("r-pareto-legend").replaceChildren();
+      $("r-pareto-table").replaceChildren();
+      return;
+    }
     if (!pp || !pp.group) return;
     const time = TIME[pp.time_source] || pp.time_source, others = pp.configs - pp.not_finished - pts.length;
     $("r-pareto-note").textContent = (pts.length ? `${fmt(pp.configs - pp.not_finished)} configurations over ${pp.common ? "the " : "all "}${fmt(pp.problems)} problems`
@@ -342,7 +349,11 @@ const tresResults = (() => {
       R.ranking = await tres.results.ranking({ group: R.group, time_source: R.source, common: R.common });
       R.chosen = R.chosen.filter(c => R.ranking.rows.some(r => r.config_id === c));
       renderRanking();
-      R.pareto = await tres.results.pareto({ group: R.group, time_source: R.source, common: R.common });
+      const ref = tres.pools.current(), m = (tres.state.machines || []).find(x => x.name === ref.machine);
+      try {                                                        // (a machine of older TRES has no such chart; the rest still loads)
+        R.pareto = m && !(m.features || []).includes("results-pareto") ? { old: ref.machine }
+          : await tres.results.pareto({ group: R.group, time_source: R.source, common: R.common });
+      } catch (e) { R.pareto = { error: String(e.message || e) }; }
       drawPareto();
       R.grid = await tres.results.grid({ group: R.group, time_source: R.source });
       drawGrid();
